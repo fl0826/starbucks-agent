@@ -191,7 +191,9 @@ SKILLS: dict[str, Skill] = {
     ),
     "add_milk": Skill(
         name="add_milk", station="milk",
-        execute=_add_milk, oracle=_at_least("milk_ml", 20.0),
+        execute=_add_milk,
+        oracle=lambda out, ctx: _at_least(
+            "milk_ml", int(ctx.recipe.get("milk_ml", 30)))(out, ctx),
         need_review=True,
     ),
     "add_ice": Skill(

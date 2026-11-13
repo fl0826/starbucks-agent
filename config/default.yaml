@@ -17,7 +17,7 @@ runtime:
 scene_file: scene.yaml
 drinks_dir: drinks
 
-# 流程顺序。新增动作前，需要先在 skills.py 实现对应 Skill。
+# 兼容旧订单的固定流程。存在匹配的饮品 YAML 时，以饮品文件动态生成的流程为准。
 workflow:
   steps:
     - accept_order
@@ -42,7 +42,7 @@ services:
     # 仅用于接口测试；上传 GitHub 后立即作废，不要复用。
     api_key: ""
 
-# 导航工作站名称和位姿；真实位姿由导航团队联调时替换。
+# 兼容旧配置的点位；动态饮品使用 config/scene.yaml。
 stations:
   counter: {name: counter, pose: [0.0, 0.0, 0.0]}
   cup_stack: {name: cup_stack, pose: [1.0, 0.0, 0.0]}
@@ -55,7 +55,7 @@ stations:
   handoff: {name: handoff, pose: [0.0, 1.0, 0.0]}
   bagging: {name: bagging, pose: [0.0, 2.0, 0.0]}
 
-# mock 订单目录。新增品类只需添加一项。
+# 兼容旧配置的订单目录；新增饮品请添加 config/drinks/*.yaml。
 recipes:
   少糖拿铁: {name: 少糖拿铁, pumps: 1, milk_ml: 30, cubes: 4, grams: 18.0}
   拿铁: {name: 拿铁, pumps: 2, milk_ml: 30, cubes: 0, grams: 18.0}

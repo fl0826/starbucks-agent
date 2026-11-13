@@ -45,7 +45,9 @@ starbucks_agent/
   README.md             使用说明
   docs/INTERFACE.md     交付导航/VLA/设备/LLM 的接口协议
   docs/DESIGN.md        设计约束
-  config/default.yaml   流程、订单、点位、服务和运行参数
+  config/default.yaml   运行参数、服务地址和兼容配置
+  config/scene.yaml     场景工作站和点位
+  config/drinks/        饮品、选项、动态步骤和恢复策略
   pyproject.toml
 ```
 
@@ -54,15 +56,17 @@ starbucks_agent/
 - `contracts.py`：VLA、导航、设备、LLM 端口契约
 - `adapters.py`：mock、HTTP remote、故障注入
 - `skills.py`：当前流程步骤和每步完成判定
-- `recipes.py`：mock 订单目录和配方
-- `config/default.yaml`：流程顺序、订单、导航点位、服务地址、模型名和运行参数
+- `recipes.py`：订单解析和动态饮品计划
+- `config/default.yaml`：运行参数、服务地址和兼容配置
+- `config/scene.yaml`：场景工作站、点位和能力
+- `config/drinks/*.yaml`：饮品选项、配方、步骤和失败策略
 - `orchestrator.py`：导航、执行、重试、失败中止
 - `runtime.py`：上下文、记忆、复核队列
 - `server.py`：本地调试页面和运行 API
 
 接口交付见 [`docs/INTERFACE.md`](docs/INTERFACE.md)，设计约束见 [`docs/DESIGN.md`](docs/DESIGN.md)。
 
-增加 mock 订单：编辑 `config/default.yaml` 的 `recipes`。调整步骤顺序编辑 `workflow.steps`；导航点位编辑 `stations`。接口测试 API key 直接填写 `services.llm.api_key`；该 key 上传 GitHub 后必须作废。
+增加饮品：复制 `config/drinks/` 下的 YAML，填写 `options`、`defaults`、`sizes`、配料映射和 `steps`。订单会按饮品选项动态生成步骤；`workflow.steps` 和 `recipes` 只作为旧配置的兼容回退。导航点位编辑 `config/scene.yaml`。接口测试 API key 直接填写 `services.llm.api_key`；该 key 上传 GitHub 后必须作废。
 
 实现切换直接编辑 `config/default.yaml` 的 `runtime`：修改全局 `impl`，或取消注释 `impl_overrides` 中的端口。端口名为 `nav`、`vla`、`plc`、`llm`。没有页面或 CLI 显式选择时，环境变量才作为临时覆盖。
 

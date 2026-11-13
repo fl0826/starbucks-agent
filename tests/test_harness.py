@@ -32,6 +32,19 @@ def make_runtime(injects: list[str] | None = None) -> Runtime:
     return Runtime(cfg=cfg, ports=ports, memory=Memory(None))
 
 
+def make_dynamic_runtime() -> Runtime:
+    base = Config.from_env()
+    cfg = Config(
+        impl="mock",
+        mock_latency_ms=0.0,
+        stations=base.stations,
+        recipes=base.recipes,
+        scene=base.scene,
+        drinks=base.drinks,
+    )
+    return Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))
+
+
 class TestFlow(unittest.TestCase):
     def test_happy_path(self) -> None:
         rt = make_runtime()
@@ -234,6 +247,29 @@ class TestPortContract(unittest.TestCase):
         self.assertIn("少糖拿铁", cfg.recipes)
         self.assertEqual(cfg.stations["cup_stack"]["pose"], [1.0, 0.0, 0.0])
         self.assertEqual(cfg.llm_model, "gpt-6-astra")
+        self.assertEqual(set(cfg.drinks), {"americano", "latte"})
+
+    def test_dynamic_iced_large_sweet_latte_plan(self) -> None:
+        rt = make_dynamic_runtime()
+        summary = Orchestrator(rt).run_cup("大杯冰五分糖拿铁", "dynamic-latte")
+        self.assertTrue(summary["ok"])
+        names = [step["step"] for step in summary["steps"]]
+        self.assertIn("add_ice", names)
+        self.assertIn("add_milk", names)
+        self.assertEqual(rt.ports.plant.milk_ml, 300)
+        self.assertEqual(rt.ports.plant.ice_cubes, 5)
+        self.assertLess(summary["calls"]["nav"], len(names))
+
+    def test_dynamic_hot_sugar_free_americano_plan(self) -> None:
+        rt = make_dynamic_runtime()
+        summary = Orchestrator(rt).run_cup("小杯热无糖美式", "dynamic-americano")
+        self.assertTrue(summary["ok"])
+        names = [step["step"] for step in summary["steps"]]
+        self.assertNotIn("add_milk", names)
+        self.assertNotIn("add_ice", names)
+        self.assertIn("add_water", names)
+        self.assertEqual(rt.ports.plant.water_ml, 180)
+        self.assertEqual(rt.ports.plant.syrup_pumps, 0)
 
     def test_debug_run_keeps_configured_workflow(self) -> None:
         cfg = Config(

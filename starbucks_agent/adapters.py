@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -103,6 +104,19 @@ def _apply_effect(plant: MockPlant, step: str, params: dict[str, Any]) -> None:
         plant.packaged = True
 
 
+def _vla_params(req: VlaRequest) -> dict[str, Any]:
+    """从技能指令提取 mock 需要的数量参数。
+
+    真 VLA 会从 instruction 生成动作；mock 只需把同一数量反映到虚拟
+    设备测量值，避免动态配方又退回固定的 30 ml。
+    """
+    if req.step == "add_milk":
+        match = re.search(r"(\d+(?:\.\d+)?)\s*ml", req.instruction)
+        if match:
+            return {"ml": float(match.group(1))}
+    return {}
+
+
 # ===================================================================== 故障注入
 class FaultPlan:
     """按 (端口, 步骤) 排队注入故障。
@@ -158,7 +172,7 @@ class VlaMock:
                 meta={"measure": _measure(self.plant)},
             )
 
-        _apply_effect(self.plant, req.step, {})
+        _apply_effect(self.plant, req.step, _vla_params(req))
         meta: dict[str, Any] = {"measure": _measure(self.plant)}
         if mode == "unknown":
             meta["uncertain"] = True

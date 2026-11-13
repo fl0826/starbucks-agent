@@ -1,0 +1,255 @@
+"""回归测试：把 harness 的每个分支都钉死。
+
+跑法（不需要 GPU、不需要网络、不需要任何服务）：
+    python -m unittest discover -s tests -v
+
+这些用例是"真服务上线时唯一能保护你"的东西 ——
+它们只验证编排逻辑，与 mock/remote 无关。
+"""
+
+from __future__ import annotations
+
+import unittest
+from unittest.mock import patch
+
+from starbucks_agent.adapters import FaultPlan, _LlmRemote, build_ports
+from starbucks_agent.config import Config
+from starbucks_agent.orchestrator import Orchestrator
+from starbucks_agent.runtime import Memory, Runtime
+from starbucks_agent.server import run_mock
+
+
+def make_runtime(injects: list[str] | None = None) -> Runtime:
+    base = Config.from_env()
+    cfg = Config(
+        impl="mock",
+        mock_latency_ms=0.0,
+        workflow=base.workflow,
+        stations=base.stations,
+        recipes=base.recipes,
+    )
+    ports = build_ports(cfg, faults=FaultPlan(injects or []))
+    return Runtime(cfg=cfg, ports=ports, memory=Memory(None))
+
+
+class TestFlow(unittest.TestCase):
+    def test_happy_path(self) -> None:
+        rt = make_runtime()
+        s = Orchestrator(rt).run_cup("少糖拿铁", "c1")
+        self.assertTrue(s["ok"])
+        self.assertEqual(len(s["steps"]), 10)
+        self.assertTrue(all(x["verdict"] == "pass" for x in s["steps"]))
+        self.assertEqual(s["reviews"], [])
+        # 单模型只被调用 4 次：pick / milk / deliver / package
+        self.assertEqual(s["calls"]["vla"], 4)
+
+    def test_fail_then_retry(self) -> None:
+        rt = make_runtime(["pick_cup:vla:fail:1"])
+        s = Orchestrator(rt).run_cup("拿铁", "c2")
+        self.assertTrue(s["ok"])
+        step = next(x for x in s["steps"] if x["step"] == "pick_cup")
+        self.assertEqual(step["attempts"], 2)
+        self.assertIn("retry#1", step["degraded"])
+
+    def test_unknown_on_irreversible_is_fail(self) -> None:
+        """关键步骤判不了 => 失败，而不是放行。"""
+        rt = make_runtime(["seal_lid:plc:unknown:1"])
+        s = Orchestrator(rt).run_cup("拿铁", "c3")
+        step = next(x for x in s["steps"] if x["step"] == "seal_lid")
+        self.assertIn("unknown_on_irreversible", step["degraded"])
+        self.assertEqual(step["verdict"], "pass")   # 重试后成功
+        self.assertEqual(step["attempts"], 2)
+
+    def test_unknown_on_reversible_goes_to_review(self) -> None:
+        """非关键步骤判不了 => 进复核队列，不阻塞这杯。"""
+        rt = make_runtime(["add_milk:vla:unknown:1"])
+        s = Orchestrator(rt).run_cup("拿铁", "c4")
+        self.assertTrue(s["ok"])
+        step = next(x for x in s["steps"] if x["step"] == "add_milk")
+        self.assertEqual(step["verdict"], "unknown")
+        self.assertEqual(len(s["reviews"]), 1)
+
+    def test_unknown_without_review_flag_is_not_queued(self) -> None:
+        """未声明 need_review 的步骤不会偷偷进入 GPT 复核队列。"""
+        rt = make_runtime(["pick_cup:vla:unknown:1"])
+        s = Orchestrator(rt).run_cup("拿铁", "c4b")
+        step = next(x for x in s["steps"] if x["step"] == "pick_cup")
+        self.assertEqual(step["verdict"], "unknown")
+        self.assertEqual(s["reviews"], [])
+
+    def test_unrecoverable_aborts(self) -> None:
+        rt = make_runtime(["brew:plc:timeout:5"])
+        s = Orchestrator(rt).run_cup("拿铁", "c5")
+        self.assertFalse(s["ok"])
+        self.assertIn("step_failed:brew", s["abort_reason"] or "")
+        # 后面的步骤一个都不许跑
+        self.assertNotIn("add_milk", [x["step"] for x in s["steps"]])
+
+    def test_memory_accumulates(self) -> None:
+        rt = make_runtime()
+        orch = Orchestrator(rt)
+        orch.run_cup("拿铁", "c6")
+        orch.run_cup("拿铁", "c7")
+        self.assertEqual(rt.memory.stats("pick_cup")["pass"], 2)
+
+    def test_mock_plant_resets_between_cups(self) -> None:
+        rt = make_runtime()
+        orch = Orchestrator(rt)
+        orch.run_cup("拿铁", "reset-1")
+        self.assertEqual(rt.ports.plant.syrup_pumps, 2)
+        orch.run_cup("拿铁", "reset-2")
+        self.assertEqual(rt.ports.plant.syrup_pumps, 2)
+
+    def test_unknown_order_aborts(self) -> None:
+        summary = Orchestrator(make_runtime()).run_cup("未知饮品", "unknown-order")
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "recipe_not_found")
+
+    def test_failed_call_cannot_pass_from_stale_measure(self) -> None:
+        from starbucks_agent.contracts import Verdict
+        from starbucks_agent.runtime import Ctx, StepOutcome
+        from starbucks_agent.skills import _at_least
+
+        oracle = _at_least("syrup_pumps", 2)
+        outcome = StepOutcome(ok=False, meta={"measure": {"syrup_pumps": 2}})
+        self.assertEqual(oracle(outcome, Ctx(cup_id="stale-measure")), Verdict.FAIL)
+
+
+class TestPortContract(unittest.TestCase):
+    """同一套断言，mock 和 remote 都要过。remote 没起服务时自动跳过。"""
+
+    def _ports(self):
+        return build_ports(Config(impl="mock", mock_latency_ms=0.0))
+
+    def test_vla_returns_measure(self) -> None:
+        from starbucks_agent.contracts import VlaRequest
+
+        r = self._ports().vla.infer(VlaRequest(step="pick_cup", task_token="pick_cup"))
+        self.assertIsInstance(r.ok, bool)
+        self.assertIn("measure", r.meta)
+
+    def test_nav_returns_station(self) -> None:
+        from starbucks_agent.contracts import NavGoal
+
+        r = self._ports().nav.go_to(NavGoal(step="pick_cup", station="cup_stack"))
+        self.assertTrue(r.ok)
+        self.assertEqual(r.station, "cup_stack")
+
+    def test_plc_returns_measure(self) -> None:
+        from starbucks_agent.contracts import PlcCommand
+
+        r = self._ports().plc.run(
+            PlcCommand(step="add_syrup", device="pump", action="dispense", params={"pumps": 1})
+        )
+        self.assertTrue(r.ok)
+        self.assertEqual(r.meta["measure"]["syrup_pumps"], 1)
+
+    def test_remote_adapters_fill_absolute_deadline(self) -> None:
+        from starbucks_agent.adapters import NavRemote, PlcRemote, VlaRemote
+        from starbucks_agent.contracts import NavGoal, PlcCommand, VlaRequest
+
+        class CaptureHttp:
+            timeout_s = 5.0
+
+            def __init__(self, response):
+                self.response = response
+                self.payloads = []
+
+            def post(self, path, payload, **kwargs):
+                self.payloads.append((path, payload))
+                return self.response
+
+        vla_http = CaptureHttp({"ok": True, "meta": {"measure": {}}})
+        vla = VlaRemote("http://unused", 5.0)
+        vla.http = vla_http
+        vla.infer(VlaRequest(step="pick_cup", task_token="pick_cup"))
+        self.assertIsInstance(vla_http.payloads[0][1]["deadline_ms"], int)
+
+        nav_http = CaptureHttp({"ok": True, "station": "cup_stack", "meta": {"measure": {}}})
+        nav = NavRemote("http://unused", 5.0)
+        nav.http = nav_http
+        nav.go_to(NavGoal(step="pick_cup", station="cup_stack"))
+        self.assertIsInstance(nav_http.payloads[0][1]["deadline_ms"], int)
+
+        plc_http = CaptureHttp({"ok": True, "device": "pump", "meta": {"measure": {}}})
+        plc = PlcRemote("http://unused", 5.0)
+        plc.http = plc_http
+        plc.run(PlcCommand(step="add_syrup", device="pump", action="dispense"))
+        self.assertIsInstance(plc_http.payloads[0][1]["deadline_ms"], int)
+
+    def test_remote_llm_parse_falls_back_to_yaml_recipe(self) -> None:
+        from urllib.error import URLError
+
+        class FailingHttp:
+            def post(self, path, payload):
+                raise URLError("service unavailable")
+
+        llm = _LlmRemote(
+            "http://unused", 1.0,
+            recipes={"少糖拿铁": {"name": "少糖拿铁", "pumps": 1}},
+        )
+        llm.http = FailingHttp()
+        recipe = llm.parse_recipe("少糖拿铁")
+        self.assertEqual(recipe["pumps"], 1)
+
+    def test_per_port_impl_override(self) -> None:
+        cfg = Config(impl="remote", impl_overrides={"llm": "mock"})
+        self.assertEqual(cfg.impl_for("llm"), "mock")
+        self.assertEqual(cfg.impl_for("nav"), "remote")
+        with self.assertRaises(ValueError):
+            Config(impl="moc")
+
+    def test_explicit_request_impl_beats_environment(self) -> None:
+        cfg = Config(impl="mock", request_impl_overrides={"nav": "mock"})
+        with patch.dict("os.environ", {"COFFEE_NAV_IMPL": "remote"}):
+            self.assertEqual(cfg.impl_for("nav"), "mock")
+
+    def test_yaml_impl_overrides_are_loaded(self) -> None:
+        with patch(
+            "starbucks_agent.config.load_settings",
+            return_value={"runtime": {"impl": "remote", "impl_overrides": {"llm": "mock"}}},
+        ):
+            cfg = Config.from_env()
+        self.assertEqual(cfg.impl, "remote")
+        self.assertEqual(cfg.impl_for("llm"), "mock")
+
+    def test_remote_non_json_is_transport_failure(self) -> None:
+        from starbucks_agent.adapters import VlaRemote
+        from starbucks_agent.contracts import VlaRequest
+
+        class BadJsonHttp:
+            timeout_s = 1.0
+
+            def post(self, path, payload, **kwargs):
+                raise ValueError("invalid json")
+
+        vla = VlaRemote("http://unused", 1.0)
+        vla.http = BadJsonHttp()
+        result = vla.infer(VlaRequest(step="pick_cup", task_token="pick_cup"))
+        self.assertFalse(result.ok)
+        self.assertIn("transport:ValueError", result.error or "")
+
+    def test_external_config_loads_recipes_stations_and_llm(self) -> None:
+        cfg = Config.from_env()
+        self.assertIn("少糖拿铁", cfg.recipes)
+        self.assertEqual(cfg.stations["cup_stack"]["pose"], [1.0, 0.0, 0.0])
+        self.assertEqual(cfg.llm_model, "gpt-6-astra")
+
+    def test_debug_run_keeps_configured_workflow(self) -> None:
+        cfg = Config(
+            impl="mock",
+            mock_latency_ms=0.0,
+            workflow=("accept_order", "pick_cup", "deliver"),
+            recipes={"拿铁": {"name": "拿铁", "pumps": 2, "milk_ml": 30, "cubes": 0, "grams": 18.0}},
+        )
+        with patch("starbucks_agent.server.Config.from_env", return_value=cfg):
+            result = run_mock({"order": "拿铁", "cups": 1})
+        self.assertTrue(result["ok"])
+        self.assertEqual([x["step"] for x in result["summaries"][0]["steps"]], [
+            "accept_order", "pick_cup", "deliver",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()
+

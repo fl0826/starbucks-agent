@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Starbucks Agent 调试台</title>
+  <style>
+    :root { font-family: Inter, "Microsoft YaHei", system-ui, sans-serif; color: #2b211d; background: #f5f2ed; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: linear-gradient(120deg, #211714, #3d2720); color: #fff; padding: 22px max(20px, calc((100vw - 1240px) / 2)); }
+    header h1 { margin: 0 0 5px; font-size: 23px; letter-spacing: .2px; }
+    header p { margin: 0; color: #d9c9bf; font-size: 13px; }
+    main { max-width: 1240px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; grid-template-columns: 360px 1fr; }
+    .card { background: #fff; border: 1px solid #e7dfd7; border-radius: 16px; padding: 18px; box-shadow: 0 5px 18px #2b211d0b; }
+    h2 { font-size: 16px; margin: 0 0 14px; }
+    h3 { font-size: 14px; margin: 20px 0 9px; }
+    label { display: block; font-size: 12px; color: #6d625c; margin: 12px 0 6px; font-weight: 700; }
+    input, select, button { font: inherit; }
+    input, select { width: 100%; border: 1px solid #d8cec6; border-radius: 9px; padding: 9px 10px; background: #fff; color: #2b211d; }
+    button { border: 0; border-radius: 9px; padding: 10px 13px; cursor: pointer; font-weight: 700; }
+    button.primary { width: 100%; background: #00754a; color: white; margin-top: 15px; }
+    button.secondary { background: #eee8e2; color: #4b3b33; }
+    button.danger { background: #fbe8e3; color: #a32f20; }
+    button:disabled { opacity: .55; cursor: wait; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .hint { color: #82766d; font-size: 12px; line-height: 1.5; }
+    .fault-builder { padding: 12px; border: 1px solid #eee5de; border-radius: 11px; background: #fcfaf8; }
+    .fault-row { display: grid; grid-template-columns: 1.3fr .8fr .9fr .55fr auto; gap: 6px; align-items: end; }
+    .fault-row label { margin-top: 0; font-size: 10px; }
+    .fault-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .fault-chip { display: inline-flex; gap: 7px; align-items: center; border-radius: 999px; padding: 6px 9px; background: #f2e9e2; font: 11px Consolas, monospace; }
+    .fault-chip button { padding: 0; background: transparent; color: #9d2c1e; font-size: 15px; }
+    .flow { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 3px; margin-bottom: 14px; }
+    .flow-step { white-space: nowrap; padding: 7px 10px; border-radius: 999px; background: #f0ece7; color: #81766e; font-size: 11px; }
+    .flow-step.active { background: #dcefe5; color: #176b3d; font-weight: 700; }
+    .flow-step.failed { background: #fbe5df; color: #9d2c1e; font-weight: 700; }
+    .summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .pill { border-radius: 999px; padding: 7px 10px; background: #f0ece7; font-size: 12px; }
+    .pill.ok { background: #e0f2e6; color: #176b3d; }
+    .pill.fail { background: #fbe5df; color: #9d2c1e; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 9px 7px; border-bottom: 1px solid #eee8e3; text-align: left; }
+    th { color: #81766e; font-weight: 700; }
+    td.pass { color: #17733d; font-weight: 700; } td.unknown { color: #996000; font-weight: 700; } td.fail { color: #b02a1c; font-weight: 700; }
+    pre { white-space: pre-wrap; max-height: 270px; overflow: auto; padding: 12px; border-radius: 10px; background: #241d1a; color: #f7f1eb; font: 11px Consolas, monospace; }
+    .empty { color: #8a7d74; font-size: 13px; padding: 30px 0; text-align: center; }
+    @media (max-width: 850px) { main { grid-template-columns: 1fr; } .fault-row { grid-template-columns: 1fr 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>星尘智能机器人 · 星巴克咖啡场景 Agent 调试台</h1>
+    <p>选择实现和配置，验证流程、判定、重试和异常恢复。</p>
+  </header>
+  <main>
+    <section class="card">
+      <h2>创建测试任务</h2>
+      <label for="orderPreset">订单类型</label>
+      <select id="orderPreset"></select>
+      <label for="customOrder">自定义订单</label>
+      <input id="customOrder" placeholder="选择自定义后填写，例如：冰燕麦拿铁" />
+      <div class="grid2">
+        <div><label for="cups">杯数</label><input id="cups" type="number" min="1" max="20" value="1" /></div>
+        <div><label for="latency">Mock 延迟(ms)</label><input id="latency" type="number" min="0" value="50" /></div>
+      </div>
+      <div class="grid2">
+        <div><label for="size">杯型</label><select id="size"><option value="small">小杯</option><option value="medium" selected>中杯</option><option value="large">大杯</option></select></div>
+        <div><label for="temperature">温度</label><select id="temperature"><option value="hot" selected>热</option><option value="iced">冰</option></select></div>
+        <div><label for="ice">冰量</label><select id="ice"><option value="none">去冰</option><option value="less">少冰</option><option value="standard" selected>正常冰</option><option value="extra">多冰</option></select></div>
+        <div><label for="sweetness">甜度</label><select id="sweetness"><option value="none">无糖</option><option value="3">三分糖</option><option value="5">五分糖</option><option value="7">七分糖</option><option value="standard" selected>标准糖</option><option value="full">全糖</option></select></div>
+      </div>
+      <label for="impl">实现</label>
+      <select id="impl"><option value="">跟随 YAML 配置</option><option value="mock">mock（虚拟测试）</option><option value="remote">remote（真实服务）</option></select>
+      <label for="llmImpl">LLM 实现</label>
+      <select id="llmImpl"><option value="">跟随全局/YAML</option><option value="mock">本地 mock（不依赖 LLM 服务）</option><option value="remote">remote（调用 LLM 服务）</option></select>
+      <label>端口实现覆盖（留空跟随全局/YAML）</label>
+      <div class="grid2">
+        <div><label for="navImpl">导航 nav</label><select id="navImpl"><option value="">跟随配置</option><option value="mock">mock</option><option value="remote">remote</option></select></div>
+        <div><label for="vlaImpl">模型 vla</label><select id="vlaImpl"><option value="">跟随配置</option><option value="mock">mock</option><option value="remote">remote</option></select></div>
+        <div><label for="plcImpl">设备 plc</label><select id="plcImpl"><option value="">跟随配置</option><option value="mock">mock</option><option value="remote">remote</option></select></div>
+      </div>
+
+      <h3>故障注入</h3>
+      <div class="fault-builder">
+        <div class="fault-row">
+          <div><label>步骤</label><select id="faultStep"></select></div>
+          <div><label>端口</label><select id="faultPort"><option>vla</option><option>nav</option><option>plc</option></select></div>
+          <div><label>结果</label><select id="faultOutcome"><option value="fail">失败</option><option value="unknown">不确定</option><option value="timeout">超时</option><option value="ok">成功</option></select></div>
+          <div><label>次数</label><input id="faultTimes" type="number" min="1" value="1" /></div>
+          <button class="secondary" id="addFault">添加</button>
+        </div>
+        <div class="fault-list" id="faultList"><span class="hint">暂未添加故障</span></div>
+      </div>
+      <p class="hint">故障注入只用于虚拟测试，不会发送到真实导航或 VLA 服务。</p>
+      <button class="primary" id="run">运行流程</button>
+      <div class="hint" id="status" style="margin-top:10px">等待运行</div>
+    </section>
+
+    <section class="card">
+      <h2>流程结果</h2>
+      <div id="flow" class="flow"></div>
+      <div id="summary" class="summary"><span class="pill">尚无结果</span></div>
+      <div id="tables" class="empty">运行后显示每杯的步骤结果</div>
+      <h3>原始 JSON</h3>
+      <pre id="raw">尚无结果</pre>
+    </section>
+  </main>
+<script>
+  const $ = id => document.getElementById(id);
+  let steps = [];
+  let faults = [];
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function renderFaults() {
+    $('faultList').innerHTML = faults.length ? faults.map((x, i) => `<span class="fault-chip">${esc(x)}<button onclick="removeFault(${i})">×</button></span>`).join('') : '<span class="hint">暂未添加故障</span>';
+  }
+  window.removeFault = i => { faults.splice(i, 1); renderFaults(); };
+  $('addFault').onclick = () => {
+    const step = $('faultStep').value, port = $('faultPort').value, outcome = $('faultOutcome').value, times = Math.max(1, Number($('faultTimes').value));
+    faults.push(`${step}:${port}:${outcome}:${times}`); renderFaults();
+  };
+  $('orderPreset').onchange = () => { $('customOrder').disabled = $('orderPreset').value !== '__custom__'; };
+  $('temperature').onchange = () => { $('ice').disabled = $('temperature').value !== 'iced'; };
+  function updateImplUi() {
+    const remote = $('impl').value === 'remote';
+    ['faultStep', 'faultPort', 'faultOutcome', 'faultTimes', 'addFault'].forEach(id => { $(id).disabled = remote; });
+    if (remote) { $('status').textContent = 'remote 联调：故障注入已禁用'; }
+  }
+  $('impl').onchange = updateImplUi;
+  function render(data) {
+    const allSteps = data.summaries[0]?.steps || [];
+    $('flow').innerHTML = allSteps.map(s => `<span class="flow-step ${s.verdict === 'pass' ? 'active' : s.verdict === 'fail' ? 'failed' : ''}">${esc(s.step)}</span>`).join('');
+    const passed = data.summaries.filter(x => x.ok).length;
+    $('summary').innerHTML = `<span class="pill ${data.ok ? 'ok' : 'fail'}">${data.ok ? '全部完成' : '存在失败'}</span><span class="pill">${passed}/${data.summaries.length} 杯</span><span class="pill">剩余故障：${data.faults_remaining}</span>`;
+    $('tables').className = '';
+    $('tables').innerHTML = data.summaries.map(s => `<h3>${esc(s.cup)} · ${esc(s.order)}</h3><table><thead><tr><th>步骤</th><th>工作站</th><th>判定</th><th>尝试</th><th>耗时</th><th>降级</th></tr></thead><tbody>${s.steps.map(x => `<tr><td>${esc(x.step)}</td><td>${esc(x.station)}</td><td class="${x.verdict}">${esc(x.verdict)}</td><td>${x.attempts}</td><td>${(x.elapsed_s * 1000).toFixed(0)} ms</td><td>${esc((x.degraded || []).join(', ') || '-')}</td></tr>`).join('')}</tbody></table>`).join('');
+    $('raw').textContent = JSON.stringify(data, null, 2);
+  }
+  $('run').onclick = async () => {
+    const button = $('run'); button.disabled = true; $('status').textContent = '运行中…';
+    const selected = $('orderPreset').value;
+    const order = selected === '__custom__'
+      ? ($('customOrder').value.trim() || '拿铁')
+      : `${$('size').value === 'small' ? '小杯' : $('size').value === 'large' ? '大杯' : '中杯'}${$('temperature').value === 'iced' ? '冰' : '热'}${$('ice').value === 'none' ? '去冰' : $('ice').value === 'less' ? '少冰' : $('ice').value === 'extra' ? '多冰' : ''}${$('sweetness').value === 'none' ? '无糖' : $('sweetness').value === '3' ? '三分糖' : $('sweetness').value === '5' ? '五分糖' : $('sweetness').value === '7' ? '七分糖' : $('sweetness').value === 'full' ? '全糖' : ''}${selected}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const res = await fetch('/api/run', { method: 'POST', signal: controller.signal, headers: {'Content-Type':'application/json'}, body: JSON.stringify({ impl: $('impl').value, llm_impl: $('llmImpl').value, nav_impl: $('navImpl').value, vla_impl: $('vlaImpl').value, plc_impl: $('plcImpl').value, order, cups: Number($('cups').value), latency_ms: Number($('latency').value), inject: faults }) });
+      const data = await res.json(); if (!res.ok) throw new Error(data.error || 'request failed');
+      render(data); $('status').textContent = '运行完成';
+    } catch (e) { $('status').textContent = e.name === 'AbortError' ? '错误：请求超时（30 秒）' : `错误：${e.message}`; }
+    finally { clearTimeout(timer); button.disabled = false; }
+  };
+  fetch('/api/meta').then(r => r.json()).then(meta => {
+    steps = meta.steps; $('faultStep').innerHTML = steps.map(x => `<option>${esc(x)}</option>`).join('');
+    $('orderPreset').innerHTML = meta.orders.map(x => `<option>${esc(x)}</option>`).join('') + '<option value="__custom__">自定义订单</option>';
+    $('customOrder').disabled = true;
+    $('ice').disabled = true;
+    updateImplUi();
+  });
+</script>
+</body>
+</html>

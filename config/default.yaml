@@ -1,0 +1,63 @@
+# 运行参数。impl 可用 mock 或 remote；调试页面也可覆盖。
+runtime:
+  impl: mock
+  # 单独联调某个端口时取消注释；环境变量仍可临时覆盖这里。
+  # 取消下面 5 行中的需要项，即可让全局实现按端口覆盖：
+  # impl_overrides:
+  #   nav: remote
+  #   vla: remote
+  #   plc: remote
+  #   llm: mock
+  timeout_s: 5.0
+  cup_budget_s: 120.0
+  mock_latency_ms: 50.0
+  degrade_retries: 1
+
+# 场景和饮品目录。路径相对于当前 YAML 文件所在目录。
+scene_file: scene.yaml
+drinks_dir: drinks
+
+# 流程顺序。新增动作前，需要先在 skills.py 实现对应 Skill。
+workflow:
+  steps:
+    - accept_order
+    - pick_cup
+    - label_cup
+    - add_syrup
+    - brew
+    - add_milk
+    - add_ice
+    - seal_lid
+    - deliver
+    - package
+
+# 局域网服务地址和 LLM 选择。api_key 仅用于本次接口测试。
+services:
+  vla: {url: http://127.0.0.1:8001}
+  nav: {url: http://127.0.0.1:8002}
+  plc: {url: http://127.0.0.1:8003}
+  llm:
+    url: http://127.0.0.1:8004
+    model: gpt-6-astra
+    # 仅用于接口测试；上传 GitHub 后立即作废，不要复用。
+    api_key: ""
+
+# 导航工作站名称和位姿；真实位姿由导航团队联调时替换。
+stations:
+  counter: {name: counter, pose: [0.0, 0.0, 0.0]}
+  cup_stack: {name: cup_stack, pose: [1.0, 0.0, 0.0]}
+  labeling: {name: labeling, pose: [2.0, 0.0, 0.0]}
+  syrup: {name: syrup, pose: [3.0, 0.0, 0.0]}
+  brewer: {name: brewer, pose: [4.0, 0.0, 0.0]}
+  milk: {name: milk, pose: [3.0, 1.0, 0.0]}
+  ice: {name: ice, pose: [3.0, 2.0, 0.0]}
+  sealer: {name: sealer, pose: [2.0, 1.0, 0.0]}
+  handoff: {name: handoff, pose: [0.0, 1.0, 0.0]}
+  bagging: {name: bagging, pose: [0.0, 2.0, 0.0]}
+
+# mock 订单目录。新增品类只需添加一项。
+recipes:
+  少糖拿铁: {name: 少糖拿铁, pumps: 1, milk_ml: 30, cubes: 4, grams: 18.0}
+  拿铁: {name: 拿铁, pumps: 2, milk_ml: 30, cubes: 0, grams: 18.0}
+  冰拿铁: {name: 冰拿铁, pumps: 2, milk_ml: 30, cubes: 4, grams: 18.0}
+  燕麦拿铁: {name: 燕麦拿铁, pumps: 2, milk_ml: 40, cubes: 0, grams: 18.0}

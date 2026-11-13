@@ -1,0 +1,54 @@
+id: americano
+name: 美式
+aliases: [美式咖啡]
+
+options:
+  size: [small, medium, large]
+  temperature: [hot, iced]
+  ice: [none, less, standard, extra]
+  sweetness: [none, 3, 5, 7, full]
+
+defaults:
+  size: medium
+  temperature: hot
+  ice: standard
+  sweetness: standard
+
+sizes:
+  small: {espresso_shots: 1, water_ml: 180}
+  medium: {espresso_shots: 2, water_ml: 240}
+  large: {espresso_shots: 3, water_ml: 300}
+
+sweetness_pumps: {none: 0, 3: 1, 5: 2, 7: 3, standard: 2, full: 4}
+ice_cubes: {none: 0, less: 3, standard: 5, extra: 7}
+
+steps:
+  - id: accept_order
+    station: counter
+  - id: pick_cup
+    station: cup_stack
+  - id: label_cup
+    station: labeling
+    recovery: {policy: retry, max_retries: 1}
+  - id: add_syrup
+    station: syrup
+    when: {sweetness: {not: none}}
+    recovery: {policy: retry, max_retries: 1}
+  - id: brew
+    station: brewer
+    recovery: {policy: manual, max_retries: 0}
+  - id: add_water
+    station: brewer
+    recovery: {policy: manual, max_retries: 0}
+  - id: add_ice
+    station: ice
+    when: {temperature: iced, ice: {not: none}}
+  - id: seal_lid
+    station: sealer
+    recovery: {policy: retry, max_retries: 1}
+  - id: deliver
+    station: handoff
+    recovery: {policy: abort, max_retries: 0}
+  - id: package
+    station: bagging
+    recovery: {policy: abort, max_retries: 0}

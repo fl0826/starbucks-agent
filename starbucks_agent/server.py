@@ -45,7 +45,7 @@ def run_mock(payload: dict[str, Any], *, config_path: str | None = None,
     faults = FaultPlan(payload.get("inject", []))
     rt = Runtime(cfg=cfg, ports=build_ports(cfg, faults=faults), memory=Memory(None))
     orch = Orchestrator(rt)
-    order = str(payload.get("order", "少糖拿铁"))
+    order = str(payload.get("order", "拿铁"))
     cups = max(1, min(int(payload.get("cups", 1)), 20))
     summaries = [orch.run_cup(order, f"cup{i:03d}") for i in range(1, cups + 1)]
     return {

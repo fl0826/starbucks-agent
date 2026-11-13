@@ -32,7 +32,7 @@ def make_runtime(injects: list[str] | None = None) -> Runtime:
     return Runtime(cfg=cfg, ports=ports, memory=Memory(None))
 
 
-def make_dynamic_runtime() -> Runtime:
+def make_dynamic_runtime(injects: list[str] | None = None) -> Runtime:
     base = Config.from_env()
     cfg = Config(
         impl="mock",
@@ -42,7 +42,7 @@ def make_dynamic_runtime() -> Runtime:
         scene=base.scene,
         drinks=base.drinks,
     )
-    return Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))
+    return Runtime(cfg=cfg, ports=build_ports(cfg, faults=FaultPlan(injects or [])), memory=Memory(None))
 
 
 class TestFlow(unittest.TestCase):
@@ -258,6 +258,7 @@ class TestPortContract(unittest.TestCase):
         self.assertIn("add_milk", names)
         self.assertEqual(rt.ports.plant.milk_ml, 300)
         self.assertEqual(rt.ports.plant.ice_cubes, 5)
+        self.assertEqual(rt.ports.plant.syrup_pumps, 2)
         self.assertLess(summary["calls"]["nav"], len(names))
 
     def test_dynamic_hot_sugar_free_americano_plan(self) -> None:
@@ -270,6 +271,14 @@ class TestPortContract(unittest.TestCase):
         self.assertIn("add_water", names)
         self.assertEqual(rt.ports.plant.water_ml, 180)
         self.assertEqual(rt.ports.plant.syrup_pumps, 0)
+
+    def test_dynamic_brew_failure_uses_drink_policy(self) -> None:
+        rt = make_dynamic_runtime(["brew:plc:fail:1"])
+        summary = Orchestrator(rt).run_cup("中杯热美式", "dynamic-brew-fail")
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "manual_intervention_required:brew")
+        brew = next(step for step in summary["steps"] if step["step"] == "brew")
+        self.assertIn("manual_intervention_required", brew["degraded"])
 
     def test_debug_run_keeps_configured_workflow(self) -> None:
         cfg = Config(

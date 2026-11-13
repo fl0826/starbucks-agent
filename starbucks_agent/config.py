@@ -1,11 +1,12 @@
 """配置：实现选择 + 端点 + 预算。
 
-真服务上线那天，只需要改环境变量，代码一行不动：
+真服务联调时优先修改 config/default.yaml；环境变量只用于临时覆盖：
 
-    COFFEE_IMPL=remote              # 全局切到真服务
-    COFFEE_VLA_IMPL=remote          # 也可以只切某一个端口
-    COFFEE_LLM_IMPL=mock            # 联调导航/VLA 时让 LLM 留在本地
-    COFFEE_VLA_URL=http://10.0.0.11:8001
+    runtime:
+      impl: remote
+      # impl_overrides:
+      #   nav: remote
+      #   llm: mock
 """
 
 from __future__ import annotations

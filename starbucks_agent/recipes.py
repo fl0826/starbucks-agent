@@ -78,6 +78,14 @@ def _matches_when(condition: dict[str, Any], selected: dict[str, str]) -> bool:
     return True
 
 
+def _mapped_value(mapping: dict[Any, Any], key: str, default: Any = 0) -> Any:
+    """兼容 YAML 将纯数字键解析为 int 的情况。"""
+    for mapping_key, value in mapping.items():
+        if str(mapping_key) == str(key):
+            return value
+    return default
+
+
 def _build_drink_recipe(text: str, drinks: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     found = _find_drink(text, drinks)
     if not found:
@@ -89,8 +97,8 @@ def _build_drink_recipe(text: str, drinks: dict[str, dict[str, Any]]) -> dict[st
         for key in ("size", "temperature", "ice", "sweetness")
     }
     size_data = drink.get("sizes", {}).get(selected["size"], {})
-    pumps = drink.get("sweetness_pumps", {}).get(selected["sweetness"], 0)
-    cubes = drink.get("ice_cubes", {}).get(selected["ice"], 0)
+    pumps = _mapped_value(drink.get("sweetness_pumps", {}), selected["sweetness"])
+    cubes = _mapped_value(drink.get("ice_cubes", {}), selected["ice"])
     recipe: dict[str, Any] = {
         "name": str(drink.get("name", drink_id)),
         "drink_id": drink_id,

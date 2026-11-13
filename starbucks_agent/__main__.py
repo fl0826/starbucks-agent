@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(prog="starbucks_agent")
     ap.add_argument("--cups", type=int, default=1, help="连续做几杯")
-    ap.add_argument("--order", default="少糖拿铁", help="订单文本，交给 LLM 解析配方")
+    ap.add_argument("--order", default="拿铁", help="订单文本，交给 LLM 解析配方")
     ap.add_argument("--inject", action="append", default=[],
                     metavar="STEP:PORT:OUTCOME[:N]",
                     help="注入故障，如 pick_cup:vla:fail:1")

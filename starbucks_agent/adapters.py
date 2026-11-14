@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from .config import Config
@@ -20,6 +20,7 @@ from .contracts import (
     NavGoal,
     NavResult,
     Observation,
+    RobotStatus,
     VlaRequest,
     VlaResult,
 )
@@ -175,8 +176,12 @@ class VlaMock:
         self.faults = faults
         self.latency_ms = latency_ms
         self.requests: list[VlaRequest] = []
+        self._cancelled: set[str] = set()
 
-    def observe(self, step: str = "") -> Observation:
+    def status(self, timeout_s: float | None = None) -> RobotStatus:
+        return RobotStatus(state="idle", meta={"source": "mock"})
+
+    def observe(self, step: str = "", timeout_s: float | None = None) -> Observation:
         raw = _observation(self.plant, step=step)
         return Observation(images=raw["images"], joints=raw["joints"], eef=raw["eef"],
                            measurements=raw["measurements"], step=step, source="mock")
@@ -184,12 +189,15 @@ class VlaMock:
     def infer(self, req: VlaRequest) -> VlaResult:
         self.requests.append(req)
         t0 = time.perf_counter()
+        rid = req.request_id or f"vla-{req.step}-{int(t0 * 1e6)}"
         mode = self.faults.take("vla", req.step)
         # 超时比正常慢，逼近真实超时的感觉
         time.sleep((self.latency_ms * (3.0 if mode == "timeout" else 1.0)) / 1000.0)
         el = (time.perf_counter() - t0) * 1000.0
-        rid = f"vla-{req.step}-{int(t0 * 1e6)}"
 
+        if rid in self._cancelled:
+            self._cancelled.discard(rid)
+            return VlaResult(ok=False, request_id=rid, latency_ms=el, error="cancelled")
         if mode == "timeout":
             return VlaResult(ok=False, request_id=rid, latency_ms=el, error="timeout")
         if mode == "fail":
@@ -197,18 +205,19 @@ class VlaMock:
                 ok=False, request_id=rid, latency_ms=el, error="vla_failed",
                 meta={"measure": _measure(self.plant),
                       "observation": _observation(self.plant, step=req.step),
-                      "vla_status": "failure"},
+                      "vla_status": "failure", "task_status": "failed"},
             )
 
         _apply_effect(self.plant, req.step, _vla_params(req))
         meta: dict[str, Any] = {
             "measure": _measure(self.plant),
             "observation": _observation(self.plant, step=req.step),
-            "vla_status": "success",
+            "vla_status": "success", "task_status": "completed",
         }
         if mode == "unknown":
             meta["uncertain"] = True
             meta["vla_status"] = "unknown"
+            meta["task_status"] = "unknown"
 
         return VlaResult(
             ok=True,
@@ -219,6 +228,7 @@ class VlaMock:
         )
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
+        self._cancelled.add(request_id)
         return True
 
 
@@ -227,6 +237,15 @@ class NavMock:
         self.plant = plant
         self.faults = faults
         self.latency_ms = latency_ms
+        self._cancelled: set[str] = set()
+
+    def status(self, timeout_s: float | None = None) -> RobotStatus:
+        return RobotStatus(state="idle", location=self.plant.station,
+                           meta={"source": "mock"})
+
+    def current_location(self, timeout_s: float | None = None) -> NavResult:
+        return NavResult(ok=True, station=self.plant.station, pose=[0.0, 0.0, 0.0],
+                         meta={"measure": {"station": self.plant.station}, "source": "mock"})
 
     def go_to(self, goal: NavGoal) -> NavResult:
         request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
@@ -234,6 +253,11 @@ class NavMock:
         mode = self.faults.take("nav", goal.step)
         time.sleep((self.latency_ms * (3.0 if mode == "timeout" else 1.0)) / 1000.0)
         el = (time.perf_counter() - t0) * 1000.0
+
+        if request_id in self._cancelled:
+            self._cancelled.discard(request_id)
+            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
+                             latency_ms=el, error="cancelled")
 
         if mode == "timeout":
             return NavResult(ok=False, request_id=request_id,
@@ -249,11 +273,12 @@ class NavMock:
         )
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
+        self._cancelled.add(request_id)
         return True
 
 
 class LlmMock:
-    """大脑的三种角色，刻意拆成三个方法 —— 它们的预算和调用时机完全不同。"""
+    """大脑的两种角色：订单解析和异常诊断。"""
 
     def __init__(self, latency_ms: float = 50.0, recipes: dict[str, dict[str, Any]] | None = None,
                  drinks: dict[str, dict[str, Any]] | None = None) -> None:
@@ -261,6 +286,7 @@ class LlmMock:
         self.calls = 0
         self.recipes = recipes
         self.drinks = drinks or {}
+        self.diagnoses: list[dict[str, Any]] = []
 
     def _sleep(self) -> None:
         self.calls += 1
@@ -272,12 +298,9 @@ class LlmMock:
 
     def diagnose(self, payload: dict[str, Any]) -> dict[str, Any]:
         self._sleep()
-        return {"action": "retry", "reason": "mock diagnosis"}
-
-    def review(self, payload: dict[str, Any]) -> dict[str, Any]:
-        self._sleep()
-        return {"verdict": "pass", "note": "mock async review"}
-
+        self.diagnoses.append(dict(payload))
+        return {"action": "retry", "case_id": payload.get("case_id", "default_failure"),
+                "reason": "mock diagnosis"}
 
 # ================================================================== remote 端口
 class _Http:
@@ -296,13 +319,30 @@ class _Http:
         with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+    def get(self, path: str, *, timeout_s: float | None = None) -> dict[str, Any]:
+        req = urllib.request.Request(self.base + path, headers=self.headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
 
 class VlaRemote:
     def __init__(self, base: str, timeout_s: float, model: str = "") -> None:
         self.http = _Http(base, timeout_s)
         self.model = model
 
-    def observe(self, step: str = "") -> Observation:
+    def status(self, timeout_s: float | None = None) -> RobotStatus:
+        try:
+            body = self.http.get("/status", timeout_s=timeout_s)
+            return RobotStatus(
+                state=str(body.get("state", body.get("status", "idle"))),
+                request_id=str(body.get("request_id", "")),
+                error=body.get("error"),
+                meta=dict(body.get("meta", {})),
+            )
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError) as exc:
+            return RobotStatus(state="error", error=f"transport:{type(exc).__name__}")
+
+    def observe(self, step: str = "", timeout_s: float | None = None) -> Observation:
         try:
             request_id = f"vla-observe-{uuid.uuid4().hex}"
             deadline = int(time.time() * 1000) + int(self.http.timeout_s * 1000)
@@ -311,7 +351,7 @@ class VlaRemote:
                 "request_id": request_id,
                 "deadline_ms": deadline,
                 "cancel_token": "",
-            })
+            }, timeout_s=timeout_s)
             meta = body.get("meta", {}) if isinstance(body.get("meta", {}), dict) else {}
             raw = body.get("observation", meta.get("observation", body))
             return Observation(images=dict(raw.get("images", {})),
@@ -330,21 +370,26 @@ class VlaRemote:
             "task_token": req.task_token,
             "instruction": req.instruction,
             "horizon": req.horizon,
-            "observation": {
+            "request_id": request_id,
+            "deadline_ms": deadline,
+            "cancel_token": req.cancel_token,
+            "capture_observation": req.capture_observation,
+        }
+        # 默认由 VLA 服务在机器人侧读取实时相机、关节和末端位姿。
+        # 只有调用方明确提供上下文时才附带，避免把上一轮状态误当成当前视觉输入。
+        if req.observation is not None:
+            payload["context_observation"] = {
                 "images": req.observation.images,
                 "joints": req.observation.joints,
                 "eef": req.observation.eef,
                 "measurements": req.observation.measurements,
-            },
-            "request_id": request_id,
-            "deadline_ms": deadline,
-            "cancel_token": req.cancel_token,
-        }
+            }
         if self.model:
             payload["model"] = self.model
         t0 = time.perf_counter()
         try:
-            body = self.http.post("/infer", payload)
+            remaining_s = max(0.001, (deadline - int(time.time() * 1000)) / 1000.0)
+            body = self.http.post("/infer", payload, timeout_s=remaining_s)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             self.cancel(request_id, req.cancel_token)
             return VlaResult(ok=False, request_id=request_id,
@@ -355,7 +400,7 @@ class VlaRemote:
             meta["observation"] = body["observation"]
         if "measure" in body and "measure" not in meta:
             meta["measure"] = body["measure"]
-        for key in ("uncertain", "vla_status"):
+        for key in ("uncertain", "vla_status", "task_status"):
             if key in body and key not in meta:
                 meta[key] = body[key]
         return VlaResult(
@@ -369,7 +414,10 @@ class VlaRemote:
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
         try:
-            body = self.http.post("/cancel", {"request_id": request_id, "cancel_token": cancel_token})
+            body = self.http.post(
+                "/cancel", {"request_id": request_id, "cancel_token": cancel_token},
+                timeout_s=min(self.http.timeout_s, 1.0),
+            )
             return bool(body.get("ok", False))
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             return False
@@ -379,22 +427,57 @@ class NavRemote:
     def __init__(self, base: str, timeout_s: float) -> None:
         self.http = _Http(base, timeout_s)
 
+    def status(self, timeout_s: float | None = None) -> RobotStatus:
+        try:
+            body = self.http.get("/status", timeout_s=timeout_s)
+            return RobotStatus(
+                state=str(body.get("state", body.get("status", "idle"))),
+                location=str(body.get("location", body.get("station", ""))),
+                request_id=str(body.get("request_id", "")),
+                error=body.get("error"),
+                meta=dict(body.get("meta", {})),
+            )
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError) as exc:
+            return RobotStatus(state="error", error=f"transport:{type(exc).__name__}")
+
+    def current_location(self, timeout_s: float | None = None) -> NavResult:
+        try:
+            body = self.http.get("/location", timeout_s=timeout_s)
+            meta = dict(body.get("meta", {}))
+            if "measure" in body and "measure" not in meta:
+                meta["measure"] = body["measure"]
+            return NavResult(
+                ok=bool(body.get("ok", True)),
+                request_id=str(body.get("request_id", "")),
+                station=str(body.get("station", body.get("location", ""))),
+                pose=list(body.get("pose", [])),
+                meta=meta,
+                error=body.get("error"),
+            )
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError) as exc:
+            failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
+            return NavResult(ok=False, error=f"transport:{type(exc).__name__}",
+                             meta={"failure_case": failure_case})
+
     def go_to(self, goal: NavGoal) -> NavResult:
         request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
         deadline = goal.deadline_ms or int(time.time() * 1000) + int(self.http.timeout_s * 1000)
         t0 = time.perf_counter()
         try:
+            remaining_s = max(0.001, (deadline - int(time.time() * 1000)) / 1000.0)
             body = self.http.post("/go_to", {
                 "step": goal.step, "station": goal.station, "timeout_s": goal.timeout_s,
                 "request_id": request_id, "deadline_ms": deadline,
                 "cancel_token": goal.cancel_token,
                 "metadata": goal.metadata,
-            })
+            }, timeout_s=remaining_s)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             self.cancel(request_id, goal.cancel_token)
+            failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
             return NavResult(ok=False, request_id=request_id, station=goal.station,
                              latency_ms=(time.perf_counter() - t0) * 1000,
-                             error=f"transport:{type(exc).__name__}")
+                             error=f"transport:{type(exc).__name__}",
+                             meta={"failure_case": failure_case})
         meta = dict(body.get("meta", {}))
         if "measure" in body and "measure" not in meta:
             meta["measure"] = body["measure"]
@@ -412,7 +495,10 @@ class NavRemote:
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
         try:
-            body = self.http.post("/cancel", {"request_id": request_id, "cancel_token": cancel_token})
+            body = self.http.post(
+                "/cancel", {"request_id": request_id, "cancel_token": cancel_token},
+                timeout_s=min(self.http.timeout_s, 1.0),
+            )
             return bool(body.get("ok", False))
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             return False
@@ -447,7 +533,7 @@ class _Counting:
             return target
 
         def wrapper(*args, **kwargs):
-            if name != "observe":
+            if name not in {"observe", "status", "current_location"}:
                 object.__setattr__(self, "calls", self.calls + 1)
             return target(*args, **kwargs)
 
@@ -500,7 +586,9 @@ class _LlmRemote:
     def parse_recipe(self, text: str) -> dict[str, Any] | None:
         self.calls += 1
         try:
-            return self._post("/parse_recipe", {"text": text})
+            body = self._post("/parse_recipe", {"text": text})
+            recipe = body.get("recipe") if isinstance(body, dict) else None
+            return recipe if isinstance(recipe, dict) else body
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             # 配方解析可以使用本地 YAML 目录，避免 LLM 服务未启动时阻断整杯流程。
             return mock_recipe(text, self.recipes, self.drinks)
@@ -511,11 +599,4 @@ class _LlmRemote:
             return self._post("/diagnose", payload)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             return {"action": "retry", "reason": "llm_unavailable"}
-
-    def review(self, payload: dict[str, Any]) -> dict[str, Any]:
-        self.calls += 1
-        try:
-            return self._post("/review", payload)
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-            return {"verdict": "error", "note": "llm_unavailable"}
 

@@ -48,10 +48,12 @@ class Config:
     endpoints: Endpoints = field(default_factory=Endpoints)
 
     timeout_s: float = 5.0                   # 单次调用超时
+    step_timeout_s: float = 30.0             # 单个 VLA 步骤的 watchdog 预算
+    nav_timeout_s: float = 30.0              # 单次导航的 watchdog 预算
+    step_timeouts: dict[str, float] = field(default_factory=dict)  # 按步骤覆盖 VLA 预算
+    nav_timeouts: dict[str, float] = field(default_factory=dict)    # 按步骤覆盖导航预算
     cup_budget_s: float = 120.0              # 一杯的总预算，超了就 abort
     vla_horizon: int = 8                     # 每次只执行短 chunk，执行后重新观测
-    nav_retries: int = 1                     # 导航失败后的有限重试
-    max_parallel_orders: int = 1             # 共享机器人资源时默认串行
     order_retries: int = 0                   # 整单失败后的自动重排队次数
     pause_on_order_failure: bool = True      # 失败订单暂停队列
 
@@ -62,6 +64,7 @@ class Config:
     recipes: dict[str, dict[str, Any]] = field(default_factory=dict)
     scene: dict[str, Any] = field(default_factory=dict)
     drinks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    recovery: dict[str, dict[str, Any]] = field(default_factory=dict)
     vla_model: str = "single-vla-placeholder"
     llm_model: str = "gpt-6-astra"
     llm_api_key: str = ""
@@ -94,6 +97,10 @@ class Config:
         if not drinks_path.is_absolute():
             drinks_path = selected_path.parent / drinks_path
         drinks = load_drinks(drinks_path)
+        recovery_path = Path(settings.get("recovery_file", "recovery.yaml"))
+        if not recovery_path.is_absolute():
+            recovery_path = selected_path.parent / recovery_path
+        recovery_settings = load_settings(recovery_path)
         api_key_env = os.environ.get("COFFEE_LLM_API_KEY_ENV", llm.get("api_key_env", "OPENAI_API_KEY"))
         api_key = os.environ.get("COFFEE_LLM_API_KEY")
         if api_key is None:
@@ -103,10 +110,12 @@ class Config:
             impl_overrides=dict(impl_overrides),
             endpoints=Endpoints.from_env(settings.get("services", {})),
             timeout_s=float(os.environ.get("COFFEE_TIMEOUT_S", runtime.get("timeout_s", 5.0))),
+            step_timeout_s=float(os.environ.get("COFFEE_STEP_TIMEOUT_S", runtime.get("step_timeout_s", 30.0))),
+            nav_timeout_s=float(os.environ.get("COFFEE_NAV_TIMEOUT_S", runtime.get("nav_timeout_s", 30.0))),
+            step_timeouts={str(k): float(v) for k, v in (runtime.get("step_timeouts", {}) or {}).items()},
+            nav_timeouts={str(k): float(v) for k, v in (runtime.get("nav_timeouts", {}) or {}).items()},
             cup_budget_s=float(os.environ.get("COFFEE_CUP_BUDGET_S", runtime.get("cup_budget_s", 120.0))),
             vla_horizon=int(os.environ.get("COFFEE_VLA_HORIZON", runtime.get("vla_horizon", 8))),
-            nav_retries=int(os.environ.get("COFFEE_NAV_RETRIES", runtime.get("nav_retries", 1))),
-            max_parallel_orders=int(os.environ.get("COFFEE_MAX_PARALLEL_ORDERS", runtime.get("max_parallel_orders", 1))),
             order_retries=int(os.environ.get("COFFEE_ORDER_RETRIES", runtime.get("order_retries", 0))),
             pause_on_order_failure=str(os.environ.get("COFFEE_PAUSE_ON_ORDER_FAILURE", runtime.get("pause_on_order_failure", True))).lower() in {"1", "true", "yes", "on"},
             mock_latency_ms=float(os.environ.get("COFFEE_MOCK_LATENCY_MS", runtime.get("mock_latency_ms", 50.0))),
@@ -116,6 +125,7 @@ class Config:
             recipes=settings.get("recipes", {}),
             scene=scene,
             drinks=drinks,
+            recovery=dict(recovery_settings.get("cases", {}) or {}),
             vla_model=os.environ.get("COFFEE_VLA_MODEL", vla.get("model", "single-vla-placeholder")),
             llm_model=os.environ.get("COFFEE_LLM_MODEL", llm.get("model", "gpt-6-astra")),
             llm_api_key=api_key,

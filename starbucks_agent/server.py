@@ -40,6 +40,8 @@ def run_mock(payload: dict[str, Any], *, config_path: str | None = None,
         impl_overrides=overrides,
         request_impl_overrides=request_overrides,
         mock_latency_ms=float(payload.get("latency_ms", base_cfg.mock_latency_ms)),
+        step_timeout_s=float(payload.get("step_timeout_s", base_cfg.step_timeout_s)),
+        nav_timeout_s=float(payload.get("nav_timeout_s", base_cfg.nav_timeout_s)),
         cup_budget_s=float(payload.get("cup_budget_s", base_cfg.cup_budget_s)),
         degrade_retries=int(payload.get("degrade_retries", base_cfg.degrade_retries)),
     )
@@ -100,6 +102,13 @@ class Handler(BaseHTTPRequestHandler):
                 "orders": sorted(x for x in orders if x),
                 "drinks": drinks,
                 "stations": cfg.stations,
+                "runtime": {
+                    "step_timeout_s": cfg.step_timeout_s,
+                    "nav_timeout_s": cfg.nav_timeout_s,
+                    "step_timeouts": cfg.step_timeouts,
+                    "nav_timeouts": cfg.nav_timeouts,
+                    "cup_budget_s": cfg.cup_budget_s,
+                },
             })
             return
         if self.path == "/api/health":

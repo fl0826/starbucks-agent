@@ -11,10 +11,11 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from .contracts import Observation, TaskState, Verdict, VlaRequest
+from .contracts import Observation, Verdict, VlaRequest
 from .runtime import Ctx, Runtime, StepOutcome
 
 
@@ -24,10 +25,8 @@ class Skill:
     station: str
     execute: Callable[[Ctx, Runtime], StepOutcome]
     oracle: Callable[[StepOutcome, Ctx], Verdict]
-    irreversible: bool = False      # True => UNKNOWN 按 FAIL 处理（保守）
-    need_review: bool = False       # True => UNKNOWN 才异步送 VLM
+    irreversible: bool = False      # True => UNKNOWN 必须升级诊断，不能静默放行
     fallback: str = "retry"         # retry | none
-    audit: bool = False              # 是否允许按历史成功率降低 LLM 审计频率
 
 
 # ------------------------------------------------------------------ oracle 工具
@@ -54,7 +53,11 @@ def _at_least(key: str, minimum: float):
         if "measure" not in out.meta:
             return Verdict.UNKNOWN
         m = out.meta.get("measure", {})
-        return Verdict.PASS if float(m.get(key, 0)) >= minimum else Verdict.FAIL
+        try:
+            value = float(m.get(key, 0))
+        except (TypeError, ValueError):
+            return Verdict.UNKNOWN
+        return Verdict.PASS if value >= minimum else Verdict.FAIL
 
     return oracle
 
@@ -84,23 +87,34 @@ def _pick_cup(ctx: Ctx, rt: Runtime) -> StepOutcome:
 
 
 def _vla_step(ctx: Ctx, rt: Runtime, step: str, instruction: str) -> StepOutcome:
-    ctx.transition(TaskState.INFERENCING, reason="request_vla", step=step)
-    observation = Observation(
-        images=dict(ctx.observation.images),
-        joints=list(ctx.observation.joints),
-        eef=dict(ctx.observation.eef),
-        measurements=dict(ctx.observation.measurements),
-        step=ctx.observation.step,
-        source=ctx.observation.source,
-    )
+    instruction = ctx.instruction_override or instruction
+    request_id = f"vla-{uuid.uuid4().hex}"
+    ctx.current_instruction = instruction
+    ctx.active_request_id = request_id
+    ctx.active_port = "vla"
     request = VlaRequest(
         step=step,
         task_token=step,
         instruction=instruction,
-        observation=observation,
         horizon=int(getattr(rt.cfg, "vla_horizon", 16)),
+        request_id=request_id,
+        deadline_ms=ctx.step_deadline_ms,
+        capture_observation=True,
     )
     r = rt.vla.infer(request)
+    # watchdog 触发后，迟到的旧结果不能覆盖当前上下文，也不能被当成成功。
+    is_current = ctx.active_request_id == request_id
+    if is_current:
+        ctx.active_request_id = ""
+        ctx.active_port = ""
+    if not is_current:
+        return StepOutcome(
+            ok=False,
+            meta={"failure_case": "timeout"},
+            error="late_result_ignored",
+            observation=ctx.observation,
+            request_id=request_id,
+        )
     observation = r.meta.get("observation")
     if isinstance(observation, dict):
         ctx.observation = Observation(
@@ -164,7 +178,11 @@ def _ice_done(out: StepOutcome, ctx: Ctx) -> Verdict:
     measure = out.meta.get("measure", {})
     if expected <= 0:
         return Verdict.PASS if measure.get("ice_skipped") else Verdict.FAIL
-    return Verdict.PASS if float(measure.get("ice_cubes", 0)) >= expected else Verdict.FAIL
+    try:
+        value = float(measure.get("ice_cubes", 0))
+    except (TypeError, ValueError):
+        return Verdict.UNKNOWN
+    return Verdict.PASS if value >= expected else Verdict.FAIL
 
 
 def _seal_lid(ctx: Ctx, rt: Runtime) -> StepOutcome:
@@ -202,13 +220,11 @@ SKILLS: dict[str, Skill] = {
     "pick_cup": Skill(
         name="pick_cup", station="cup_stack",
         execute=_pick_cup, oracle=_flag("cup_in_hand"),
-        audit=True,
     ),
     "label_cup": Skill(
         name="label_cup", station="labeling",
         execute=_label_cup, oracle=_flag("label_ok"),
         irreversible=True,
-        audit=True,
     ),
     "add_syrup": Skill(
         name="add_syrup", station="syrup",
@@ -216,12 +232,10 @@ SKILLS: dict[str, Skill] = {
         oracle=lambda out, ctx: _at_least(
             "syrup_pumps", int(ctx.recipe.get("pumps", 2)))(out, ctx),
         irreversible=True,
-        audit=True,
     ),
     "brew": Skill(
         name="brew", station="brewer",
         execute=_brew, oracle=_at_least("coffee_g", 10.0),
-        audit=True,
     ),
     "add_water": Skill(
         name="add_water", station="brewer",
@@ -229,38 +243,31 @@ SKILLS: dict[str, Skill] = {
         oracle=lambda out, ctx: _at_least(
             "water_ml", int(ctx.recipe.get("water_ml", 240)))(out, ctx),
         irreversible=True,
-        audit=True,
     ),
     "add_milk": Skill(
         name="add_milk", station="milk",
         execute=_add_milk,
         oracle=lambda out, ctx: _at_least(
             "milk_ml", int(ctx.recipe.get("milk_ml", 30)))(out, ctx),
-        need_review=True,
-        audit=True,
     ),
     "add_ice": Skill(
         name="add_ice", station="ice",
         execute=_add_ice, oracle=_ice_done,
-        audit=True,
     ),
     "seal_lid": Skill(
         name="seal_lid", station="sealer",
         execute=_seal_lid, oracle=_flag("lid_ok"),
         irreversible=True,
-        audit=True,
     ),
     "deliver": Skill(
         name="deliver", station="handoff",
         execute=_deliver, oracle=_flag("delivered"),
         fallback="none",
-        audit=True,
     ),
     "package": Skill(
         name="package", station="bagging",
         execute=_package, oracle=_flag("packaged"),
         fallback="none",
-        audit=True,
     ),
 }
 

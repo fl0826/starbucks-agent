@@ -63,7 +63,6 @@ class TestFlow(unittest.TestCase):
         self.assertTrue(s["ok"])
         self.assertEqual(len(s["steps"]), 10)
         self.assertTrue(all(x["verdict"] == "pass" for x in s["steps"]))
-        self.assertEqual(s["reviews"], [])
         # 所有物理操作都由 VLA 执行；只有 accept_order 不调用 VLA。
         self.assertEqual(s["calls"]["vla"], 9)
 
@@ -74,9 +73,100 @@ class TestFlow(unittest.TestCase):
         step = next(x for x in s["steps"] if x["step"] == "pick_cup")
         self.assertEqual(step["attempts"], 2)
         self.assertIn("retry#1", step["degraded"])
+        self.assertTrue(rt.ports.llm.inner.diagnoses)
+        self.assertEqual(rt.ports.llm.inner.diagnoses[0]["verdict"], "fail")
+        self.assertEqual(rt.ports.llm.inner.diagnoses[0]["observation"]["source"], "mock")
 
-    def test_unknown_on_irreversible_is_fail(self) -> None:
-        """关键步骤判不了 => 失败，而不是放行。"""
+    def test_step_watchdog_turns_hanging_vla_into_timeout_diagnosis(self) -> None:
+        """VLA 不返回时，本地 watchdog 取消请求并立即进入 GPT timeout case。"""
+        base = Config.from_env()
+        cfg = Config(
+            impl="mock",
+            mock_latency_ms=30.0,
+            step_timeout_s=0.005,
+            degrade_retries=0,
+            workflow=LEGACY_WORKFLOW,
+            stations=base.stations,
+            recipes=LEGACY_RECIPES,
+            recovery=base.recovery,
+        )
+        rt = Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))
+        summary = Orchestrator(rt).run_cup("拿铁", "watchdog-1")
+        self.assertFalse(summary["ok"])
+        step = next(x for x in summary["steps"] if x["step"] == "pick_cup")
+        self.assertEqual(step["verdict"], "fail")
+        self.assertIn("timeout", step["degraded"])
+        self.assertEqual(step["diagnosis"]["case_id"], "timeout")
+        self.assertTrue(rt.ports.llm.inner.diagnoses)
+        self.assertEqual(rt.ports.llm.inner.diagnoses[0]["case_id"], "timeout")
+
+    def test_navigation_watchdog_uses_same_timeout_case(self) -> None:
+        """导航不返回时也取消请求并走统一 timeout 诊断。"""
+        base = Config.from_env()
+        cfg = Config(
+            impl="mock",
+            mock_latency_ms=30.0,
+            nav_timeout_s=0.005,
+            degrade_retries=0,
+            workflow=LEGACY_WORKFLOW,
+            stations=base.stations,
+            recipes=LEGACY_RECIPES,
+            recovery=base.recovery,
+        )
+        rt = Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))
+        summary = Orchestrator(rt).run_cup("拿铁", "nav-watchdog-1")
+        self.assertFalse(summary["ok"])
+        step = next(x for x in summary["steps"] if x["step"] == "pick_cup")
+        self.assertEqual(step["diagnosis"]["case_id"], "timeout")
+        self.assertIn("nav_failed", summary["abort_reason"] or "")
+
+    def test_gpt_accept_is_blocked_without_recovery_permission(self) -> None:
+        """GPT 不能绕过 recovery.yaml 直接放行失败步骤。"""
+        rt = make_runtime(["pick_cup:vla:fail:2"])
+        rt.ports.llm.inner.diagnose = lambda payload: {"action": "accept"}
+        summary = Orchestrator(rt).run_cup("拿铁", "accept-guard")
+        self.assertFalse(summary["ok"])
+        step = next(x for x in summary["steps"] if x["step"] == "pick_cup")
+        self.assertEqual(step["attempts"], 1)
+        self.assertIn(step["diagnosis"]["action"], {"retry", "manual", "abort"})
+
+    def test_dynamic_plan_controls_instruction_order(self) -> None:
+        """LLM 只识别选项；执行顺序和 instruction 来自 YAML plan/config。"""
+        rt = make_dynamic_runtime()
+        summary = Orchestrator(rt).run_cup("大杯冰五分糖拿铁", "instruction-1")
+        plan_steps = [step["id"] for step in summary["plan"]]
+        request_steps = [req.step for req in rt.ports.vla.inner.requests]
+        self.assertEqual(request_steps, [step for step in plan_steps if step != "accept_order"])
+        self.assertEqual(
+            [req.instruction for req in rt.ports.vla.inner.requests],
+            [
+                "从杯架取一只空杯",
+                "打印并贴好 拿铁 杯贴",
+                "按配方加入 2 泵糖浆",
+                "操作咖啡机萃取 18 g 咖啡",
+                "拧开奶瓶盖并倒入 300 ml 牛奶",
+                "用铲子加入 5 块冰",
+                "取杯盖并沿杯口压紧",
+                "把咖啡放到交付位",
+                "把咖啡放进袋子，并放入吸管和纸巾",
+            ],
+        )
+
+    def test_yaml_step_instruction_override_is_used(self) -> None:
+        """训练后的单步 instruction 可以直接写到饮品 YAML，优先于占位模板。"""
+        rt = make_dynamic_runtime()
+        rt.cfg.drinks["latte"]["steps"][1]["instruction"] = "训练指令：从杯架取空杯"
+        rt.cfg.drinks["latte"]["steps"][1]["timeout_s"] = 12.5
+        rt.cfg.drinks["latte"]["steps"][1]["nav_timeout_s"] = 18.0
+        summary = Orchestrator(rt).run_cup("拿铁", "instruction-override")
+        self.assertEqual(rt.ports.vla.inner.requests[0].instruction, "训练指令：从杯架取空杯")
+        pick = next(step for step in summary["steps"] if step["step"] == "pick_cup")
+        self.assertEqual(pick["instruction"], "训练指令：从杯架取空杯")
+        self.assertEqual(pick["timeout_s"], 12.5)
+        self.assertEqual(pick["nav_timeout_s"], 18.0)
+
+    def test_unknown_on_irreversible_requires_diagnosis(self) -> None:
+        """关键步骤判不了 => 先交给 GPT，不能静默放行。"""
         rt = make_runtime(["seal_lid:vla:unknown:1"])
         s = Orchestrator(rt).run_cup("拿铁", "c3")
         step = next(x for x in s["steps"] if x["step"] == "seal_lid")
@@ -93,20 +183,19 @@ class TestFlow(unittest.TestCase):
         self.assertEqual(step["verdict"], "pass")
         self.assertEqual(step["attempts"], 2)
 
-    def test_unknown_without_review_flag_is_also_diagnosed(self) -> None:
-        """即使步骤没有 need_review，VLA UNKNOWN 也必须交给 GPT 诊断。"""
+    def test_unknown_without_special_policy_is_also_diagnosed(self) -> None:
+        """即使步骤没有专门复核配置，VLA UNKNOWN 也必须交给 GPT 诊断。"""
         rt = make_runtime(["pick_cup:vla:unknown:1"])
         s = Orchestrator(rt).run_cup("拿铁", "c4b")
         step = next(x for x in s["steps"] if x["step"] == "pick_cup")
         self.assertEqual(step["verdict"], "pass")
         self.assertEqual(step["attempts"], 2)
-        self.assertEqual(s["reviews"], [])
 
     def test_unrecoverable_aborts(self) -> None:
         rt = make_runtime(["brew:vla:timeout:5"])
         s = Orchestrator(rt).run_cup("拿铁", "c5")
         self.assertFalse(s["ok"])
-        self.assertIn("step_failed:brew", s["abort_reason"] or "")
+        self.assertIn("manual_intervention_required:brew", s["abort_reason"] or "")
         # 后面的步骤一个都不许跑
         self.assertNotIn("add_milk", [x["step"] for x in s["steps"]])
 
@@ -117,20 +206,32 @@ class TestFlow(unittest.TestCase):
         orch.run_cup("拿铁", "c7")
         self.assertEqual(rt.memory.stats("pick_cup")["pass"], 2)
 
-    def test_vla_receives_fresh_observation_and_state_trace(self) -> None:
+    def test_vla_captures_fresh_observation_on_service_side(self) -> None:
         rt = make_runtime()
         summary = Orchestrator(rt).run_cup("拿铁", "obs-1")
         requests = rt.ports.vla.inner.requests
         self.assertGreaterEqual(len(requests), 2)
-        self.assertEqual(requests[0].observation.step, "pick_cup")
-        self.assertTrue(requests[1].observation.measurements.get("cup_in_hand"))
-        self.assertIn("inferencing", [row["state"] for row in summary["transitions"]])
+        # Agent 只替换 instruction；相机、关节和末端位姿由 VLA 服务获取。
+        self.assertIsNone(requests[0].observation)
+        self.assertIsNone(requests[1].observation)
+        self.assertTrue(rt.ports.plant.cup_in_hand)
+        self.assertIn("executing", [row["state"] for row in summary["transitions"]])
 
     def test_navigation_failure_uses_unified_retry(self) -> None:
         rt = make_runtime(["pick_cup:nav:fail:1"])
         summary = Orchestrator(rt).run_cup("拿铁", "nav-retry")
         self.assertTrue(summary["ok"])
         self.assertEqual(summary["calls"]["nav"], 11)  # 10 go_to + 1 cancel
+
+    def test_missing_location_cannot_skip_navigation(self) -> None:
+        """导航状态缺少点位时，不能沿用旧位置直接跳过导航。"""
+        from starbucks_agent.contracts import NavResult
+
+        rt = make_runtime()
+        rt.ports.nav.inner.current_location = lambda timeout_s=None: NavResult(ok=True)
+        summary = Orchestrator(rt).run_cup("拿铁", "missing-location")
+        self.assertTrue(summary["ok"])
+        self.assertGreaterEqual(summary["calls"]["nav"], len(summary["steps"]))
 
     def test_order_scheduler_pauses_failed_queue(self) -> None:
         rt = make_runtime(["brew:vla:timeout:2"])
@@ -164,6 +265,15 @@ class TestFlow(unittest.TestCase):
         outcome = StepOutcome(ok=False, meta={"measure": {"syrup_pumps": 2}})
         self.assertEqual(oracle(outcome, Ctx(cup_id="stale-measure")), Verdict.FAIL)
 
+    def test_malformed_measure_becomes_unknown(self) -> None:
+        from starbucks_agent.contracts import Verdict
+        from starbucks_agent.runtime import Ctx, StepOutcome
+        from starbucks_agent.skills import _at_least
+
+        oracle = _at_least("water_ml", 240)
+        outcome = StepOutcome(ok=True, meta={"measure": {"water_ml": "not-a-number"}})
+        self.assertEqual(oracle(outcome, Ctx(cup_id="bad-measure")), Verdict.UNKNOWN)
+
 
 class TestPortContract(unittest.TestCase):
     """同一套断言，mock 和 remote 都要过。remote 没起服务时自动跳过。"""
@@ -184,6 +294,12 @@ class TestPortContract(unittest.TestCase):
         r = self._ports().nav.go_to(NavGoal(step="pick_cup", station="cup_stack"))
         self.assertTrue(r.ok)
         self.assertEqual(r.station, "cup_stack")
+
+    def test_status_and_location_contract(self) -> None:
+        ports = self._ports()
+        self.assertEqual(ports.nav.status().state, "idle")
+        self.assertEqual(ports.nav.current_location().station, "counter")
+        self.assertEqual(ports.vla.status().state, "idle")
 
     def test_vla_controls_operation_and_returns_measure(self) -> None:
         from starbucks_agent.contracts import VlaRequest
@@ -214,6 +330,8 @@ class TestPortContract(unittest.TestCase):
         vla.http = vla_http
         vla.infer(VlaRequest(step="pick_cup", task_token="pick_cup"))
         self.assertIsInstance(vla_http.payloads[0][1]["deadline_ms"], int)
+        self.assertNotIn("observation", vla_http.payloads[0][1])
+        self.assertTrue(vla_http.payloads[0][1]["capture_observation"])
 
         nav_http = CaptureHttp({"ok": True, "station": "cup_stack", "meta": {"measure": {}}})
         nav = NavRemote("http://unused", 5.0)
@@ -279,6 +397,41 @@ class TestPortContract(unittest.TestCase):
         self.assertIsNone(cfg.scene["stations"]["cup_stack"]["pose"])
         self.assertEqual(cfg.llm_model, "gpt-6-astra")
         self.assertEqual(set(cfg.drinks), {"americano", "latte"})
+        self.assertIn("grasp_failed", cfg.recovery)
+
+    def test_llm_selection_is_completed_by_yaml_defaults(self) -> None:
+        from starbucks_agent.recipes import resolve_recipe
+
+        cfg = Config.from_env()
+        recipe = resolve_recipe(
+            "大杯拿铁",
+            {"drink_id": "latte", "size": "large"},
+            cfg.recipes,
+            cfg.drinks,
+        )
+        self.assertEqual(recipe["size"], "large")
+        self.assertEqual(recipe["sweetness"], "standard")
+        self.assertEqual(recipe["milk_ml"], 300)
+        self.assertTrue(recipe["plan_steps"])
+
+    def test_step_and_nav_timeout_maps_are_configurable(self) -> None:
+        """default.yaml 的逐步骤预算会分别约束 VLA 和导航。"""
+        base = Config.from_env()
+        cfg = Config(
+            impl="mock",
+            mock_latency_ms=0.0,
+            workflow=LEGACY_WORKFLOW,
+            stations=base.stations,
+            recipes=LEGACY_RECIPES,
+            step_timeouts={"pick_cup": 12.5},
+            nav_timeouts={"pick_cup": 18.0},
+        )
+        summary = Orchestrator(Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))).run_cup(
+            "拿铁", "timeout-map"
+        )
+        pick = next(step for step in summary["steps"] if step["step"] == "pick_cup")
+        self.assertEqual(pick["timeout_s"], 12.5)
+        self.assertEqual(pick["nav_timeout_s"], 18.0)
 
     def test_dynamic_iced_large_sweet_latte_plan(self) -> None:
         rt = make_dynamic_runtime()

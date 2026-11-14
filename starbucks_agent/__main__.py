@@ -30,8 +30,7 @@ def _print_cup(summary: dict) -> None:
               f"{s['attempts']:>4}{s['elapsed_s'] * 1000:>9.0f}  {deg}")
     tail = "OK" if summary["ok"] else f"ABORT ({summary['abort_reason']})"
     calls = " ".join(f"{k}={v}" for k, v in summary["calls"].items())
-    print(f"-- {tail}  total={summary['elapsed_s']:.2f}s  {calls}"
-          f"  reviews={len(summary['reviews'])}")
+    print(f"-- {tail}  total={summary['elapsed_s']:.2f}s  {calls}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="mock | remote（默认读配置）")
     ap.add_argument("--config", default=None, help="YAML 配置文件路径")
     ap.add_argument("--latency", type=float, default=None, help="mock 模拟延迟 ms")
+    ap.add_argument("--step-timeout", type=float, default=None, help="单个 VLA 步骤 watchdog 秒")
+    ap.add_argument("--nav-timeout", type=float, default=None, help="单次导航 watchdog 秒")
     ap.add_argument("--memory", default="runs/memory.json", help="跨杯经验文件")
     ap.add_argument("--out", default="runs", help="账本输出目录")
     ap.add_argument("--json", action="store_true", help="以 JSON 输出")
@@ -64,6 +65,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.latency is not None:
         cfg = replace(cfg, mock_latency_ms=args.latency)
+    if args.step_timeout is not None:
+        cfg = replace(cfg, step_timeout_s=args.step_timeout)
+    if args.nav_timeout is not None:
+        cfg = replace(cfg, nav_timeout_s=args.nav_timeout)
 
     faults = FaultPlan(args.inject)
     ports = build_ports(cfg, faults=faults)
@@ -90,10 +95,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         print(json.dumps(all_summaries, indent=2, ensure_ascii=False))
-
+    else:
+        ok = sum(1 for s in all_summaries if s["ok"])
+        print(f"\n{ok}/{len(all_summaries)} cups ok"
+              + (f"  (fault injections left: {faults.remaining()})" if faults.remaining() else ""))
     ok = sum(1 for s in all_summaries if s["ok"])
-    print(f"\n{ok}/{len(all_summaries)} cups ok"
-          + (f"  (fault injections left: {faults.remaining()})" if faults.remaining() else ""))
     return 0 if ok == len(all_summaries) else 1
 
 

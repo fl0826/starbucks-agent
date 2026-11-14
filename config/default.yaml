@@ -7,18 +7,45 @@ runtime:
   #   vla: remote              # VLA 端口
   #   llm: mock                # LLM 端口
   timeout_s: 5.0               # 单次远程调用超时（秒）
+  step_timeout_s: 30.0         # 未在下面列出的 VLA 步骤的兜底 watchdog（秒）
+  nav_timeout_s: 30.0          # 未在下面列出的导航步骤的兜底 watchdog（秒）
+  # 每一步的正常预算。超过预算会取消当前请求并调用 GPT 诊断；这些是现场校准前的占位值。
+  step_timeouts:
+    accept_order: 5.0
+    pick_cup: 20.0
+    label_cup: 20.0
+    add_syrup: 20.0
+    brew: 45.0
+    add_water: 25.0
+    add_milk: 25.0
+    add_ice: 30.0
+    seal_lid: 20.0
+    deliver: 20.0
+    package: 25.0
+  # 导航预算与 VLA 独立；点位变化大时只改这里或饮品 YAML 的 nav_timeout_s。
+  nav_timeouts:
+    accept_order: 5.0
+    pick_cup: 30.0
+    label_cup: 30.0
+    add_syrup: 30.0
+    brew: 30.0
+    add_water: 30.0
+    add_milk: 30.0
+    add_ice: 35.0
+    seal_lid: 30.0
+    deliver: 30.0
+    package: 30.0
   cup_budget_s: 120.0           # 单杯总预算（秒）
   mock_latency_ms: 50.0         # mock 调用延迟（毫秒）
   degrade_retries: 1            # 同一步最大重试次数
   vla_horizon: 8                # 每次只执行短动作 chunk，随后重新观测
-  nav_retries: 1                # 导航失败后的有限重试
-  max_parallel_orders: 1        # 共享一台机器人时串行；订单仍进入队列
   order_retries: 0              # 整单自动重排队次数
   pause_on_order_failure: true  # 失败订单暂停队列，等待上层确认
 
 # 场景和饮品目录，路径相对于本文件。
 scene_file: scene.yaml
 drinks_dir: drinks
+recovery_file: recovery.yaml
 
 # 各端口服务地址：vla、nav、llm。
 services:

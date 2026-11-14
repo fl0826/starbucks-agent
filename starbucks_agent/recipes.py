@@ -101,6 +101,39 @@ def _mapped_value(mapping: dict[Any, Any], key: str, default: Any = 0) -> Any:
     return default
 
 
+def _compose_drink_recipe(drink_id: str, drink: dict[str, Any], selected: dict[str, str]) -> dict[str, Any]:
+    """只用 YAML 计算数量和步骤，LLM 只能提供选项，不直接改配方。"""
+    defaults = {str(k): str(v) for k, v in drink.get("defaults", {}).items()}
+    size = str(selected.get("size", defaults.get("size", "medium")))
+    sweetness = str(selected.get("sweetness", defaults.get("sweetness", "standard")))
+    serving = str(selected.get("serving", defaults.get("serving", "hot")))
+    if serving not in {"hot", "none", "less", "standard", "extra"}:
+        serving = defaults.get("serving", "hot")
+    temperature = "hot" if serving == "hot" else "iced"
+    ice = "none" if temperature == "hot" else serving
+    normalized = {"size": size, "sweetness": sweetness, "temperature": temperature,
+                  "ice": ice, "serving": serving}
+    size_data = drink.get("sizes", {}).get(size, {})
+    pumps = _mapped_value(drink.get("sweetness_pumps", {}), sweetness)
+    cubes = _mapped_value(drink.get("ice_cubes", {}), ice)
+    recipe: dict[str, Any] = {
+        "name": str(drink.get("name", drink_id)),
+        "drink_id": drink_id,
+        **normalized,
+        "pumps": int(pumps),
+        "cubes": int(cubes),
+        "grams": float(size_data.get("espresso_grams", 18.0)),
+        "espresso_shots": int(size_data.get("espresso_shots", 2)),
+        "water_ml": int(size_data.get("water_ml", 0)),
+        "milk_ml": int(size_data.get("milk_ml", 0)),
+    }
+    recipe["plan_steps"] = [
+        dict(step) for step in drink.get("steps", [])
+        if _matches_when(step.get("when", {}), normalized)
+    ]
+    return recipe
+
+
 def _build_drink_recipe(text: str, drinks: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     found = _find_drink(text, drinks)
     if not found:
@@ -121,25 +154,53 @@ def _build_drink_recipe(text: str, drinks: dict[str, dict[str, Any]]) -> dict[st
     }
     selected.update(temperature=temperature, ice=ice,
                     serving=("hot" if temperature == "hot" else ice))
-    size_data = drink.get("sizes", {}).get(selected["size"], {})
-    pumps = _mapped_value(drink.get("sweetness_pumps", {}), selected["sweetness"])
-    cubes = _mapped_value(drink.get("ice_cubes", {}), selected["ice"])
-    recipe: dict[str, Any] = {
-        "name": str(drink.get("name", drink_id)),
-        "drink_id": drink_id,
-        **selected,
-        "pumps": int(pumps),
-        "cubes": int(cubes),
-        "grams": float(size_data.get("espresso_grams", 18.0)),
-        "espresso_shots": int(size_data.get("espresso_shots", 2)),
-        "water_ml": int(size_data.get("water_ml", 0)),
-        "milk_ml": int(size_data.get("milk_ml", 0)),
+    return _compose_drink_recipe(drink_id, drink, selected)
+
+
+def _find_structured_drink(parsed: dict[str, Any], drinks: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any]] | None:
+    candidate = str(parsed.get("drink_id", parsed.get("drink", "")))
+    if candidate in drinks:
+        return candidate, drinks[candidate]
+    name = str(parsed.get("name", candidate))
+    return _find_drink(name, drinks)
+
+
+def _canonical_option(key: str, value: Any) -> str:
+    value = str(value)
+    aliases = {
+        "size": {"小杯": "small", "中杯": "medium", "大杯": "large"},
+        "sweetness": {"无糖": "none", "三分糖": "3", "五分糖": "5", "七分糖": "7", "全糖": "full"},
+        "serving": {"热": "hot", "去冰": "none", "少冰": "less", "正常冰": "standard", "多冰": "extra"},
     }
-    recipe["plan_steps"] = [
-        dict(step) for step in drink.get("steps", [])
-        if _matches_when(step.get("when", {}), selected)
-    ]
-    return recipe
+    return aliases.get(key, {}).get(value, value)
+
+
+def resolve_recipe(text: str, parsed: dict[str, Any] | None,
+                   catalog: dict[str, dict[str, Any]] | None = None,
+                   drinks: dict[str, dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """把 LLM 的识别结果和本地 YAML 合并成唯一、可执行的订单计划。
+
+    LLM 可以识别 drink_id/size/sweetness/serving；数量、条件步骤和默认值始终由 YAML 计算。
+    这样 remote LLM 的提示词改变时，不会直接改变机器人执行配方。
+    """
+    drinks = drinks or {}
+    parsed = parsed or {}
+    found = _find_structured_drink(parsed, drinks) if parsed else None
+    if found:
+        drink_id, drink = found
+        selected = {
+            key: _canonical_option(key, parsed[key])
+            for key in ("size", "sweetness", "serving")
+            if parsed.get(key) is not None
+        }
+        # 兼容 LLM 返回 temperature + ice，而不是 serving。
+        if "serving" not in selected:
+            if str(parsed.get("temperature", "")) == "hot":
+                selected["serving"] = "hot"
+            elif parsed.get("ice") is not None:
+                selected["serving"] = _canonical_option("serving", parsed["ice"])
+        return _compose_drink_recipe(drink_id, drink, selected)
+    return mock_recipe(text, catalog, drinks)
 
 
 def mock_recipe(text: str, catalog: dict[str, dict[str, Any]] | None = None,

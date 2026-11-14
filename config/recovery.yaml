@@ -1,0 +1,54 @@
+# 恢复策略目录。它是可审查的候选动作集合，不是让 LLM 自由生成机器人动作。
+# GPT 只返回 case_id 和 action；Harness 校验 action 是否在这里，并限制重试次数。
+# GPT 的 accept/pass 放行默认关闭；只有明确在某个 case 设置 allow_accept: true 才允许。
+cases:
+  default_failure:
+    description: "步骤明确失败，但现场状态仍可能可以重新执行"
+    actions: [retry, reobserve, manual, abort]
+    default_action: retry
+    max_retries: 1
+  unknown_result:
+    description: "步骤完成情况无法从 VLA 返回值确认"
+    actions: [reobserve, retry, manual, abort]
+    default_action: reobserve
+    max_retries: 1
+  no_measure:
+    description: "VLA 没有返回可验证的 measure"
+    actions: [reobserve, retry, manual, abort]
+    default_action: reobserve
+    max_retries: 1
+  measure_mismatch:
+    description: "measure 返回了，但没有达到当前步骤目标"
+    actions: [retry, reobserve, manual, abort]
+    default_action: retry
+    max_retries: 1
+  nav_failure:
+    description: "导航没有到达目标点位"
+    actions: [retry, reobserve, manual, abort]
+    default_action: retry
+    max_retries: 1
+  service_busy:
+    description: "导航或 VLA 服务仍在处理上一条请求"
+    actions: [reobserve, retry, manual, abort]
+    default_action: reobserve
+    max_retries: 1
+  timeout:
+    description: "服务超时或请求被取消"
+    actions: [retry, manual, abort]
+    default_action: retry
+    max_retries: 1
+  grasp_failed:
+    description: "疑似抓空、抓偏或末端没有形成有效抓取"
+    actions: [reobserve, retry, manual, abort]
+    default_action: reobserve
+    max_retries: 1
+  object_dropped:
+    description: "移动或操作过程中疑似掉杯/掉料"
+    actions: [reobserve, manual, abort]
+    default_action: manual
+    max_retries: 0
+  cup_spilled:
+    description: "疑似洒漏，继续执行可能污染设备或错误交付"
+    actions: [manual, abort]
+    default_action: manual
+    max_retries: 0

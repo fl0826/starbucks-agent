@@ -1,6 +1,6 @@
-"""运行时：上下文、记忆、复核队列、账本。
+"""运行时：上下文、记忆和账本。
 
-这里的每一样都是"纯代码"—— 不含任何智能。智能只在 LLM 那三个调用点上。
+这里的每一样都是"纯代码"—— 不含任何智能。智能只在 LLM 的订单解析和异常诊断调用点上。
 """
 
 from __future__ import annotations
@@ -33,12 +33,16 @@ class StepRecord:
     step: str
     station: str
     verdict: str
+    instruction: str = ""
+    timeout_s: float = 0.0
+    nav_timeout_s: float = 0.0
     attempts: int = 1
     degraded: list[str] = field(default_factory=list)
     elapsed_s: float = 0.0
     error: str | None = None
     state: str = ""
     diagnosis: dict[str, Any] = field(default_factory=dict)
+    attempt_verdicts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -48,6 +52,7 @@ class Ctx:
     cup_id: str
     station: str = "counter"
     recipe: dict[str, Any] = field(default_factory=dict)
+    plan: list[dict[str, Any]] = field(default_factory=list)
     observation: Observation = field(default_factory=Observation)
     records: list[StepRecord] = field(default_factory=list)
     abort: bool = False
@@ -57,6 +62,12 @@ class Ctx:
     current_step: str = ""
     transitions: list[dict[str, Any]] = field(default_factory=list)
     last_error: str | None = None
+    current_instruction: str = ""
+    instruction_override: str = ""
+    step_timeout_s: float = 0.0
+    step_deadline_ms: int | None = None
+    active_request_id: str = ""
+    active_port: str = ""
 
     def record(self, rec: StepRecord) -> None:
         self.records.append(rec)
@@ -97,26 +108,10 @@ class Memory:
     def stats(self, step: str) -> dict[str, int]:
         return self.data.get(step, {"pass": 0, "fail": 0, "unknown": 0})
 
-    def verification_interval(self, step: str) -> int:
-        """根据历史质量给出审计间隔；失败越多，间隔越短。"""
+    def success_rate(self, step: str) -> float:
         stats = self.stats(step)
-        failures = stats.get("fail", 0) + stats.get("unknown", 0)
         total = sum(stats.values())
-        if total < 3 or failures:
-            return 1
-        if stats.get("pass", 0) >= 6:
-            return 4
-        if stats.get("pass", 0) >= 3:
-            return 2
-        return 1
-
-    def should_audit(self, step: str, attempt_number: int) -> bool:
-        interval = self.verification_interval(step)
-        if interval <= 1:
-            return True
-        total = sum(self.stats(step).values())
-        # attempt_number 只用于保留接口兼容；审计频率按跨杯历史样本决定。
-        return (total + 1) % interval == 0
+        return round(stats.get("pass", 0) / total, 4) if total else 0.0
 
     def save(self) -> None:
         if self.path:
@@ -126,38 +121,12 @@ class Memory:
             )
 
 
-# --------------------------------------------------------------------- 复核队列
-class ReviewQueue:
-    """UNKNOWN 的步骤进这里，不阻塞主流程。一杯结束后统一消化。
-
-    单线程、确定性 —— 这样才可测试。上线程是后面的事。
-    """
-
-    def __init__(self) -> None:
-        self.items: list[dict[str, Any]] = []
-
-    def put(self, item: dict[str, Any]) -> None:
-        self.items.append(item)
-
-    def drain(self, llm: Any) -> list[dict[str, Any]]:
-        out = []
-        while self.items:
-            item = self.items.pop(0)
-            try:
-                result = llm.review(item)
-            except Exception as exc:  # noqa: BLE001 - 复核失败不能拖垮主流程
-                result = {"verdict": "error", "note": f"{type(exc).__name__}"}
-            out.append({"item": item, "result": result})
-        return out
-
-
 # --------------------------------------------------------------------- 运行时
 @dataclass
 class Runtime:
     cfg: Config
     ports: Ports
     memory: Memory
-    reviews: ReviewQueue = field(default_factory=ReviewQueue)
 
     @property
     def vla(self):

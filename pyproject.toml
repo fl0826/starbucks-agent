@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "starbucks-agent"
-version = "0.2.0"
+version = "0.2.1"
 description = "星尘智能机器人在星巴克咖啡场景中的 Agent/Harness 虚拟测试骨架"
 requires-python = ">=3.11"
 dependencies = ["PyYAML>=6.0"]

@@ -10,5 +10,5 @@
     orchestrator.py 主循环：前置 → 执行 → 三态判定 → 路由
 """
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 

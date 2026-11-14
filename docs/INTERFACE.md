@@ -1,6 +1,6 @@
 # 服务接口
 
-本项目只负责 Agent/Harness。导航、VLA、设备控制和 LLM 在局域网内提供 HTTP 服务。
+本项目只负责 Agent/Harness。导航、VLA 和 LLM 在局域网内提供 HTTP 服务；咖啡机、打印、糖浆、冰块和压盖动作由 VLA 控制机器人完成。
 
 服务地址、工作站点位、GPT 模型和接口测试 API key 配置见项目根目录的 `config/default.yaml`。该 key 仅用于测试，上传 GitHub 后必须作废；Harness 只把它放在 LLM 请求的 `Authorization: Bearer ...` 请求头中，不会写入日志。
 
@@ -38,17 +38,75 @@ POST /cancel
 {"request_id":"req-001","cancel_token":"..."}
 ```
 
+## 部署拓扑和实现切换
+
+建议把第一版拆成三个服务：
+
+```text
+Agent/Harness ──HTTP──> VLA 服务
+       │
+       ├────HTTP──────> 导航服务
+       └────HTTP──────> GPT-6-Astra / LLM 服务
+```
+
+默认 mock 运行时可以直接在本机跑通全流程。接入真实服务时，配置可以写成：
+
+```yaml
+runtime:
+  impl: remote
+services:
+  vla: {url: http://真实-vla:8001, model: single-vla-placeholder}
+  nav: {url: http://真实-nav:8002}
+  llm: {url: http://真实-llm:8004, model: gpt-6-astra}
+```
+
+只替换某一个端口时保留全局 mock，并增加：
+
+```yaml
+runtime:
+  impl: mock
+  impl_overrides:
+    vla: remote
+    nav: mock
+    llm: mock
+```
+
+环境变量 `COFFEE_IMPL`、`COFFEE_VLA_IMPL`、`COFFEE_NAV_IMPL`、`COFFEE_LLM_IMPL` 以及对应的 URL/模型变量只用于临时覆盖配置。真实服务至少要实现：VLA 的 `POST /infer`、`POST /observation`、`POST /cancel`，导航的 `POST /go_to`、`POST /cancel`，并回传 `request_id`、`ok` 和 `meta`。`meta.measure` 用于快速完成判定；无法确认时返回 `meta.uncertain=true`，Harness 才会让 GPT 诊断是否重试、放行、人工复核或终止。
+
+VLA 可以只部署一个模型，通过 `instruction`、`task_token`、`step` 区分取杯、加糖浆、加水、加冰、压盖等子任务。每次 `/infer` 都会收到上一轮 `observation`，并应返回下一轮相机/关节/末端观测；如果服务无法提供明确测量值，必须返回 `uncertain`，不能伪造成功。
+
+## 可替换参数
+
+以下内容目前是为了让 mock 流程跑通而设置的占位值，现场接入前需要替换：
+
+- `config/scene.yaml` 的站点 pose、工作站能力和安全半径；
+- `config/drinks/*.yaml` 的杯型、糖度、冰量、配料数量和步骤；
+- `config/default.yaml` 的 VLA horizon、重试次数、服务 URL、模型名和 instruction 模板；
+- mock 返回的 `observation` 与 `measure` 字段。
+
+代码本身不依赖 Windows 路径，使用 Python 3.11+、`pathlib` 和 YAML 配置；在项目目录执行 `python -m pip install -e .` 后，Windows、Linux、macOS 都通过 `python -m starbucks_agent` 使用同一套入口。
+
 `/cancel` 必须尽快停止尚未完成的动作，并返回：
 
 ```json
 {"ok": true, "request_id": "req-001"}
 ```
 
-Harness 的客户端超时只能停止等待，不能保证远端动作停止；所以 VLA、导航和设备服务都必须实现请求级 deadline 和 `/cancel`。
+Harness 的客户端超时只能停止等待，不能保证远端动作停止；所以 VLA 和导航服务都必须实现请求级 deadline 和 `/cancel`。
 
 `deadline_ms` 是绝对 Unix 毫秒时间戳，不是相对时长。Harness 和服务端必须使用同步时钟（建议 NTP）；时钟偏差会等比例改变实际截止时间。Harness 的 Remote adapter 在调用方未提供值时，会按本地请求超时自动补齐一个绝对时间戳，但服务团队仍应按该字段实现截止控制。
 
 ## VLA
+
+可选的初始观测端点：
+
+```http
+POST /observation
+{"step":"order_start"}
+```
+
+返回 `observation` 对象。没有该端点时，Harness 会使用空观测启动，并要求第一次 `/infer`
+返回完整观测；真机接入建议实现该端点，确保第一步也能看到相机和机器人状态。
 
 ```http
 POST /infer
@@ -74,9 +132,42 @@ POST /infer
 }
 ```
 
-返回 `chunk` 和 `meta.measure`。VLA 可以返回自报结果，但 Harness 不直接使用 `ok` 作为最终完成判断。
+返回 `chunk` 和 `meta.measure`。所有取放、贴标、加料、咖啡机操作、压盖和交付动作都由 VLA 执行。VLA 可以返回自报结果，但 Harness 不直接使用 `ok` 作为最终完成判断。
+
+VLA 也应返回最新观测，供下一次短 chunk 推理使用：
+
+```json
+{
+  "measure": {"cup_in_hand": true},
+  "observation": {
+    "images": {"front": "..."},
+    "joints": [],
+    "eef": {},
+    "measurements": {"cup_in_hand": true}
+  },
+  "vla_status": "success"
+}
+```
+
+`vla_status` 可以是 `success`、`failure` 或 `unknown`。如果 `ok=true` 但没有 `measure`，Harness
+会把结果视为 UNKNOWN，并调用 GPT `diagnose`；如果 VLA 标记 `uncertain`，同样会进入诊断；如果 `ok=false`，优先按明确失败进入有限恢复。
 
 响应额外字段：`chunk` 为动作序列，`latency_ms` 为服务耗时。
+
+步骤完成时，`meta.measure` 使用以下字段：
+
+| step | measure |
+|---|---|
+| `pick_cup` | `cup_in_hand: true` |
+| `label_cup` | `label_ok: true` |
+| `add_syrup` | `syrup_pumps` |
+| `brew` | `coffee_g` |
+| `add_water` | `water_ml` |
+| `add_milk` | `milk_ml` |
+| `add_ice` | `ice_cubes` |
+| `seal_lid` | `lid_ok: true` |
+| `deliver` | `delivered: true` |
+| `package` | `packaged: true` |
 
 ## 导航
 
@@ -96,26 +187,6 @@ POST /go_to
 ```
 
 响应额外字段：`station` 为实际到达工作站，`pose` 为实际位姿，`latency_ms` 为导航耗时。
-
-## 设备/PLC
-
-```http
-POST /run
-```
-
-```json
-{
-  "step": "add_syrup",
-  "device": "pump",
-  "action": "dispense",
-  "params": {"pumps": 2},
-  "request_id": "plc-001",
-  "deadline_ms": 1790000000000,
-  "cancel_token": "token"
-}
-```
-
-响应额外字段：`device` 为实际执行设备，`latency_ms` 为设备调用耗时。
 
 ## LLM
 

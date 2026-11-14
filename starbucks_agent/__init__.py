@@ -1,6 +1,6 @@
 """starbucks_agent —— 咖啡流程的 agent harness 骨架。
 
-目的：真机服务（VLA / 导航 / PLC / LLM）尚未就绪时，先把编排流程跑通。
+目的：真机服务（VLA / 导航 / LLM）尚未就绪时，先把编排流程跑通。
 
 分层：
     contracts.py   端口契约（harness 唯一依赖的接口）
@@ -10,5 +10,5 @@
     orchestrator.py 主循环：前置 → 执行 → 三态判定 → 路由
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 

@@ -13,6 +13,7 @@ from .adapters import FaultPlan, build_ports
 from .config import Config
 from .orchestrator import Orchestrator
 from .runtime import Memory, Runtime
+from .scheduler import OrderScheduler
 from .skills import ORDER
 
 
@@ -26,9 +27,9 @@ def run_mock(payload: dict[str, Any], *, config_path: str | None = None,
     overrides = {} if requested_impl else dict(base_cfg.impl_overrides)
     request_overrides = {
         port: str(requested_impl)
-        for port in ("nav", "vla", "plc", "llm")
+        for port in ("nav", "vla", "llm")
     } if requested_impl else {}
-    for port in ("nav", "vla", "plc", "llm"):
+    for port in ("nav", "vla", "llm"):
         value = payload.get(f"{port}_impl")
         if value:
             overrides[port] = str(value)
@@ -45,12 +46,16 @@ def run_mock(payload: dict[str, Any], *, config_path: str | None = None,
     faults = FaultPlan(payload.get("inject", []))
     rt = Runtime(cfg=cfg, ports=build_ports(cfg, faults=faults), memory=Memory(None))
     orch = Orchestrator(rt)
+    scheduler = OrderScheduler(orch, cfg)
     order = str(payload.get("order", "拿铁"))
     cups = max(1, min(int(payload.get("cups", 1)), 20))
-    summaries = [orch.run_cup(order, f"cup{i:03d}") for i in range(1, cups + 1)]
+    for i in range(1, cups + 1):
+        scheduler.submit(order, f"cup{i:03d}")
+    summaries = scheduler.run_pending()
     return {
-        "ok": all(item["ok"] for item in summaries),
+        "ok": all(item["ok"] for item in summaries) and not scheduler.paused,
         "summaries": summaries,
+        "queue": scheduler.status(),
         "faults_remaining": faults.remaining(),
     }
 
@@ -77,10 +82,25 @@ class Handler(BaseHTTPRequestHandler):
             cfg = self.config()
             steps = set(cfg.workflow or ORDER)
             orders = set(cfg.recipes) if not cfg.drinks else set()
+            drinks = []
             for drink in cfg.drinks.values():
-                orders.add(str(drink.get("name", drink.get("id", ""))))
+                drink_id = str(drink.get("id", ""))
+                drink_name = str(drink.get("name", drink_id))
+                orders.add(drink_name)
+                drinks.append({
+                    "id": drink_id,
+                    "name": drink_name,
+                    "options": drink.get("options", {}),
+                    "defaults": drink.get("defaults", {}),
+                    "labels": drink.get("labels", {}),
+                })
                 steps.update(str(step.get("id")) for step in drink.get("steps", []))
-            self._json(200, {"steps": sorted(steps), "orders": sorted(x for x in orders if x), "stations": cfg.stations})
+            self._json(200, {
+                "steps": sorted(steps),
+                "orders": sorted(x for x in orders if x),
+                "drinks": drinks,
+                "stations": cfg.stations,
+            })
             return
         if self.path == "/api/health":
             cfg = self.config()

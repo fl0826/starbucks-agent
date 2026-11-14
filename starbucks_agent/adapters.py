@@ -19,8 +19,7 @@ from .config import Config
 from .contracts import (
     NavGoal,
     NavResult,
-    PlcCommand,
-    PlcResult,
+    Observation,
     VlaRequest,
     VlaResult,
 )
@@ -80,6 +79,18 @@ def _measure(plant: MockPlant) -> dict[str, Any]:
     }
 
 
+def _observation(plant: MockPlant, *, step: str = "") -> dict[str, Any]:
+    """Mock 的观测形状与真实 VLA 服务保持一致。"""
+    return {
+        "images": {"front": "mock://front"},
+        "joints": [],
+        "eef": {"station": plant.station},
+        "measurements": _measure(plant),
+        "step": step,
+        "source": "mock",
+    }
+
+
 def _apply_effect(plant: MockPlant, step: str, params: dict[str, Any]) -> None:
     if step == "pick_cup":
         plant.cup_in_hand = True
@@ -110,10 +121,18 @@ def _vla_params(req: VlaRequest) -> dict[str, Any]:
     真 VLA 会从 instruction 生成动作；mock 只需把同一数量反映到虚拟
     设备测量值，避免动态配方又退回固定的 30 ml。
     """
-    if req.step == "add_milk":
-        match = re.search(r"(\d+(?:\.\d+)?)\s*ml", req.instruction)
-        if match:
-            return {"ml": float(match.group(1))}
+    match = re.search(r"(\d+(?:\.\d+)?)\s*ml", req.instruction)
+    if match and req.step in {"add_water", "add_milk"}:
+        return {"ml": float(match.group(1))}
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:泵|泵数)", req.instruction)
+    if match and req.step == "add_syrup":
+        return {"pumps": int(float(match.group(1)))}
+    match = re.search(r"(\d+(?:\.\d+)?)\s*g", req.instruction)
+    if match and req.step == "brew":
+        return {"grams": float(match.group(1))}
+    match = re.search(r"(\d+)\s*块", req.instruction)
+    if match and req.step == "add_ice":
+        return {"cubes": int(match.group(1))}
     return {}
 
 
@@ -123,8 +142,8 @@ class FaultPlan:
 
     规格写法："步骤:端口:结果[:次数]"
         pick_cup:vla:fail:2      取杯的 VLA 连调 2 次都失败
-        seal_lid:plc:unknown     压盖的 PLC 返回"判不了"
-        brew:plc:timeout         咖啡机超时
+        seal_lid:vla:unknown     压盖动作判不了
+        brew:vla:timeout         咖啡机操作超时
     """
 
     VALID = {"ok", "fail", "unknown", "timeout"}
@@ -155,8 +174,15 @@ class VlaMock:
         self.plant = plant
         self.faults = faults
         self.latency_ms = latency_ms
+        self.requests: list[VlaRequest] = []
+
+    def observe(self, step: str = "") -> Observation:
+        raw = _observation(self.plant, step=step)
+        return Observation(images=raw["images"], joints=raw["joints"], eef=raw["eef"],
+                           measurements=raw["measurements"], step=step, source="mock")
 
     def infer(self, req: VlaRequest) -> VlaResult:
+        self.requests.append(req)
         t0 = time.perf_counter()
         mode = self.faults.take("vla", req.step)
         # 超时比正常慢，逼近真实超时的感觉
@@ -169,13 +195,20 @@ class VlaMock:
         if mode == "fail":
             return VlaResult(
                 ok=False, request_id=rid, latency_ms=el, error="vla_failed",
-                meta={"measure": _measure(self.plant)},
+                meta={"measure": _measure(self.plant),
+                      "observation": _observation(self.plant, step=req.step),
+                      "vla_status": "failure"},
             )
 
         _apply_effect(self.plant, req.step, _vla_params(req))
-        meta: dict[str, Any] = {"measure": _measure(self.plant)}
+        meta: dict[str, Any] = {
+            "measure": _measure(self.plant),
+            "observation": _observation(self.plant, step=req.step),
+            "vla_status": "success",
+        }
         if mode == "unknown":
             meta["uncertain"] = True
+            meta["vla_status"] = "unknown"
 
         return VlaResult(
             ok=True,
@@ -185,7 +218,7 @@ class VlaMock:
             meta=meta,
         )
 
-    def cancel(self, request_id: str) -> bool:
+    def cancel(self, request_id: str, cancel_token: str = "") -> bool:
         return True
 
 
@@ -215,39 +248,7 @@ class NavMock:
             latency_ms=el, meta={"measure": {"station": goal.station}},
         )
 
-    def cancel(self, request_id: str) -> bool:
-        return True
-
-
-class PlcMock:
-    def __init__(self, plant: MockPlant, faults: FaultPlan, latency_ms: float = 50.0) -> None:
-        self.plant = plant
-        self.faults = faults
-        self.latency_ms = latency_ms
-
-    def run(self, cmd: PlcCommand) -> PlcResult:
-        t0 = time.perf_counter()
-        mode = self.faults.take("plc", cmd.step)
-        time.sleep((self.latency_ms * (3.0 if mode == "timeout" else 1.0)) / 1000.0)
-        el = (time.perf_counter() - t0) * 1000.0
-
-        if mode == "timeout":
-            return PlcResult(ok=False, request_id=cmd.request_id,
-                             device=cmd.device, latency_ms=el, error="timeout")
-        if mode == "fail":
-            return PlcResult(
-                ok=False, request_id=cmd.request_id, device=cmd.device, latency_ms=el, error="plc_failed",
-                meta={"measure": _measure(self.plant)},
-            )
-
-        _apply_effect(self.plant, cmd.step, cmd.params)
-        meta: dict[str, Any] = {"measure": _measure(self.plant)}
-        if mode == "unknown":
-            meta["uncertain"] = True
-        return PlcResult(ok=True, request_id=cmd.request_id,
-                         device=cmd.device, latency_ms=el, meta=meta)
-
-    def cancel(self, request_id: str) -> bool:
+    def cancel(self, request_id: str, cancel_token: str = "") -> bool:
         return True
 
 
@@ -297,8 +298,29 @@ class _Http:
 
 
 class VlaRemote:
-    def __init__(self, base: str, timeout_s: float) -> None:
+    def __init__(self, base: str, timeout_s: float, model: str = "") -> None:
         self.http = _Http(base, timeout_s)
+        self.model = model
+
+    def observe(self, step: str = "") -> Observation:
+        try:
+            request_id = f"vla-observe-{uuid.uuid4().hex}"
+            deadline = int(time.time() * 1000) + int(self.http.timeout_s * 1000)
+            body = self.http.post("/observation", {
+                "step": step,
+                "request_id": request_id,
+                "deadline_ms": deadline,
+                "cancel_token": "",
+            })
+            meta = body.get("meta", {}) if isinstance(body.get("meta", {}), dict) else {}
+            raw = body.get("observation", meta.get("observation", body))
+            return Observation(images=dict(raw.get("images", {})),
+                               joints=list(raw.get("joints", [])),
+                               eef=dict(raw.get("eef", {})),
+                               measurements=dict(raw.get("measurements", raw.get("measure", {}))),
+                               step=step, source="camera")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError):
+            return Observation(step=step, source="unavailable")
 
     def infer(self, req: VlaRequest) -> VlaResult:
         request_id = req.request_id or f"vla-{uuid.uuid4().hex}"
@@ -318,26 +340,36 @@ class VlaRemote:
             "deadline_ms": deadline,
             "cancel_token": req.cancel_token,
         }
+        if self.model:
+            payload["model"] = self.model
         t0 = time.perf_counter()
         try:
             body = self.http.post("/infer", payload)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            self.cancel(request_id)
+            self.cancel(request_id, req.cancel_token)
             return VlaResult(ok=False, request_id=request_id,
                              latency_ms=(time.perf_counter() - t0) * 1000,
                              error=f"transport:{type(exc).__name__}")
+        meta = dict(body.get("meta", {}))
+        if "observation" in body and "observation" not in meta:
+            meta["observation"] = body["observation"]
+        if "measure" in body and "measure" not in meta:
+            meta["measure"] = body["measure"]
+        for key in ("uncertain", "vla_status"):
+            if key in body and key not in meta:
+                meta[key] = body[key]
         return VlaResult(
             ok=bool(body.get("ok", False)),
             request_id=str(body.get("request_id", request_id)),
             chunk=body.get("chunk", []),
             latency_ms=float(body.get("latency_ms", (time.perf_counter() - t0) * 1000)),
-            meta=body.get("meta", {}),
+            meta=meta,
             error=body.get("error"),
         )
 
-    def cancel(self, request_id: str) -> bool:
+    def cancel(self, request_id: str, cancel_token: str = "") -> bool:
         try:
-            body = self.http.post("/cancel", {"request_id": request_id})
+            body = self.http.post("/cancel", {"request_id": request_id, "cancel_token": cancel_token})
             return bool(body.get("ok", False))
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             return False
@@ -359,60 +391,28 @@ class NavRemote:
                 "metadata": goal.metadata,
             })
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            self.cancel(request_id)
+            self.cancel(request_id, goal.cancel_token)
             return NavResult(ok=False, request_id=request_id, station=goal.station,
                              latency_ms=(time.perf_counter() - t0) * 1000,
                              error=f"transport:{type(exc).__name__}")
+        meta = dict(body.get("meta", {}))
+        if "measure" in body and "measure" not in meta:
+            meta["measure"] = body["measure"]
+        if "uncertain" in body and "uncertain" not in meta:
+            meta["uncertain"] = body["uncertain"]
         return NavResult(
             ok=bool(body.get("ok", False)),
             request_id=str(body.get("request_id", request_id)),
             station=str(body.get("station", goal.station)),
             pose=body.get("pose", []),
             latency_ms=float(body.get("latency_ms", 0.0)),
-            meta=body.get("meta", {}),
+            meta=meta,
             error=body.get("error"),
         )
 
-    def cancel(self, request_id: str) -> bool:
+    def cancel(self, request_id: str, cancel_token: str = "") -> bool:
         try:
-            body = self.http.post("/cancel", {"request_id": request_id})
-            return bool(body.get("ok", False))
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-            return False
-
-
-class PlcRemote:
-    def __init__(self, base: str, timeout_s: float) -> None:
-        self.http = _Http(base, timeout_s)
-
-    def run(self, cmd: PlcCommand) -> PlcResult:
-        request_id = cmd.request_id or f"plc-{uuid.uuid4().hex}"
-        deadline = cmd.deadline_ms or int(time.time() * 1000) + int(self.http.timeout_s * 1000)
-        t0 = time.perf_counter()
-        try:
-            body = self.http.post("/run", {
-                "step": cmd.step, "device": cmd.device,
-                "action": cmd.action, "params": cmd.params,
-                "request_id": request_id, "deadline_ms": deadline,
-                "cancel_token": cmd.cancel_token,
-            })
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            self.cancel(request_id)
-            return PlcResult(ok=False, request_id=request_id, device=cmd.device,
-                             latency_ms=(time.perf_counter() - t0) * 1000,
-                             error=f"transport:{type(exc).__name__}")
-        return PlcResult(
-            ok=bool(body.get("ok", False)),
-            request_id=str(body.get("request_id", request_id)),
-            device=str(body.get("device", cmd.device)),
-            latency_ms=float(body.get("latency_ms", 0.0)),
-            meta=body.get("meta", {}),
-            error=body.get("error"),
-        )
-
-    def cancel(self, request_id: str) -> bool:
-        try:
-            body = self.http.post("/cancel", {"request_id": request_id})
+            body = self.http.post("/cancel", {"request_id": request_id, "cancel_token": cancel_token})
             return bool(body.get("ok", False))
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             return False
@@ -423,7 +423,6 @@ class PlcRemote:
 class Ports:
     vla: Any
     nav: Any
-    plc: Any
     llm: Any
     plant: MockPlant | None = None
 
@@ -448,7 +447,8 @@ class _Counting:
             return target
 
         def wrapper(*args, **kwargs):
-            object.__setattr__(self, "calls", self.calls + 1)
+            if name != "observe":
+                object.__setattr__(self, "calls", self.calls + 1)
             return target(*args, **kwargs)
 
         return wrapper
@@ -467,13 +467,10 @@ def build_ports(cfg: Config, plant: MockPlant | None = None,
     return Ports(
         vla=_Counting(pick("vla",
                            lambda: VlaMock(plant, faults, lat),
-                           lambda: VlaRemote(cfg.endpoints.vla, cfg.timeout_s))),
+                           lambda: VlaRemote(cfg.endpoints.vla, cfg.timeout_s, cfg.vla_model))),
         nav=_Counting(pick("nav",
                            lambda: NavMock(plant, faults, lat),
                            lambda: NavRemote(cfg.endpoints.nav, cfg.timeout_s))),
-        plc=_Counting(pick("plc",
-                           lambda: PlcMock(plant, faults, lat),
-                           lambda: PlcRemote(cfg.endpoints.plc, cfg.timeout_s))),
         llm=_Counting(pick("llm",
                            lambda: LlmMock(lat, cfg.recipes, cfg.drinks),
                            lambda: _LlmRemote(

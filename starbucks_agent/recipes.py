@@ -67,6 +67,21 @@ def _select_option(text: str, key: str, default: str) -> str:
     return default
 
 
+def _select_serving(text: str, default: str = "hot") -> str:
+    """合并冷热和冰量：热饮只有 hot，其余值都表示冰饮冰量。"""
+    if "热" in text:
+        return "hot"
+    if "去冰" in text or "不加冰" in text:
+        return "none"
+    if "少冰" in text:
+        return "less"
+    if "多冰" in text:
+        return "extra"
+    if "冰" in text or "冷" in text:
+        return "standard"
+    return default
+
+
 def _matches_when(condition: dict[str, Any], selected: dict[str, str]) -> bool:
     for key, expected in condition.items():
         actual = selected.get(key)
@@ -92,10 +107,20 @@ def _build_drink_recipe(text: str, drinks: dict[str, dict[str, Any]]) -> dict[st
         return None
     drink_id, drink = found
     defaults = {str(k): str(v) for k, v in drink.get("defaults", {}).items()}
+    if "serving" in drink.get("options", {}) or "serving" in defaults:
+        serving = _select_serving(text, defaults.get("serving", "hot"))
+        temperature = "hot" if serving == "hot" else "iced"
+        ice = "none" if serving == "hot" else serving
+    else:
+        # 兼容旧饮品配置：仍接受分开的 temperature / ice 字段。
+        temperature = _select_option(text, "temperature", defaults.get("temperature", "hot"))
+        ice = _select_option(text, "ice", defaults.get("ice", "standard"))
     selected = {
         key: _select_option(text, key, defaults.get(key, "standard"))
-        for key in ("size", "temperature", "ice", "sweetness")
+        for key in ("size", "sweetness")
     }
+    selected.update(temperature=temperature, ice=ice,
+                    serving=("hot" if temperature == "hot" else ice))
     size_data = drink.get("sizes", {}).get(selected["size"], {})
     pumps = _mapped_value(drink.get("sweetness_pumps", {}), selected["sweetness"])
     cubes = _mapped_value(drink.get("ice_cubes", {}), selected["ice"])

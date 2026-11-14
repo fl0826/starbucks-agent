@@ -27,7 +27,6 @@ VALID_IMPLS = frozenset({"mock", "remote"})
 class Endpoints:
     vla: str = "http://127.0.0.1:8001"
     nav: str = "http://127.0.0.1:8002"
-    plc: str = "http://127.0.0.1:8003"
     llm: str = "http://127.0.0.1:8004"
 
     @classmethod
@@ -37,7 +36,6 @@ class Endpoints:
         return cls(
             vla=os.environ.get("COFFEE_VLA_URL", services.get("vla", {}).get("url", d.vla)),
             nav=os.environ.get("COFFEE_NAV_URL", services.get("nav", {}).get("url", d.nav)),
-            plc=os.environ.get("COFFEE_PLC_URL", services.get("plc", {}).get("url", d.plc)),
             llm=os.environ.get("COFFEE_LLM_URL", services.get("llm", {}).get("url", d.llm)),
         )
 
@@ -51,6 +49,11 @@ class Config:
 
     timeout_s: float = 5.0                   # 单次调用超时
     cup_budget_s: float = 120.0              # 一杯的总预算，超了就 abort
+    vla_horizon: int = 8                     # 每次只执行短 chunk，执行后重新观测
+    nav_retries: int = 1                     # 导航失败后的有限重试
+    max_parallel_orders: int = 1             # 共享机器人资源时默认串行
+    order_retries: int = 0                   # 整单失败后的自动重排队次数
+    pause_on_order_failure: bool = True      # 失败订单暂停队列
 
     mock_latency_ms: float = 50.0            # mock 的模拟延迟（很重要，见 README）
     degrade_retries: int = 1                 # 同一步重试次数
@@ -59,9 +62,11 @@ class Config:
     recipes: dict[str, dict[str, Any]] = field(default_factory=dict)
     scene: dict[str, Any] = field(default_factory=dict)
     drinks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    vla_model: str = "single-vla-placeholder"
     llm_model: str = "gpt-6-astra"
     llm_api_key: str = ""
     llm_api_key_env: str = "OPENAI_API_KEY"
+    instructions: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         invalid = [
@@ -78,6 +83,7 @@ class Config:
         selected_path = Path(config_path or os.environ.get("COFFEE_CONFIG") or default_config_path())
         settings = load_settings(selected_path)
         runtime = settings.get("runtime", {})
+        vla = settings.get("services", {}).get("vla", {})
         llm = settings.get("services", {}).get("llm", {})
         impl_overrides = runtime.get("impl_overrides", {}) or {}
         scene_path = Path(settings.get("scene_file", "scene.yaml"))
@@ -98,6 +104,11 @@ class Config:
             endpoints=Endpoints.from_env(settings.get("services", {})),
             timeout_s=float(os.environ.get("COFFEE_TIMEOUT_S", runtime.get("timeout_s", 5.0))),
             cup_budget_s=float(os.environ.get("COFFEE_CUP_BUDGET_S", runtime.get("cup_budget_s", 120.0))),
+            vla_horizon=int(os.environ.get("COFFEE_VLA_HORIZON", runtime.get("vla_horizon", 8))),
+            nav_retries=int(os.environ.get("COFFEE_NAV_RETRIES", runtime.get("nav_retries", 1))),
+            max_parallel_orders=int(os.environ.get("COFFEE_MAX_PARALLEL_ORDERS", runtime.get("max_parallel_orders", 1))),
+            order_retries=int(os.environ.get("COFFEE_ORDER_RETRIES", runtime.get("order_retries", 0))),
+            pause_on_order_failure=str(os.environ.get("COFFEE_PAUSE_ON_ORDER_FAILURE", runtime.get("pause_on_order_failure", True))).lower() in {"1", "true", "yes", "on"},
             mock_latency_ms=float(os.environ.get("COFFEE_MOCK_LATENCY_MS", runtime.get("mock_latency_ms", 50.0))),
             degrade_retries=int(os.environ.get("COFFEE_DEGRADE_RETRIES", runtime.get("degrade_retries", 1))),
             workflow=tuple(settings.get("workflow", {}).get("steps", ())),
@@ -105,9 +116,11 @@ class Config:
             recipes=settings.get("recipes", {}),
             scene=scene,
             drinks=drinks,
+            vla_model=os.environ.get("COFFEE_VLA_MODEL", vla.get("model", "single-vla-placeholder")),
             llm_model=os.environ.get("COFFEE_LLM_MODEL", llm.get("model", "gpt-6-astra")),
             llm_api_key=api_key,
             llm_api_key_env=api_key_env,
+            instructions=dict(settings.get("instructions", {}) or {}),
         )
 
     def impl_for(self, port: str) -> str:

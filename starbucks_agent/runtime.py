@@ -12,7 +12,7 @@ from typing import Any
 
 from .adapters import Ports
 from .config import Config
-from .contracts import Observation
+from .contracts import Observation, TaskState
 
 
 # --------------------------------------------------------------------- 单步结果
@@ -21,6 +21,10 @@ class StepOutcome:
     ok: bool
     meta: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    observation: Observation | None = None
+    chunk: list[list[float]] = field(default_factory=list)
+    request_id: str = ""
+    source: str = "vla"
 
 
 # --------------------------------------------------------------------- 上下文
@@ -33,6 +37,8 @@ class StepRecord:
     degraded: list[str] = field(default_factory=list)
     elapsed_s: float = 0.0
     error: str | None = None
+    state: str = ""
+    diagnosis: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -47,9 +53,23 @@ class Ctx:
     abort: bool = False
     abort_reason: str | None = None
     started: float = 0.0
+    state: TaskState = TaskState.RECEIVING
+    current_step: str = ""
+    transitions: list[dict[str, Any]] = field(default_factory=list)
+    last_error: str | None = None
 
     def record(self, rec: StepRecord) -> None:
         self.records.append(rec)
+
+    def transition(self, state: TaskState, *, reason: str = "", step: str = "") -> None:
+        self.state = state
+        if step:
+            self.current_step = step
+        self.transitions.append({
+            "state": state.value,
+            "step": self.current_step,
+            "reason": reason,
+        })
 
     @property
     def done(self) -> list[str]:
@@ -76,6 +96,27 @@ class Memory:
 
     def stats(self, step: str) -> dict[str, int]:
         return self.data.get(step, {"pass": 0, "fail": 0, "unknown": 0})
+
+    def verification_interval(self, step: str) -> int:
+        """根据历史质量给出审计间隔；失败越多，间隔越短。"""
+        stats = self.stats(step)
+        failures = stats.get("fail", 0) + stats.get("unknown", 0)
+        total = sum(stats.values())
+        if total < 3 or failures:
+            return 1
+        if stats.get("pass", 0) >= 6:
+            return 4
+        if stats.get("pass", 0) >= 3:
+            return 2
+        return 1
+
+    def should_audit(self, step: str, attempt_number: int) -> bool:
+        interval = self.verification_interval(step)
+        if interval <= 1:
+            return True
+        total = sum(self.stats(step).values())
+        # attempt_number 只用于保留接口兼容；审计频率按跨杯历史样本决定。
+        return (total + 1) % interval == 0
 
     def save(self) -> None:
         if self.path:
@@ -125,10 +166,6 @@ class Runtime:
     @property
     def nav(self):
         return self.ports.nav
-
-    @property
-    def plc(self):
-        return self.ports.plc
 
     @property
     def llm(self):

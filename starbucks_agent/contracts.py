@@ -25,6 +25,21 @@ class Verdict(str, Enum):
     UNKNOWN = "unknown"  # 判不了 → 才升级给 VLM（且不阻塞主流程）
 
 
+class TaskState(str, Enum):
+    """Harness 的显式状态；LLM/VLA 不能直接跳过这些状态。"""
+
+    RECEIVING = "receiving"
+    PLANNING = "planning"
+    NAVIGATING = "navigating"
+    OBSERVING = "observing"
+    INFERENCING = "inferencing"
+    EXECUTING = "executing"
+    VERIFYING = "verifying"
+    RECOVERING = "recovering"
+    DONE = "done"
+    ABORTED = "aborted"
+
+
 # --------------------------------------------------------------------- 观测
 @dataclass
 class Observation:
@@ -34,6 +49,8 @@ class Observation:
     joints: list[float] = field(default_factory=list)
     eef: dict[str, list[float]] = field(default_factory=dict)
     measurements: dict[str, float] = field(default_factory=dict)
+    step: str = ""
+    source: str = ""
 
 
 # ------------------------------------------------------------------ VLA 端口
@@ -60,9 +77,11 @@ class VlaResult:
 
 
 class VlaPort(Protocol):
+    def observe(self, step: str = "") -> Observation: ...
+
     def infer(self, req: VlaRequest) -> VlaResult: ...
 
-    def cancel(self, request_id: str) -> bool: ...
+    def cancel(self, request_id: str, cancel_token: str = "") -> bool: ...
 
 
 # ------------------------------------------------------------------ 导航端口
@@ -91,35 +110,7 @@ class NavResult:
 class NavPort(Protocol):
     def go_to(self, goal: NavGoal) -> NavResult: ...
 
-    def cancel(self, request_id: str) -> bool: ...
-
-
-# ------------------------------------------------------------------- PLC 端口
-@dataclass
-class PlcCommand:
-    step: str
-    device: str                  # pump / brewer / sealer / printer / conveyor
-    action: str                  # 具体动作名
-    params: dict[str, Any] = field(default_factory=dict)
-    request_id: str = ""
-    deadline_ms: int | None = None
-    cancel_token: str = ""
-
-
-@dataclass
-class PlcResult:
-    ok: bool
-    request_id: str = ""
-    device: str = ""
-    latency_ms: float = 0.0
-    meta: dict[str, Any] = field(default_factory=dict)
-    error: str | None = None
-
-
-class PlcPort(Protocol):
-    def run(self, cmd: PlcCommand) -> PlcResult: ...
-
-    def cancel(self, request_id: str) -> bool: ...
+    def cancel(self, request_id: str, cancel_token: str = "") -> bool: ...
 
 
 # ------------------------------------------------------------------- LLM 端口

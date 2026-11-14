@@ -1,27 +1,37 @@
+# 饮品标识和用户可输入的名称。
 id: latte
 name: 拿铁
 aliases: [拿铁咖啡]
 
+# 可选值；serving 合并冷热和冰量。
 options:
   size: [small, medium, large]
-  temperature: [hot, iced]
-  ice: [none, less, standard, extra]
-  sweetness: [none, 3, 5, 7, full]
+  serving: [hot, none, less, standard, extra]
+  sweetness: [none, 3, 5, 7, standard, full]
 
+# 页面显示名称。
+labels:
+  size: {small: 小杯, medium: 中杯, large: 大杯}
+  serving: {hot: 热, none: 去冰, less: 少冰, standard: 正常冰, extra: 多冰}
+  sweetness: {none: 无糖, 3: 三分糖, 5: 五分糖, 7: 七分糖, standard: 标准糖, full: 全糖}
+
+# 未指定选项时使用的默认值。
 defaults:
   size: medium
-  temperature: hot
-  ice: standard
+  serving: hot
   sweetness: standard
 
+# 不同杯型的配料用量。
 sizes:
   small: {espresso_shots: 1, milk_ml: 180, water_ml: 0}
   medium: {espresso_shots: 2, milk_ml: 240, water_ml: 0}
   large: {espresso_shots: 3, milk_ml: 300, water_ml: 0}
 
+# 甜度对应泵数，冰量对应冰块数。
 sweetness_pumps: {none: 0, 3: 1, 5: 2, 7: 3, standard: 2, full: 4}
 ice_cubes: {none: 0, less: 3, standard: 5, extra: 7}
 
+# 按顺序执行；when 控制条件步骤；recovery 控制失败处理。
 steps:
   - id: accept_order
     station: counter

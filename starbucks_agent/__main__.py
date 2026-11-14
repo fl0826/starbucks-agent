@@ -2,7 +2,7 @@
 
     python -m starbucks_agent --cups 1
     python -m starbucks_agent --cups 3 --inject pick_cup:vla:fail:1
-    python -m starbucks_agent --cups 1 --inject seal_lid:plc:unknown:1
+    python -m starbucks_agent --cups 1 --inject seal_lid:vla:unknown:1
     python -m starbucks_agent --cups 2 --latency 300
 """
 
@@ -18,6 +18,7 @@ from .adapters import FaultPlan, build_ports
 from .config import Config
 from .orchestrator import Orchestrator
 from .runtime import Memory, Runtime
+from .scheduler import OrderScheduler
 
 
 def _print_cup(summary: dict) -> None:
@@ -58,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg,
             impl=args.impl,
             request_impl_overrides={
-                port: args.impl for port in ("nav", "vla", "plc", "llm")
+                port: args.impl for port in ("nav", "vla", "llm")
             },
         )
     if args.latency is not None:
@@ -71,14 +72,14 @@ def main(argv: list[str] | None = None) -> int:
     memory = Memory(args.memory)
     rt = Runtime(cfg=cfg, ports=ports, memory=memory)
     orch = Orchestrator(rt)
+    scheduler = OrderScheduler(orch, cfg)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    all_summaries = []
-
     for i in range(1, args.cups + 1):
-        summary = orch.run_cup(args.order, cup_id=f"cup{i:03d}")
-        all_summaries.append(summary)
+        scheduler.submit(args.order, cup_id=f"cup{i:03d}")
+    all_summaries = scheduler.run_pending()
+    for summary in all_summaries:
         (out_dir / f"{summary['cup']}.json").write_text(
             json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
         )

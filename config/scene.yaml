@@ -1,17 +1,17 @@
-# 星巴克咖啡工作区的静态场景配置。
-# pose 由导航团队联调时替换；Harness 只使用 station 名称和元数据。
+# 静态场景配置。pose 由导航团队填写；当前 null 只是占位。
 scene:
   name: coffee_bar
   description: 星尘智能机器人 Astribot-S1 咖啡制作工作区
 
+# key 供饮品步骤引用；name 用于显示；capabilities/contains 描述能力和物品。
 stations:
-  counter: {name: 接单区, pose: [0.0, 0.0, 0.0], capabilities: [order]}
-  cup_stack: {name: 杯架, pose: [1.0, 0.0, 0.0], contains: [empty_cup]}
-  labeling: {name: 贴标区, pose: [2.0, 0.0, 0.0], capabilities: [label]}
-  syrup: {name: 糖浆区, pose: [3.0, 0.0, 0.0], capabilities: [dispense_syrup]}
-  brewer: {name: 咖啡机, pose: [4.0, 0.0, 0.0], capabilities: [brew_espresso, add_water]}
-  milk: {name: 牛奶区, pose: [3.0, 1.0, 0.0], contains: [whole_milk, oat_milk, soy_milk]}
-  ice: {name: 冰块机, pose: [3.0, 2.0, 0.0], capabilities: [dispense_ice]}
-  sealer: {name: 压盖区, pose: [2.0, 1.0, 0.0], capabilities: [seal_lid]}
-  handoff: {name: 交付位, pose: [0.0, 1.0, 0.0], capabilities: [handoff]}
-  bagging: {name: 打包区, pose: [0.0, 2.0, 0.0], capabilities: [package]}
+  counter: {name: 接单区, pose: null, capabilities: [order]}
+  cup_stack: {name: 杯架, pose: null, contains: [empty_cup]}
+  labeling: {name: 贴标区, pose: null, capabilities: [label]}
+  syrup: {name: 糖浆区, pose: null, capabilities: [dispense_syrup]}
+  brewer: {name: 咖啡机, pose: null, capabilities: [brew_espresso, add_water]}
+  milk: {name: 牛奶区, pose: null, contains: [whole_milk, oat_milk, soy_milk]}
+  ice: {name: 冰块机, pose: null, capabilities: [dispense_ice]}
+  sealer: {name: 压盖区, pose: null, capabilities: [seal_lid]}
+  handoff: {name: 交付位, pose: null, capabilities: [handoff]}
+  bagging: {name: 打包区, pose: null, capabilities: [package]}

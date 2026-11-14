@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Starbucks Agent 调试台</title>
   <style>
-    :root { font-family: Inter, "Microsoft YaHei", system-ui, sans-serif; color: #2b211d; background: #f5f2ed; }
+    :root { font-family: Inter, "Microsoft YaHei", system-ui, sans-serif; color: #24352d; background: #f4f1ea; }
     * { box-sizing: border-box; }
     body { margin: 0; }
-    header { background: linear-gradient(120deg, #211714, #3d2720); color: #fff; padding: 22px max(20px, calc((100vw - 1240px) / 2)); }
-    header h1 { margin: 0 0 5px; font-size: 23px; letter-spacing: .2px; }
-    header p { margin: 0; color: #d9c9bf; font-size: 13px; }
-    main { max-width: 1240px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; grid-template-columns: 360px 1fr; }
+    header { background: linear-gradient(115deg, #183f2e, #006241 58%, #0b7a55); color: #fff; padding: 24px max(20px, calc((100vw - 1240px) / 2)); }
+    header h1 { margin: 0 0 5px; font-size: 25px; letter-spacing: .2px; }
+    header p { margin: 0; color: #d9efe2; font-size: 13px; }
+    main { max-width: 1240px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; grid-template-columns: 430px 1fr; }
     .card { background: #fff; border: 1px solid #e7dfd7; border-radius: 16px; padding: 18px; box-shadow: 0 5px 18px #2b211d0b; }
     h2 { font-size: 16px; margin: 0 0 14px; }
     h3 { font-size: 14px; margin: 20px 0 9px; }
@@ -19,11 +19,18 @@
     input, select, button { font: inherit; }
     input, select { width: 100%; border: 1px solid #d8cec6; border-radius: 9px; padding: 9px 10px; background: #fff; color: #2b211d; }
     button { border: 0; border-radius: 9px; padding: 10px 13px; cursor: pointer; font-weight: 700; }
-    button.primary { width: 100%; background: #00754a; color: white; margin-top: 15px; }
+    button.primary { width: 100%; background: #00754a; color: white; margin-top: 15px; box-shadow: 0 8px 18px #00754a2b; }
     button.secondary { background: #eee8e2; color: #4b3b33; }
     button.danger { background: #fbe8e3; color: #a32f20; }
     button:disabled { opacity: .55; cursor: wait; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 14px; }
+    .menu-card { position: relative; overflow: hidden; min-height: 116px; padding: 0; border: 1px solid #e6ded4; border-radius: 14px; background: #fff; cursor: pointer; text-align: left; }
+    .menu-card img { width: 100%; height: 116px; display: block; object-fit: cover; filter: saturate(.88); }
+    .menu-card::after { content: ""; position: absolute; inset: 35% 0 0; background: linear-gradient(transparent, #12251dd9); }
+    .menu-card span { position: absolute; z-index: 1; left: 12px; bottom: 10px; color: white; font-size: 14px; font-weight: 800; }
+    .menu-card.selected { outline: 3px solid #00754a; outline-offset: 2px; }
+    .order-summary { margin: 12px 0 0; padding: 11px 12px; border-radius: 10px; background: #edf6f0; color: #176b3d; font-size: 13px; font-weight: 700; }
     .hint { color: #82766d; font-size: 12px; line-height: 1.5; }
     .fault-builder { padding: 12px; border: 1px solid #eee5de; border-radius: 11px; background: #fcfaf8; }
     .fault-row { display: grid; grid-template-columns: 1.3fr .8fr .9fr .55fr auto; gap: 6px; align-items: end; }
@@ -50,12 +57,13 @@
 </head>
 <body>
   <header>
-    <h1>星尘智能机器人 · 星巴克咖啡场景 Agent 调试台</h1>
-    <p>选择实现和配置，验证流程、判定、重试和异常恢复。</p>
+    <h1>咖啡制作测试台</h1>
+    <p>星尘智能机器人 Astribot-S1 · 选择饮品，生成订单并验证完整制作流程</p>
   </header>
   <main>
     <section class="card">
-      <h2>创建测试任务</h2>
+      <h2>选择饮品</h2>
+      <div class="menu-grid" id="menuGrid"></div>
       <label for="orderPreset">订单类型</label>
       <select id="orderPreset"></select>
       <label for="customOrder">自定义订单</label>
@@ -65,11 +73,11 @@
         <div><label for="latency">Mock 延迟(ms)</label><input id="latency" type="number" min="0" value="50" /></div>
       </div>
       <div class="grid2">
-        <div><label for="size">杯型</label><select id="size"><option value="small">小杯</option><option value="medium" selected>中杯</option><option value="large">大杯</option></select></div>
-        <div><label for="temperature">温度</label><select id="temperature"><option value="hot" selected>热</option><option value="iced">冰</option></select></div>
-        <div><label for="ice">冰量</label><select id="ice"><option value="none">去冰</option><option value="less">少冰</option><option value="standard" selected>正常冰</option><option value="extra">多冰</option></select></div>
-        <div><label for="sweetness">甜度</label><select id="sweetness"><option value="none">无糖</option><option value="3">三分糖</option><option value="5">五分糖</option><option value="7">七分糖</option><option value="standard" selected>标准糖</option><option value="full">全糖</option></select></div>
+        <div><label for="size">杯型</label><select id="size"></select></div>
+        <div><label for="serving">冷热 / 冰量</label><select id="serving"></select></div>
+        <div><label for="sweetness">甜度</label><select id="sweetness"></select></div>
       </div>
+      <div class="order-summary" id="orderSummary">请选择饮品和规格</div>
       <label for="impl">实现</label>
       <select id="impl"><option value="">跟随 YAML 配置</option><option value="mock">mock（虚拟测试）</option><option value="remote">remote（真实服务）</option></select>
       <label for="llmImpl">LLM 实现</label>
@@ -78,14 +86,13 @@
       <div class="grid2">
         <div><label for="navImpl">导航 nav</label><select id="navImpl"><option value="">跟随配置</option><option value="mock">mock</option><option value="remote">remote</option></select></div>
         <div><label for="vlaImpl">模型 vla</label><select id="vlaImpl"><option value="">跟随配置</option><option value="mock">mock</option><option value="remote">remote</option></select></div>
-        <div><label for="plcImpl">设备 plc</label><select id="plcImpl"><option value="">跟随配置</option><option value="mock">mock</option><option value="remote">remote</option></select></div>
       </div>
 
       <h3>故障注入</h3>
       <div class="fault-builder">
         <div class="fault-row">
           <div><label>步骤</label><select id="faultStep"></select></div>
-          <div><label>端口</label><select id="faultPort"><option>vla</option><option>nav</option><option>plc</option></select></div>
+          <div><label>端口</label><select id="faultPort"><option>vla</option><option>nav</option></select></div>
           <div><label>结果</label><select id="faultOutcome"><option value="fail">失败</option><option value="unknown">不确定</option><option value="timeout">超时</option><option value="ok">成功</option></select></div>
           <div><label>次数</label><input id="faultTimes" type="number" min="1" value="1" /></div>
           <button class="secondary" id="addFault">添加</button>
@@ -110,6 +117,13 @@
   const $ = id => document.getElementById(id);
   let steps = [];
   let faults = [];
+  let drinks = [];
+  let selectedDrink = null;
+  const fallbackLabels = {
+    size: {small: '小杯', medium: '中杯', large: '大杯'},
+    serving: {hot: '热', none: '去冰', less: '少冰', standard: '正常冰', extra: '多冰'},
+    sweetness: {none: '无糖', '3': '三分糖', '5': '五分糖', '7': '七分糖', standard: '标准糖', full: '全糖'}
+  };
   function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function renderFaults() {
     $('faultList').innerHTML = faults.length ? faults.map((x, i) => `<span class="fault-chip">${esc(x)}<button onclick="removeFault(${i})">×</button></span>`).join('') : '<span class="hint">暂未添加故障</span>';
@@ -119,8 +133,42 @@
     const step = $('faultStep').value, port = $('faultPort').value, outcome = $('faultOutcome').value, times = Math.max(1, Number($('faultTimes').value));
     faults.push(`${step}:${port}:${outcome}:${times}`); renderFaults();
   };
-  $('orderPreset').onchange = () => { $('customOrder').disabled = $('orderPreset').value !== '__custom__'; };
-  $('temperature').onchange = () => { $('ice').disabled = $('temperature').value !== 'iced'; };
+  function labelFor(key, value) {
+    const labels = selectedDrink?.labels?.[key] || fallbackLabels[key] || {};
+    return String(labels[String(value)] ?? value);
+  }
+  function fillOption(id, key, values, defaultValue) {
+    const select = $(id);
+    const list = Array.isArray(values) && values.length ? values : Object.keys(fallbackLabels[key] || {});
+    select.innerHTML = list.map(value => {
+      const stringValue = String(value);
+      return `<option value="${esc(stringValue)}">${esc(labelFor(key, stringValue))}</option>`;
+    }).join('');
+    if (defaultValue !== undefined && list.map(String).includes(String(defaultValue))) select.value = String(defaultValue);
+  }
+  function updateOrderSummary() {
+    if (!selectedDrink) return;
+    const size = labelFor('size', $('size').value);
+    const serving = labelFor('serving', $('serving').value);
+    const sweetness = labelFor('sweetness', $('sweetness').value);
+    $('orderSummary').textContent = `${size} · ${serving} · ${sweetness} · ${selectedDrink.name}`;
+  }
+  function applyDrink(drinkId) {
+    selectedDrink = drinks.find(drink => drink.id === drinkId) || drinks[0] || null;
+    if (!selectedDrink) return;
+    $('orderPreset').value = selectedDrink.id;
+    fillOption('size', 'size', selectedDrink.options.size, selectedDrink.defaults?.size || 'medium');
+    fillOption('serving', 'serving', selectedDrink.options.serving, selectedDrink.defaults?.serving || 'hot');
+    fillOption('sweetness', 'sweetness', selectedDrink.options.sweetness, selectedDrink.defaults?.sweetness || 'standard');
+    document.querySelectorAll('.menu-card').forEach(card => card.classList.toggle('selected', card.dataset.id === selectedDrink.id));
+    updateOrderSummary();
+  }
+  ['size', 'serving', 'sweetness'].forEach(id => $(id).onchange = updateOrderSummary);
+  $('orderPreset').onchange = () => {
+    const value = $('orderPreset').value;
+    $('customOrder').disabled = value !== '__custom__';
+    if (value !== '__custom__') applyDrink(value);
+  };
   function updateImplUi() {
     const remote = $('impl').value === 'remote';
     ['faultStep', 'faultPort', 'faultOutcome', 'faultTimes', 'addFault'].forEach(id => { $(id).disabled = remote; });
@@ -141,11 +189,11 @@
     const selected = $('orderPreset').value;
     const order = selected === '__custom__'
       ? ($('customOrder').value.trim() || '拿铁')
-      : `${$('size').value === 'small' ? '小杯' : $('size').value === 'large' ? '大杯' : '中杯'}${$('temperature').value === 'iced' ? '冰' : '热'}${$('ice').value === 'none' ? '去冰' : $('ice').value === 'less' ? '少冰' : $('ice').value === 'extra' ? '多冰' : ''}${$('sweetness').value === 'none' ? '无糖' : $('sweetness').value === '3' ? '三分糖' : $('sweetness').value === '5' ? '五分糖' : $('sweetness').value === '7' ? '七分糖' : $('sweetness').value === 'full' ? '全糖' : ''}${selected}`;
+      : `${labelFor('size', $('size').value)}${labelFor('serving', $('serving').value)}${labelFor('sweetness', $('sweetness').value)}${selectedDrink?.name || selected}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
     try {
-      const res = await fetch('/api/run', { method: 'POST', signal: controller.signal, headers: {'Content-Type':'application/json'}, body: JSON.stringify({ impl: $('impl').value, llm_impl: $('llmImpl').value, nav_impl: $('navImpl').value, vla_impl: $('vlaImpl').value, plc_impl: $('plcImpl').value, order, cups: Number($('cups').value), latency_ms: Number($('latency').value), inject: faults }) });
+      const res = await fetch('/api/run', { method: 'POST', signal: controller.signal, headers: {'Content-Type':'application/json'}, body: JSON.stringify({ impl: $('impl').value, llm_impl: $('llmImpl').value, nav_impl: $('navImpl').value, vla_impl: $('vlaImpl').value, order, cups: Number($('cups').value), latency_ms: Number($('latency').value), inject: faults }) });
       const data = await res.json(); if (!res.ok) throw new Error(data.error || 'request failed');
       render(data); $('status').textContent = '运行完成';
     } catch (e) { $('status').textContent = e.name === 'AbortError' ? '错误：请求超时（30 秒）' : `错误：${e.message}`; }
@@ -153,9 +201,16 @@
   };
   fetch('/api/meta').then(r => r.json()).then(meta => {
     steps = meta.steps; $('faultStep').innerHTML = steps.map(x => `<option>${esc(x)}</option>`).join('');
-    $('orderPreset').innerHTML = meta.orders.map(x => `<option>${esc(x)}</option>`).join('') + '<option value="__custom__">自定义订单</option>';
+    drinks = meta.drinks || [];
+    if (drinks.length) {
+      $('orderPreset').innerHTML = drinks.map(drink => `<option value="${esc(drink.id)}">${esc(drink.name)}</option>`).join('') + '<option value="__custom__">自定义订单</option>';
+      $('menuGrid').innerHTML = drinks.map((drink, index) => `<button type="button" class="menu-card" data-id="${esc(drink.id)}"><img src="${index % 2 ? 'https://images.unsplash.com/photo-1525629505067-73d18610bc39?auto=format&fit=crop&w=600&q=80' : 'https://images.unsplash.com/photo-1537286164997-b6a9bbac8b55?auto=format&fit=crop&w=600&q=80'}" alt="${esc(drink.name)}"><span>${esc(drink.name)}</span></button>`).join('');
+      document.querySelectorAll('.menu-card').forEach(card => card.onclick = () => applyDrink(card.dataset.id));
+      applyDrink(drinks[0].id);
+    } else {
+      $('orderPreset').innerHTML = meta.orders.map(x => `<option>${esc(x)}</option>`).join('') + '<option value="__custom__">自定义订单</option>';
+    }
     $('customOrder').disabled = true;
-    $('ice').disabled = true;
     updateImplUi();
   });
 </script>

@@ -17,6 +17,17 @@ from starbucks_agent.config import Config
 from starbucks_agent.orchestrator import Orchestrator
 from starbucks_agent.runtime import Memory, Runtime
 from starbucks_agent.server import run_mock
+from starbucks_agent.scheduler import OrderScheduler
+
+
+LEGACY_WORKFLOW = (
+    "accept_order", "pick_cup", "label_cup", "add_syrup", "brew",
+    "add_milk", "add_ice", "seal_lid", "deliver", "package",
+)
+LEGACY_RECIPES = {
+    "少糖拿铁": {"name": "少糖拿铁", "pumps": 1, "milk_ml": 30, "cubes": 4, "grams": 18.0},
+    "拿铁": {"name": "拿铁", "pumps": 2, "milk_ml": 30, "cubes": 0, "grams": 18.0},
+}
 
 
 def make_runtime(injects: list[str] | None = None) -> Runtime:
@@ -24,9 +35,9 @@ def make_runtime(injects: list[str] | None = None) -> Runtime:
     cfg = Config(
         impl="mock",
         mock_latency_ms=0.0,
-        workflow=base.workflow,
+        workflow=LEGACY_WORKFLOW,
         stations=base.stations,
-        recipes=base.recipes,
+        recipes=LEGACY_RECIPES,
     )
     ports = build_ports(cfg, faults=FaultPlan(injects or []))
     return Runtime(cfg=cfg, ports=ports, memory=Memory(None))
@@ -53,8 +64,8 @@ class TestFlow(unittest.TestCase):
         self.assertEqual(len(s["steps"]), 10)
         self.assertTrue(all(x["verdict"] == "pass" for x in s["steps"]))
         self.assertEqual(s["reviews"], [])
-        # 单模型只被调用 4 次：pick / milk / deliver / package
-        self.assertEqual(s["calls"]["vla"], 4)
+        # 所有物理操作都由 VLA 执行；只有 accept_order 不调用 VLA。
+        self.assertEqual(s["calls"]["vla"], 9)
 
     def test_fail_then_retry(self) -> None:
         rt = make_runtime(["pick_cup:vla:fail:1"])
@@ -66,32 +77,33 @@ class TestFlow(unittest.TestCase):
 
     def test_unknown_on_irreversible_is_fail(self) -> None:
         """关键步骤判不了 => 失败，而不是放行。"""
-        rt = make_runtime(["seal_lid:plc:unknown:1"])
+        rt = make_runtime(["seal_lid:vla:unknown:1"])
         s = Orchestrator(rt).run_cup("拿铁", "c3")
         step = next(x for x in s["steps"] if x["step"] == "seal_lid")
         self.assertIn("unknown_on_irreversible", step["degraded"])
         self.assertEqual(step["verdict"], "pass")   # 重试后成功
         self.assertEqual(step["attempts"], 2)
 
-    def test_unknown_on_reversible_goes_to_review(self) -> None:
-        """非关键步骤判不了 => 进复核队列，不阻塞这杯。"""
+    def test_unknown_on_reversible_is_diagnosed_and_retried(self) -> None:
+        """VLA UNKNOWN => GPT 诊断 retry，恢复后继续制作。"""
         rt = make_runtime(["add_milk:vla:unknown:1"])
         s = Orchestrator(rt).run_cup("拿铁", "c4")
         self.assertTrue(s["ok"])
         step = next(x for x in s["steps"] if x["step"] == "add_milk")
-        self.assertEqual(step["verdict"], "unknown")
-        self.assertEqual(len(s["reviews"]), 1)
+        self.assertEqual(step["verdict"], "pass")
+        self.assertEqual(step["attempts"], 2)
 
-    def test_unknown_without_review_flag_is_not_queued(self) -> None:
-        """未声明 need_review 的步骤不会偷偷进入 GPT 复核队列。"""
+    def test_unknown_without_review_flag_is_also_diagnosed(self) -> None:
+        """即使步骤没有 need_review，VLA UNKNOWN 也必须交给 GPT 诊断。"""
         rt = make_runtime(["pick_cup:vla:unknown:1"])
         s = Orchestrator(rt).run_cup("拿铁", "c4b")
         step = next(x for x in s["steps"] if x["step"] == "pick_cup")
-        self.assertEqual(step["verdict"], "unknown")
+        self.assertEqual(step["verdict"], "pass")
+        self.assertEqual(step["attempts"], 2)
         self.assertEqual(s["reviews"], [])
 
     def test_unrecoverable_aborts(self) -> None:
-        rt = make_runtime(["brew:plc:timeout:5"])
+        rt = make_runtime(["brew:vla:timeout:5"])
         s = Orchestrator(rt).run_cup("拿铁", "c5")
         self.assertFalse(s["ok"])
         self.assertIn("step_failed:brew", s["abort_reason"] or "")
@@ -104,6 +116,31 @@ class TestFlow(unittest.TestCase):
         orch.run_cup("拿铁", "c6")
         orch.run_cup("拿铁", "c7")
         self.assertEqual(rt.memory.stats("pick_cup")["pass"], 2)
+
+    def test_vla_receives_fresh_observation_and_state_trace(self) -> None:
+        rt = make_runtime()
+        summary = Orchestrator(rt).run_cup("拿铁", "obs-1")
+        requests = rt.ports.vla.inner.requests
+        self.assertGreaterEqual(len(requests), 2)
+        self.assertEqual(requests[0].observation.step, "pick_cup")
+        self.assertTrue(requests[1].observation.measurements.get("cup_in_hand"))
+        self.assertIn("inferencing", [row["state"] for row in summary["transitions"]])
+
+    def test_navigation_failure_uses_unified_retry(self) -> None:
+        rt = make_runtime(["pick_cup:nav:fail:1"])
+        summary = Orchestrator(rt).run_cup("拿铁", "nav-retry")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["calls"]["nav"], 11)  # 10 go_to + 1 cancel
+
+    def test_order_scheduler_pauses_failed_queue(self) -> None:
+        rt = make_runtime(["brew:vla:timeout:2"])
+        scheduler = OrderScheduler(Orchestrator(rt), rt.cfg)
+        scheduler.submit("拿铁", "queued-1")
+        scheduler.submit("拿铁", "queued-2")
+        results = scheduler.run_pending()
+        self.assertEqual(len(results), 1)
+        self.assertTrue(scheduler.paused)
+        self.assertEqual(scheduler.status("queued-2")["status"], "queued")
 
     def test_mock_plant_resets_between_cups(self) -> None:
         rt = make_runtime()
@@ -148,18 +185,18 @@ class TestPortContract(unittest.TestCase):
         self.assertTrue(r.ok)
         self.assertEqual(r.station, "cup_stack")
 
-    def test_plc_returns_measure(self) -> None:
-        from starbucks_agent.contracts import PlcCommand
+    def test_vla_controls_operation_and_returns_measure(self) -> None:
+        from starbucks_agent.contracts import VlaRequest
 
-        r = self._ports().plc.run(
-            PlcCommand(step="add_syrup", device="pump", action="dispense", params={"pumps": 1})
+        r = self._ports().vla.infer(
+            VlaRequest(step="add_syrup", task_token="add_syrup", instruction="加入 1 泵糖浆")
         )
         self.assertTrue(r.ok)
         self.assertEqual(r.meta["measure"]["syrup_pumps"], 1)
 
     def test_remote_adapters_fill_absolute_deadline(self) -> None:
-        from starbucks_agent.adapters import NavRemote, PlcRemote, VlaRemote
-        from starbucks_agent.contracts import NavGoal, PlcCommand, VlaRequest
+        from starbucks_agent.adapters import NavRemote, VlaRemote
+        from starbucks_agent.contracts import NavGoal, VlaRequest
 
         class CaptureHttp:
             timeout_s = 5.0
@@ -183,12 +220,6 @@ class TestPortContract(unittest.TestCase):
         nav.http = nav_http
         nav.go_to(NavGoal(step="pick_cup", station="cup_stack"))
         self.assertIsInstance(nav_http.payloads[0][1]["deadline_ms"], int)
-
-        plc_http = CaptureHttp({"ok": True, "device": "pump", "meta": {"measure": {}}})
-        plc = PlcRemote("http://unused", 5.0)
-        plc.http = plc_http
-        plc.run(PlcCommand(step="add_syrup", device="pump", action="dispense"))
-        self.assertIsInstance(plc_http.payloads[0][1]["deadline_ms"], int)
 
     def test_remote_llm_parse_falls_back_to_yaml_recipe(self) -> None:
         from urllib.error import URLError
@@ -242,10 +273,10 @@ class TestPortContract(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("transport:ValueError", result.error or "")
 
-    def test_external_config_loads_recipes_stations_and_llm(self) -> None:
+    def test_external_config_loads_scene_drinks_and_llm(self) -> None:
         cfg = Config.from_env()
-        self.assertIn("少糖拿铁", cfg.recipes)
-        self.assertEqual(cfg.stations["cup_stack"]["pose"], [1.0, 0.0, 0.0])
+        self.assertEqual(cfg.recipes, {})
+        self.assertIsNone(cfg.scene["stations"]["cup_stack"]["pose"])
         self.assertEqual(cfg.llm_model, "gpt-6-astra")
         self.assertEqual(set(cfg.drinks), {"americano", "latte"})
 
@@ -273,7 +304,7 @@ class TestPortContract(unittest.TestCase):
         self.assertEqual(rt.ports.plant.syrup_pumps, 0)
 
     def test_dynamic_brew_failure_uses_drink_policy(self) -> None:
-        rt = make_dynamic_runtime(["brew:plc:fail:1"])
+        rt = make_dynamic_runtime(["brew:vla:fail:1"])
         summary = Orchestrator(rt).run_cup("中杯热美式", "dynamic-brew-fail")
         self.assertFalse(summary["ok"])
         self.assertEqual(summary["abort_reason"], "manual_intervention_required:brew")

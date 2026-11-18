@@ -1,0 +1,454 @@
+"""网页与命令行入口、运行装配和串行杯次调度。"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import getpass
+import json
+import os
+import signal
+import sys
+import threading
+import time
+import urllib.request
+from collections import deque
+from dataclasses import dataclass, replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from .clients import build_ports
+from .config import Config
+from .engine import Orchestrator
+from .mock import FaultPlan
+from .plan import SKILLS
+from .state import Memory, Runtime
+
+
+@dataclass
+class OrderJob:
+    order: str
+    cup_id: str
+    attempts: int = 0
+    status: str = "queued"
+    summary: dict[str, Any] | None = None
+
+
+class OrderScheduler:
+    """按杯次串行执行，最终失败时暂停后续杯次。"""
+
+    def __init__(self, orchestrator: Orchestrator, config: Config) -> None:
+        self.orchestrator = orchestrator
+        self.config = config
+        self.queue: deque[OrderJob] = deque()
+        self.jobs: dict[str, OrderJob] = {}
+        self.results: list[dict[str, Any]] = []
+        self.paused = False
+        self.active_cup: str | None = None
+
+    def submit(self, order: str, cup_id: str) -> OrderJob:
+        if cup_id in self.jobs:
+            raise ValueError(f"duplicate cup_id: {cup_id}")
+        job = OrderJob(order=order, cup_id=cup_id)
+        self.jobs[cup_id] = job
+        self.queue.append(job)
+        return job
+
+    def run_pending(self) -> list[dict[str, Any]]:
+        """按顺序执行待处理杯次。"""
+        while self.queue and not self.paused:
+            if self.orchestrator.rt.stop_event.is_set():
+                self.paused = True
+                break
+            job = self.queue.popleft()
+            self.active_cup = job.cup_id
+            job.status = "making"
+            job.attempts += 1
+            summary = self.orchestrator.run_cup(job.order, job.cup_id)
+            job.summary = summary
+            if self.orchestrator.rt.stop_event.is_set() or summary.get("abort_reason") == "manual_stop":
+                job.status = "completed" if summary.get("ok") else "stopped"
+                self.results.append(summary)
+                self.paused = True
+            elif summary.get("ok"):
+                job.status = "completed"
+                self.results.append(summary)
+            elif self.config.recovery_enabled and job.attempts <= self.config.order_retries:
+                job.status = "queued"
+                self.queue.appendleft(job)
+            else:
+                job.status = "failed"
+                self.results.append(summary)
+                if self.config.pause_on_order_failure:
+                    self.paused = True
+            self.active_cup = None
+        return list(self.results)
+
+    def status(self, cup_id: str | None = None) -> dict[str, Any]:
+        if cup_id is not None:
+            job = self.jobs[cup_id]
+            return {"cup": job.cup_id, "order": job.order, "status": job.status,
+                    "attempts": job.attempts, "summary": job.summary}
+        return {
+            "paused": self.paused,
+            "active_cup": self.active_cup,
+            "queued": [job.cup_id for job in self.queue],
+            "orders": {key: self.status(key) for key in self.jobs},
+        }
+
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+
+def _camera_views(value: Any) -> tuple[str, ...]:
+    """将视角列表或逗号分隔字符串统一为元组。"""
+    values = value.split(",") if isinstance(value, str) else (value or ("head",))
+    return tuple(str(item).strip() for item in values if str(item).strip()) or ("head",)
+
+
+def _run_config(payload: dict[str, Any], config_path: str | None,
+                default_impl: str | None) -> Config:
+    base_cfg = Config.from_env(config_path)
+    requested_impl = payload.get("impl") or default_impl
+    ports = ("nav", "vla", "camera", "llm")
+    request_overrides = dict.fromkeys(ports, str(requested_impl)) if requested_impl else {}
+    for port in ports:
+        value = payload.get(f"{port}_impl")
+        if value:
+            request_overrides[port] = str(value)
+    return replace(
+        base_cfg,
+        impl=str(requested_impl or base_cfg.impl),
+        request_impl_overrides=request_overrides,
+        mock_latency_ms=float(payload.get("latency_ms", base_cfg.mock_latency_ms)),
+        step_timeout_s=float(payload.get("step_timeout_s", base_cfg.step_timeout_s)),
+        nav_timeout_s=float(payload.get("nav_timeout_s", base_cfg.nav_timeout_s)),
+        camera_views=_camera_views(payload.get("camera_views", base_cfg.camera_views)),
+        degrade_retries=int(payload.get("degrade_retries", base_cfg.degrade_retries)),
+    )
+
+
+def run_orders(payload: dict[str, Any], *, config_path: str | None = None,
+               default_impl: str | None = None, memory_path: str | None = None,
+               output_dir: str | None = None,
+               stop_event: threading.Event | None = None) -> dict[str, Any]:
+    """组装运行环境并执行杯次；网页与 CLI 共用此入口。"""
+    cfg = _run_config(payload, config_path, default_impl)
+    faults = FaultPlan(payload.get("inject", []))
+    memory = Memory(memory_path)
+    stop_event = stop_event if stop_event is not None else threading.Event()
+    rt = Runtime(cfg=cfg, ports=build_ports(cfg, faults=faults), memory=memory,
+                 stop_event=stop_event)
+    orch = Orchestrator(rt)
+    scheduler = OrderScheduler(orch, cfg)
+    order = str(payload.get("order", "拿铁"))
+    cups = max(1, min(int(payload.get("cups", 1)), 20))
+    for i in range(1, cups + 1):
+        scheduler.submit(order, f"cup{i:03d}")
+    try:
+        summaries = scheduler.run_pending()
+    finally:
+        close = getattr(rt.llm, "close", None)
+        if close:
+            close()
+    if output_dir:
+        folder = Path(output_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        for summary in summaries:
+            (folder / f"{summary['cup']}.json").write_text(
+                json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+    memory.save()
+    return {
+        "ok": all(item["ok"] for item in summaries) and not scheduler.paused,
+        "summaries": summaries,
+        "queue": scheduler.status(),
+        "stopped": stop_event.is_set(),
+        "faults_remaining": faults.remaining(),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    config_path: str | None = None
+    default_impl: str | None = None
+    run_lock = threading.Lock()
+    control_lock = threading.Lock()
+    active_stop_event: threading.Event | None = None
+
+    @classmethod
+    def run_status(cls) -> dict[str, bool]:
+        with cls.control_lock:
+            event = cls.active_stop_event
+            return {"running": event is not None,
+                    "stopping": event is not None and event.is_set()}
+
+    @classmethod
+    def config(cls) -> Config:
+        return _run_config({}, cls.config_path, cls.default_impl)
+
+    def _json(self, status: int, value: Any) -> None:
+        body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/api/status":
+            self._json(200, {"ok": True, **self.run_status()})
+            return
+        if self.path == "/api/meta":
+            cfg = self.config()
+            steps = set(cfg.workflow or (() if cfg.drinks else SKILLS))
+            orders = set(cfg.recipes) if not cfg.drinks else set()
+            drinks = []
+            for drink in cfg.drinks.values():
+                drink_id = str(drink.get("id", ""))
+                drink_name = str(drink.get("name", drink_id))
+                orders.add(drink_name)
+                drinks.append({
+                    "id": drink_id,
+                    "name": drink_name,
+                    "options": drink.get("options", {}),
+                    "defaults": drink.get("defaults", {}),
+                    "labels": drink.get("labels", {}),
+                })
+                steps.update(str(step.get("id")) for step in drink.get("steps", []))
+            self._json(200, {
+                "steps": sorted(steps),
+                "orders": sorted(x for x in orders if x),
+                "drinks": drinks,
+                "stations": cfg.stations,
+                "runtime": {
+                    "navigation_enabled": cfg.navigation_enabled,
+                    "step_timeout_s": cfg.step_timeout_s,
+                    "nav_timeout_s": cfg.nav_timeout_s,
+                    "step_timeouts": cfg.step_timeouts,
+                    "nav_timeouts": cfg.nav_timeouts,
+                    "recovery_enabled": cfg.recovery_enabled,
+                },
+            })
+            return
+        if self.path == "/api/health":
+            cfg = self.config()
+            self._json(200, {
+                "ok": True,
+                "mode": cfg.impl,
+                "implementations": {port: cfg.impl_for(port) for port in ("nav", "vla", "camera", "llm")},
+                "navigation_enabled": cfg.navigation_enabled,
+            })
+            return
+        if self.path in {"/", "/index.html"}:
+            body = (WEB_DIR / "index.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self._json(404, {"error": "not_found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        cls = type(self)
+        if self.path == "/api/stop":
+            # 兼容携带 {} 的客户端，消费请求体后再关闭 HTTP/1.0 连接。
+            size = int(self.headers.get("Content-Length", "0"))
+            if size > 0:
+                self.rfile.read(size)
+            with cls.control_lock:
+                event = cls.active_stop_event
+                if event is not None:
+                    event.set()
+                status = {"ok": True, "running": event is not None,
+                          "stopping": event is not None}
+            self._json(200, status)
+            return
+        if self.path != "/api/run":
+            self._json(404, {"error": "not_found"})
+            return
+        # 同一 Agent 进程只接受一个运行请求，避免不同页面同时操作机器人。
+        # 发布停止事件与占用运行锁同步，避免停止请求错过刚开始的运行。
+        with cls.control_lock:
+            accepted = cls.run_lock.acquire(blocking=False)
+            if accepted:
+                event = threading.Event()
+                cls.active_stop_event = event
+        if not accepted:
+            self._json(409, {"ok": False, "error": "agent_busy"})
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(size) or b"{}")
+            self._json(200, run_orders(
+                payload, config_path=self.config_path, default_impl=self.default_impl,
+                stop_event=event,
+            ))
+        except Exception as exc:  # noqa: BLE001 - debug API returns a readable error
+            self._json(400, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            with cls.control_lock:
+                cls.active_stop_event = None
+                cls.run_lock.release()
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        print(f"[agent] {self.address_string()} - {fmt % args}")
+
+
+def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
+    """单桌遥操启动前只读检查，不发送订单或调用视觉模型。"""
+    def read(base: str, path: str) -> dict:
+        with urllib.request.urlopen(base.rstrip("/") + path, timeout=cfg.timeout_s) as response:
+            return json.load(response)
+
+    def head_frame() -> int:
+        obs = read(cfg.endpoints.camera, "/frame?camera=head")["observation"]
+        images = obs["images"]
+        if set(images) != {"head"}:
+            raise ValueError("没有收到单独的 head 帧")
+        header, encoded = images["head"].split(",", 1)
+        if not header.startswith("data:image/") or not base64.b64decode(encoded, validate=True):
+            raise ValueError("head 图像为空或格式无效")
+        return int(obs["timestamp_ms"])
+
+    problems = []
+    ports = {p: cfg.impl_for(p) for p in ("vla", "camera", "llm")}
+    if (any(v != "remote" for v in ports.values()) or cfg.navigation_enabled or
+            cfg.camera_views != ("head",) or cfg.recovery_enabled or not cfg.drinks):
+        problems.append("请检查配置：VLA/相机/LLM 应为 remote、仅 head、单桌不导航、恢复关闭，并有饮品配方。")
+    try:
+        status = read(cfg.endpoints.vla, "/status")
+        if status.get("state", status.get("status")) != "idle":
+            problems.append("VLA stub 未报告 idle；请确认当前任务，不要重复下单。")
+        else:
+            print("VLA stub: idle")
+    except (OSError, ValueError, AttributeError) as exc:
+        problems.append(f"VLA /status 不可用：{exc}")
+    try:
+        first = head_frame()
+        time.sleep(0.5)
+        if head_frame() <= first:
+            problems.append("head 帧时间戳未更新；请检查相机数据流。")
+        else:
+            print("相机: head 帧持续更新")
+    except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
+        problems.append(f"相机 /frame 不可用（Windows 还需要 SSH 隧道）：{exc}")
+
+    key = cfg.llm_api_key.strip()
+    if not key and prompt_key and not problems and sys.stdin.isatty():
+        key = getpass.getpass(f"请输入 {cfg.llm_api_key_env}（仅本进程使用）：").strip()
+        if key:
+            os.environ["COFFEE_LLM_API_KEY"] = key
+    if not key:
+        problems.append(f"当前进程没有 API key：请设置 {cfg.llm_api_key_env}。")
+    else:
+        print(f"视觉模型: {cfg.llm_model}（key 已读取，未发起付费识别）")
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    return not problems
+
+
+def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser(prog="python -m starbucks_agent.app")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--config", default=None, help="YAML 配置文件路径")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="只检查单桌遥操配置、VLA 和 head 相机")
+    mode.add_argument("--teleop", action="store_true", help="通过单桌遥操检查后启动网页")
+    ap.add_argument("--impl", choices=("mock", "remote"), default=None,
+                    help="覆盖所有端口实现")
+    args = ap.parse_args()
+    Handler.config_path = args.config
+    Handler.default_impl = args.impl
+    if args.check or args.teleop:
+        if not check_teleop(Handler.config(), prompt_key=args.teleop):
+            raise SystemExit(1)
+        if args.check:
+            return
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"Agent UI: http://{args.host}:{args.port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def _print_cup(summary: dict) -> None:
+    print(f"\n=== cup {summary['cup']}  ({summary['order']}) ===")
+    print(f"{'step':<16} {'station':<16} {'verdict':<9} {'try':>4} {'ms':>9}  degraded")
+    for s in summary["steps"]:
+        deg = ",".join(s["degraded"]) or "-"
+        print(f"{s['step']:<16} {s['station']:<16} {s['verdict']:<9} "
+              f"{s['attempts']:>4} {s['elapsed_s'] * 1000:>9.0f}  {deg}")
+    tail = "OK" if summary["ok"] else f"ABORT ({summary['abort_reason']})"
+    calls = " ".join(f"{k}={v}" for k, v in summary["calls"].items())
+    print(f"-- {tail}  total={summary['elapsed_s']:.2f}s  {calls}")
+
+
+def cli_main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    ap = argparse.ArgumentParser(prog="starbucks_agent")
+    ap.add_argument("--cups", type=int, default=1, help="连续做几杯，范围 1–20")
+    ap.add_argument("--order", default="拿铁", help="订单文本，交给 LLM 解析配方")
+    ap.add_argument("--inject", action="append", default=[],
+                    metavar="STEP:PORT:OUTCOME[:N]",
+                    help="注入故障，如 prepare_cup:vla:fail:1")
+    ap.add_argument("--impl", choices=("mock", "remote"), default=None,
+                    help="mock | remote（默认读配置）")
+    ap.add_argument("--config", default=None, help="YAML 配置文件路径")
+    ap.add_argument("--latency", type=float, default=None, help="mock 模拟延迟 ms")
+    ap.add_argument("--step-timeout", type=float, default=None, help="未配置单步等待时间时的兜底秒数")
+    ap.add_argument("--nav-timeout", type=float, default=None, help="未配置单步导航时间时的兜底秒数")
+    ap.add_argument("--memory", default="runs/memory.json", help="跨杯经验文件")
+    ap.add_argument("--out", default="runs", help="账本输出目录")
+    ap.add_argument("--json", action="store_true", help="以 JSON 输出")
+    args = ap.parse_args(argv)
+
+    payload = {"order": args.order, "cups": args.cups, "inject": args.inject}
+    for key, value in (("impl", args.impl), ("latency_ms", args.latency),
+                       ("step_timeout_s", args.step_timeout), ("nav_timeout_s", args.nav_timeout)):
+        if value is not None:
+            payload[key] = value
+    stop_event = threading.Event()
+
+    def request_stop(signum, frame) -> None:
+        if not stop_event.is_set():
+            print("\n正在停止 Agent 流程；遥操机器人的停止请在机器人侧操作。", file=sys.stderr)
+        stop_event.set()
+
+    # 由执行器完成当前会话清理与结果记录，不让 Ctrl+C 直接跳出执行循环。
+    main_thread = threading.current_thread() is threading.main_thread()
+    previous_handler = signal.signal(signal.SIGINT, request_stop) if main_thread else None
+    try:
+        result = run_orders(payload, config_path=args.config,
+                            memory_path=args.memory, output_dir=args.out,
+                            stop_event=stop_event)
+    finally:
+        if main_thread:
+            signal.signal(signal.SIGINT, previous_handler)
+    all_summaries = result["summaries"]
+    if args.json:
+        print(json.dumps(all_summaries, indent=2, ensure_ascii=False))
+    else:
+        for summary in all_summaries:
+            _print_cup(summary)
+        ok = sum(1 for s in all_summaries if s["ok"])
+        print(f"\n{ok}/{len(all_summaries)} cups ok"
+              + (f"  (fault injections left: {result['faults_remaining']})" if result["faults_remaining"] else ""))
+    return 0 if result["ok"] else 1
+
+
+
+if __name__ == "__main__":
+    main()

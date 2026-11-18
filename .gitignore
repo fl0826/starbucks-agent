@@ -15,6 +15,7 @@ logs/
 
 # Local configuration and credentials
 .env
+/docs/PROJECT_CONTEXT.md
 *.local.toml
 *.local.yaml
 *.local.yml

@@ -1,76 +1,44 @@
-# 运行参数：实现、超时、单杯预算和重试次数。
+# 遥操配置：VLA、相机和 LLM 使用真实 HTTP 服务。
 runtime:
-  impl: mock                    # 全局实现：mock 或 remote
-  # 单独联调某个端口时取消注释。
-  # impl_overrides:
-  #   nav: remote              # 导航端口
-  #   vla: remote              # VLA 端口
-  #   llm: mock                # LLM 端口
+  impl: remote
+  impl_overrides: {nav: mock}   # 当前 scene 不调用导航；后续接入时改为 remote
   timeout_s: 5.0               # 单次远程调用超时（秒）
-  step_timeout_s: 30.0         # 未在下面列出的 VLA 步骤的兜底 watchdog（秒）
-  nav_timeout_s: 30.0          # 未在下面列出的导航步骤的兜底 watchdog（秒）
-  # 每一步的正常预算。超过预算会取消当前请求并调用 GPT 诊断；这些是现场校准前的占位值。
-  step_timeouts:
-    accept_order: 5.0
-    pick_cup: 20.0
-    label_cup: 20.0
-    add_syrup: 20.0
-    brew: 45.0
-    add_water: 25.0
-    add_milk: 25.0
-    add_ice: 30.0
-    seal_lid: 20.0
-    deliver: 20.0
-    package: 25.0
-  # 导航预算与 VLA 独立；点位变化大时只改这里或饮品 YAML 的 nav_timeout_s。
-  nav_timeouts:
-    accept_order: 5.0
-    pick_cup: 30.0
-    label_cup: 30.0
-    add_syrup: 30.0
-    brew: 30.0
-    add_water: 30.0
-    add_milk: 30.0
-    add_ice: 35.0
-    seal_lid: 30.0
-    deliver: 30.0
-    package: 30.0
-  cup_budget_s: 120.0           # 单杯总预算（秒）
-  mock_latency_ms: 50.0         # mock 调用延迟（毫秒）
-  degrade_retries: 1            # 同一步最大重试次数
-  vla_horizon: 8                # 每次只执行短动作 chunk，随后重新观测
-  order_retries: 0              # 整单自动重排队次数
-  pause_on_order_failure: true  # 失败订单暂停队列，等待上层确认
+  # 每步识图前的等待时间在 drinks/*.yaml 的 steps[].timeout_s 中修改。
+  # 等待后连续识别，成功才下一步；未完成不重发动作，无单步/整杯时限。
 
 # 场景和饮品目录，路径相对于本文件。
 scene_file: scene.yaml
 drinks_dir: drinks
-recovery_file: recovery.yaml
 
-# 各端口服务地址：vla、nav、llm。
+# 各端口服务地址：vla、nav、camera、llm。
 services:
-  # 这些是本机联调占位地址；真机部署时替换为实际服务地址。
+  # Windows 用下面的局域网 VLA 地址和本地相机隧道。
+  # 工作站 start-agent.sh 通过环境变量改用本机 VLA 和 Orin 相机直连。
   vla:
-    url: http://127.0.0.1:8001
-    model: single-vla-placeholder
+    url: http://192.168.31.122:8001
   nav:
     url: http://127.0.0.1:8002
+  camera:
+    url: http://127.0.0.1:8003
+    # head 为顶部视角；需补充时改为 [head, stereo, torso]。
+    views: [head]
   llm:
-    url: http://127.0.0.1:8004
-    model: gpt-6-astra
-    # 测试 key；上传 GitHub 后立即作废。
-    api_key: ""
+    # 更换多模态 API 时修改 url、model 和凭据。
+    url: https://api.deepseek.com
+    model: deepseek-flash
+    api_key: ""  # 本机可填一次，启动时自动读取；留空则读取下一行指定的环境变量。
+    api_key_env: DEEPSEEK_API_KEY
 
-# 一个 VLA 模型，通过不同 instruction/task_token 执行不同子任务。
+# 一个 VLA 模型，通过不同 instruction 执行不同子任务。
 # 这里先放可运行的占位指令；训练完成后只改配置，不改编排代码。
 instructions:
-  pick_cup: "从杯架取一只空杯"
-  label_cup: "打印并贴好 {drink} 杯贴"
+  prepare_cup: "从杯架取一只饮用杯，贴好{drink}杯贴，将杯子正立放在柜台工作区并松手"
   add_syrup: "按配方加入 {pumps} 泵糖浆"
-  brew: "操作咖啡机萃取 {grams} g 咖啡"
+  brew: "把接浓缩的小杯放在咖啡机出液口正下方，按下萃取按钮，用小杯接取 {grams} g 浓缩咖啡，等出液停止"
+  pour_coffee: "将小杯中的浓缩倒入贴标饮用杯，倒完把小杯放回柜台"
   add_water: "操作咖啡机加入 {ml} ml 水"
-  add_milk: "拧开奶瓶盖并倒入 {ml} ml 牛奶"
+  add_milk: "向贴标饮用杯倒入 {ml} ml 牛奶，倒完将奶盒放回柜台"
   add_ice: "用铲子加入 {cubes} 块冰"
   seal_lid: "取杯盖并沿杯口压紧"
-  deliver: "把咖啡放到交付位"
+  deliver: "把打包好的咖啡放到同一桌面的交付区域"
   package: "把咖啡放进袋子，并放入吸管和纸巾"

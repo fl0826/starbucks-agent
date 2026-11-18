@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>咖啡制作 · 遥操工作台</title>
+<style>
+:root{--ink:#172d26;--muted:#6d7b74;--green:#0c694e;--line:#e1e7e0;--paper:#f4f6f1;--orange:#b96a24}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:Inter,"Microsoft YaHei",system-ui,sans-serif}button{font:inherit;cursor:pointer}header{height:82px;display:flex;align-items:center;justify-content:space-between;padding:0 5vw;border-bottom:1px solid var(--line);background:#fff}.brand{display:flex;gap:13px;align-items:center}.mark{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:var(--green);color:white;font-size:24px}.brand strong{display:block;letter-spacing:2px;font-size:15px}.brand small{display:block;color:var(--muted);font-size:11px;margin-top:4px;letter-spacing:1px}.connect{display:flex;gap:9px;align-items:center;font-size:12px;color:var(--muted)}.dot{width:7px;height:7px;border-radius:50%;background:#aab4ae}.online{background:#1d9d71;box-shadow:0 0 0 4px #e9f6ee}.offline{background:#c17641}main{max-width:1300px;margin:auto;padding:42px 5vw}.heading{display:flex;justify-content:space-between;align-items:end;margin-bottom:28px}h1{font-size:28px;letter-spacing:-1px;margin:5px 0 10px}.eyebrow{font:11px ui-monospace,monospace;letter-spacing:2px;color:var(--green)}p{color:var(--muted);line-height:1.65;font-size:13px;margin:0}.quiet-button{border:1px solid #cdd7ce;border-radius:9px;background:transparent;padding:9px 14px;color:var(--green);font-size:12px}.layout{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(270px,1fr);gap:22px}.task{background:white;border:1px solid var(--line);border-radius:18px;overflow:hidden}.task-top{display:flex;align-items:center;justify-content:space-between;padding:24px 28px;border-bottom:1px solid #edf0eb}.caption{font-size:12px;color:var(--muted);letter-spacing:1px}.badge{font-size:11px;border-radius:30px;padding:7px 11px;background:#edf3ed;color:var(--green)}.badge.running{background:#dcf1e5}.badge.lost{background:#fff0dc;color:#99602c}.task-body{padding:34px 28px 30px;min-height:290px}.step{font-size:13px;color:var(--green);font-weight:600;margin-bottom:20px}.instruction{font-size:clamp(28px,3vw,43px);font-weight:600;line-height:1.55;letter-spacing:-1px;overflow-wrap:anywhere;margin:0;color:var(--ink)}.task-foot{padding:19px 28px;display:flex;justify-content:space-between;gap:14px;border-top:1px solid #edf0eb;background:#fbfcf9}.mono{font-family:ui-monospace,Consolas,monospace}.id{font-size:11px;color:var(--muted);overflow-wrap:anywhere}.elapsed{font-size:25px;letter-spacing:1px;white-space:nowrap}.label{font-size:10px;color:var(--muted);margin-bottom:7px}.guide{border-radius:14px;padding:22px;background:#e9eee4;margin-top:18px}.guide strong{font-size:13px}.guide p{margin-top:8px;font-size:12px}.side{display:flex;flex-direction:column;gap:18px}.stats{display:grid;grid-template-columns:1fr 1fr;background:white;border:1px solid var(--line);border-radius:15px;padding:21px 17px}.stat+.stat{padding-left:18px;border-left:1px solid var(--line)}.stat b{font-size:25px;font-weight:500}.unit{font-size:10px;color:var(--muted);margin-left:4px}.history{border:1px solid var(--line);border-radius:15px;background:#fff;flex:1;padding:23px}.history h2{font-size:14px;margin:0 0 7px}.history>p{font-size:11px}.list{margin-top:22px;max-height:360px;overflow:auto}.entry{display:grid;grid-template-columns:9px 1fr;gap:12px;padding:0 0 20px}.entry-dot{width:7px;height:7px;border-radius:50%;background:#b2c6b9;margin-top:5px}.entry strong{font-size:12px;display:block;margin-bottom:5px}.entry p{font-size:11px;line-height:1.6;overflow-wrap:anywhere}.entry small{display:block;color:#98a198;font-size:10px;margin-top:7px}.empty{font-size:12px;color:#98a198;padding:35px 0;text-align:center}.bottom{margin-top:25px;display:flex;justify-content:space-between;gap:12px;font-size:11px;color:#8c988e}.lost-note{display:none;padding:12px 16px;background:#fff0dc;color:#8e5727;border-radius:9px;font-size:12px;margin-bottom:18px}.lost-note.visible{display:block}details{margin-top:25px;border-top:1px solid var(--line);padding-top:15px;font-size:11px;color:var(--muted)}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;line-height:1.6}
+@media(max-width:850px){.layout{grid-template-columns:1fr}main{padding:26px 5vw}.heading{align-items:center}.instruction{font-size:29px}.task-body{min-height:220px}.side{display:grid;grid-template-columns:1fr}.bottom{flex-direction:column}}
+</style>
+</head>
+<body>
+<header><div class="brand"><div class="mark">☕</div><div><strong>COFFEE LAB</strong><small>ROBOT TELEOPERATION</small></div></div><div class="connect"><span id="dot" class="dot"></span><span id="connection">正在连接</span></div></header>
+<main>
+<div class="heading"><div><div class="eyebrow">OPERATOR WORKSPACE</div><h1>咖啡制作 · 遥操工作台</h1><p>跟随当前指令操作，视觉验收通过后自动切换下一步。</p></div><button class="quiet-button" id="fullscreen">全屏专注</button></div>
+<div id="lost" class="lost-note">连接已中断，以下为最后收到的信息。请确认 Agent 状态，勿依据旧指令开始新动作。</div>
+<div class="layout"><section>
+<div class="task"><div class="task-top"><span class="caption">当前操作指令</span><span id="badge" class="badge">等待订单</span></div>
+<div class="task-body"><div id="step" class="step">准备就绪 · READY</div><h2 id="instruction" class="instruction">等待 Agent 下发任务</h2></div>
+<div class="task-foot"><div><div class="label">请求编号</div><div id="requestId" class="id mono">—</div></div><div><div class="label">指令已持续</div><div id="elapsed" class="elapsed mono">00:00</div></div></div></div>
+<div class="guide"><strong>操作完成后，保持结果在相机视野内</strong><p>Agent 使用 head 视角识别；未完成会继续观察。此页面不控制机器人，也不判定动作成功。需要停止机器人时，请使用遥操端。</p></div>
+</section><aside class="side">
+<div class="stats"><div class="stat"><div class="label">本次服务已接收</div><b id="received" class="mono">0</b><span class="unit">条指令</span></div><div class="stat"><div class="label">状态接口响应</div><b id="latency" class="mono">—</b><span class="unit">ms</span></div></div>
+<div class="history"><h2>最近指令</h2><p>会话结束记录 · 不代表视觉验收结果</p><div id="history" class="list"><div class="empty">接收指令后显示记录</div></div></div>
+</aside></div>
+<div class="bottom"><span>遥操模式 / 单个多任务 VLA 接口占位</span><span id="updated">尚未同步</span></div>
+<details><summary>接口原始数据</summary><pre id="raw">等待连接…</pre></details>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const labels={prepare_cup:'取杯、贴标、放柜台',add_syrup:'加糖浆',brew:'接取浓缩咖啡',add_milk:'倒入牛奶',add_water:'加水',pour_coffee:'倒入浓缩咖啡',add_ice:'加冰',seal_lid:'压盖',package:'打包',deliver:'放置交付区'};
+const duration=ms=>{const seconds=Math.max(0,Math.floor(ms/1000));return String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0')};
+function renderHistory(rows){
+ const target=$('history');target.replaceChildren();
+ if(!rows.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='尚无结束的指令';target.append(empty);return;}
+ for(const row of rows.slice(0,12)){
+  const entry=document.createElement('div');entry.className='entry';
+  const dot=document.createElement('span');dot.className='entry-dot';const body=document.createElement('div');
+  const title=document.createElement('strong');title.textContent=labels[row.step]||row.step||'子任务';
+  const instruction=document.createElement('p');instruction.textContent=row.instruction;
+  const info=document.createElement('small');info.textContent=new Date(row.ended_at_ms).toLocaleTimeString('zh-CN',{hour12:false})+' · '+duration(row.ended_at_ms-row.accepted_at_ms)+' · '+(row.end_reason==='expired'?'会话过期':'会话结束');
+  body.append(title,instruction,info);entry.append(dot,body);target.append(entry);
+ }
+}
+async function poll(){
+ const t=performance.now();
+ try{
+  const response=await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(3000)});
+  if(!response.ok)throw Error('status');const data=await response.json();
+  $('latency').textContent=Math.round(performance.now()-t);
+  $('connection').textContent='服务已连接';$('dot').className='dot online';$('lost').classList.remove('visible');
+  const running=data.state==='inferencing';
+  $('badge').textContent=running?'当前指令执行中':'等待下一条指令';$('badge').className='badge'+(running?' running':'');
+  $('instruction').textContent=running?data.instruction:'等待 Agent 下发任务';
+  $('step').textContent=running?(labels[data.step]||'子任务')+' / '+data.step:'准备就绪 · READY';
+  $('requestId').textContent=data.request_id||'—';$('received').textContent=data.received_count||0;
+  $('elapsed').textContent=running?duration(data.server_time_ms-data.accepted_at_ms):'00:00';
+  renderHistory(data.history||[]);$('updated').textContent='最后同步 '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
+  $('raw').textContent=JSON.stringify(data,null,2);
+ }catch(error){$('connection').textContent='连接中断';$('dot').className='dot offline';$('lost').classList.add('visible');$('badge').textContent='状态未确认';$('badge').className='badge lost';}
+ finally{setTimeout(poll,500);}
+}
+$('fullscreen').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen();};
+poll();
+</script>
+</body></html>

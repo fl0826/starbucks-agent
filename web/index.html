@@ -20,24 +20,14 @@
     input, select { width: 100%; border: 1px solid #d8cec6; border-radius: 9px; padding: 9px 10px; background: #fff; color: #2b211d; }
     button { border: 0; border-radius: 9px; padding: 10px 13px; cursor: pointer; font-weight: 700; }
     button.primary { width: 100%; background: #00754a; color: white; margin-top: 15px; box-shadow: 0 8px 18px #00754a2b; }
-    button.secondary { background: #eee8e2; color: #4b3b33; }
     button.danger { background: #fbe8e3; color: #a32f20; }
     button:disabled { opacity: .55; cursor: wait; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 14px; }
-    .menu-card { position: relative; overflow: hidden; min-height: 116px; padding: 0; border: 1px solid #e6ded4; border-radius: 14px; background: #fff; cursor: pointer; text-align: left; }
-    .menu-card img { width: 100%; height: 116px; display: block; object-fit: cover; filter: saturate(.88); }
-    .menu-card::after { content: ""; position: absolute; inset: 35% 0 0; background: linear-gradient(transparent, #12251dd9); }
-    .menu-card span { position: absolute; z-index: 1; left: 12px; bottom: 10px; color: white; font-size: 14px; font-weight: 800; }
+    .menu-card { min-height: 60px; color: #176b3d; background: #f0f6f2; border: 1px solid #d7e5dc; font-size: 16px; }
     .menu-card.selected { outline: 3px solid #00754a; outline-offset: 2px; }
     .order-summary { margin: 12px 0 0; padding: 11px 12px; border-radius: 10px; background: #edf6f0; color: #176b3d; font-size: 13px; font-weight: 700; }
     .hint { color: #82766d; font-size: 12px; line-height: 1.5; }
-    .fault-builder { padding: 12px; border: 1px solid #eee5de; border-radius: 11px; background: #fcfaf8; }
-    .fault-row { display: grid; grid-template-columns: 1.3fr .8fr .9fr .55fr auto; gap: 6px; align-items: end; }
-    .fault-row label { margin-top: 0; font-size: 10px; }
-    .fault-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-    .fault-chip { display: inline-flex; gap: 7px; align-items: center; border-radius: 999px; padding: 6px 9px; background: #f2e9e2; font: 11px Consolas, monospace; }
-    .fault-chip button { padding: 0; background: transparent; color: #9d2c1e; font-size: 15px; }
     .flow { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 3px; margin-bottom: 14px; }
     .flow-step { white-space: nowrap; padding: 7px 10px; border-radius: 999px; background: #f0ece7; color: #81766e; font-size: 11px; }
     .flow-step.active { background: #dcefe5; color: #176b3d; font-weight: 700; }
@@ -54,7 +44,7 @@
     td.pass { color: #17733d; font-weight: 700; } td.unknown { color: #996000; font-weight: 700; } td.fail { color: #b02a1c; font-weight: 700; }
     pre { white-space: pre-wrap; max-height: 270px; overflow: auto; padding: 12px; border-radius: 10px; background: #241d1a; color: #f7f1eb; font: 11px Consolas, monospace; }
     .empty { color: #8a7d74; font-size: 13px; padding: 30px 0; text-align: center; }
-    @media (max-width: 850px) { main { grid-template-columns: 1fr; } .fault-row { grid-template-columns: 1fr 1fr; } }
+    @media (max-width: 850px) { main { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -69,44 +59,19 @@
       <label for="orderPreset">订单类型</label>
       <select id="orderPreset"></select>
       <label for="customOrder">自定义订单</label>
-      <input id="customOrder" placeholder="选择自定义后填写，例如：冰燕麦拿铁" />
-      <div class="grid2">
-        <div><label for="cups">杯数</label><input id="cups" type="number" min="1" max="20" value="1" /></div>
-        <div><label for="latency">Mock 延迟(ms)</label><input id="latency" type="number" min="0" value="50" /></div>
-      </div>
-      <div class="grid2">
-        <div><label for="stepTimeout">单步超时(ms)</label><input id="stepTimeout" type="number" min="1" value="30000" /></div>
-        <div><label for="navTimeout">导航超时(ms)</label><input id="navTimeout" type="number" min="1" value="30000" /></div>
-      </div>
+      <input id="customOrder" placeholder="选择自定义后填写，例如：大杯少冰拿铁" />
+      <label for="cups">杯数</label><input id="cups" type="number" min="1" max="20" value="1" />
+      <p class="hint">每步先等待饮品配置中的预留时间，再连续识图，成功后进入下一步。可随时停止流程。</p>
+      <p class="hint" id="sceneMode"></p>
       <div class="grid2">
         <div><label for="size">杯型</label><select id="size"></select></div>
         <div><label for="serving">冷热 / 冰量</label><select id="serving"></select></div>
         <div><label for="sweetness">甜度</label><select id="sweetness"></select></div>
       </div>
       <div class="order-summary" id="orderSummary">请选择饮品和规格</div>
-      <label for="impl">实现</label>
-      <select id="impl"><option value="">跟随 YAML 配置</option><option value="mock">mock（虚拟测试）</option><option value="remote">remote（真实服务）</option></select>
-      <label for="llmImpl">LLM 实现</label>
-      <select id="llmImpl"><option value="">跟随全局/YAML</option><option value="mock">本地 mock（不依赖 LLM 服务）</option><option value="remote">remote（调用 LLM 服务）</option></select>
-      <label>端口实现覆盖（留空跟随全局/YAML）</label>
-      <div class="grid2">
-        <div><label for="navImpl">导航 nav</label><select id="navImpl"><option value="">跟随配置</option><option value="mock">mock</option><option value="remote">remote</option></select></div>
-        <div><label for="vlaImpl">模型 vla</label><select id="vlaImpl"><option value="">跟随配置</option><option value="mock">mock</option><option value="remote">remote</option></select></div>
-      </div>
-
-      <h3>故障注入</h3>
-      <div class="fault-builder">
-        <div class="fault-row">
-          <div><label>步骤</label><select id="faultStep"></select></div>
-          <div><label>端口</label><select id="faultPort"><option>vla</option><option>nav</option></select></div>
-          <div><label>结果</label><select id="faultOutcome"><option value="fail">失败</option><option value="unknown">不确定</option><option value="timeout">超时</option><option value="ok">成功</option></select></div>
-          <div><label>次数</label><input id="faultTimes" type="number" min="1" value="1" /></div>
-          <button class="secondary" id="addFault">添加</button>
-        </div>
-        <div class="fault-list" id="faultList"><span class="hint">暂未添加故障</span></div>
-      </div>
-      <p class="hint">故障注入只用于虚拟测试，不会发送到真实导航或 VLA 服务。</p>
-      <button class="primary" id="run">运行流程</button>
+      <button class="primary" id="run" disabled>运行流程</button>
+      <button class="danger" id="stop" disabled style="width:100%;margin-top:10px">停止 Agent 流程</button>
+      <p class="hint">停止仅结束 Agent 流程和当前指令会话；遥操机器人的停止请在机器人侧操作。停止后不能从原步骤续作。</p>
       <div class="hint" id="status" style="margin-top:10px">等待运行</div>
     </section>
 
@@ -121,105 +86,128 @@
   </main>
 <script>
   const $ = id => document.getElementById(id);
-  let steps = [];
-  let faults = [];
   let drinks = [];
   let selectedDrink = null;
-  const fallbackLabels = {
-    size: {small: '小杯', medium: '中杯', large: '大杯'},
-    serving: {hot: '热', none: '去冰', less: '少冰', standard: '正常冰', extra: '多冰'},
-    sweetness: {none: '无糖', '3': '三分糖', '5': '五分糖', '7': '七分糖', standard: '标准糖', full: '全糖'}
-  };
+  let navigationEnabled = true;
+  let requestPending = false;
+  let menuReady = false;
+  let serverRunning = false;
+  let statusPolling = false;
+  const optionKeys = ['size', 'serving', 'sweetness'];
   function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-  function renderFaults() {
-    $('faultList').innerHTML = faults.length ? faults.map((x, i) => `<span class="fault-chip">${esc(x)}<button onclick="removeFault(${i})">×</button></span>`).join('') : '<span class="hint">暂未添加故障</span>';
-  }
-  window.removeFault = i => { faults.splice(i, 1); renderFaults(); };
-  $('addFault').onclick = () => {
-    const step = $('faultStep').value, port = $('faultPort').value, outcome = $('faultOutcome').value, times = Math.max(1, Number($('faultTimes').value));
-    faults.push(`${step}:${port}:${outcome}:${times}`); renderFaults();
-  };
   function labelFor(key, value) {
-    const labels = selectedDrink?.labels?.[key] || fallbackLabels[key] || {};
-    return String(labels[String(value)] ?? value);
+    return String(selectedDrink?.labels?.[key]?.[value] ?? value);
   }
-  function fillOption(id, key, values, defaultValue) {
-    const select = $(id);
-    const list = Array.isArray(values) && values.length ? values : Object.keys(fallbackLabels[key] || {});
-    select.innerHTML = list.map(value => {
-      const stringValue = String(value);
-      return `<option value="${esc(stringValue)}">${esc(labelFor(key, stringValue))}</option>`;
-    }).join('');
-    if (defaultValue !== undefined && list.map(String).includes(String(defaultValue))) select.value = String(defaultValue);
+  function orderParts() {
+    return [...optionKeys.map(key => labelFor(key, $(key).value)), selectedDrink?.name || $('orderPreset').value];
   }
   function updateOrderSummary() {
-    if (!selectedDrink) return;
-    const size = labelFor('size', $('size').value);
-    const serving = labelFor('serving', $('serving').value);
-    const sweetness = labelFor('sweetness', $('sweetness').value);
-    $('orderSummary').textContent = `${size} · ${serving} · ${sweetness} · ${selectedDrink.name}`;
+    $('orderSummary').textContent = $('orderPreset').value === '__custom__'
+      ? ($('customOrder').value.trim() || '请输入订单') : orderParts().join(' · ');
   }
   function applyDrink(drinkId) {
     selectedDrink = drinks.find(drink => drink.id === drinkId) || drinks[0] || null;
     if (!selectedDrink) return;
     $('orderPreset').value = selectedDrink.id;
-    fillOption('size', 'size', selectedDrink.options.size, selectedDrink.defaults?.size || 'medium');
-    fillOption('serving', 'serving', selectedDrink.options.serving, selectedDrink.defaults?.serving || 'hot');
-    fillOption('sweetness', 'sweetness', selectedDrink.options.sweetness, selectedDrink.defaults?.sweetness || 'standard');
+    $('customOrder').disabled = true;
+    for (const key of optionKeys) {
+      const values = selectedDrink.options?.[key] || [];
+      $(key).disabled = !values.length;
+      $(key).replaceChildren(...values.map(v => new Option(labelFor(key, v), v)));
+      if (selectedDrink.defaults?.[key] != null) $(key).value = String(selectedDrink.defaults[key]);
+    }
     document.querySelectorAll('.menu-card').forEach(card => card.classList.toggle('selected', card.dataset.id === selectedDrink.id));
     updateOrderSummary();
   }
-  ['size', 'serving', 'sweetness'].forEach(id => $(id).onchange = updateOrderSummary);
+  $('customOrder').oninput = updateOrderSummary;
+  optionKeys.forEach(id => $(id).onchange = updateOrderSummary);
   $('orderPreset').onchange = () => {
     const value = $('orderPreset').value;
     $('customOrder').disabled = value !== '__custom__';
     if (value !== '__custom__') applyDrink(value);
+    else {
+      optionKeys.forEach(key => { $(key).disabled = true; });
+      document.querySelectorAll('.menu-card.selected').forEach(card => card.classList.remove('selected'));
+      updateOrderSummary();
+    }
   };
-  function updateImplUi() {
-    const remote = $('impl').value === 'remote';
-    ['faultStep', 'faultPort', 'faultOutcome', 'faultTimes', 'addFault'].forEach(id => { $(id).disabled = remote; });
-    if (remote) { $('status').textContent = 'remote 联调：故障注入已禁用'; }
+  function applyRunState(data) {
+    const wasRunning = serverRunning;
+    serverRunning = Boolean(data.running);
+    $('run').disabled = !menuReady || requestPending || serverRunning;
+    $('stop').disabled = !serverRunning || Boolean(data.stopping);
+    if (serverRunning) {
+      $('status').textContent = data.stopping ? '正在停止，等待当前请求结束…' : '运行中：等待步骤完成，可手动停止。';
+    } else if (wasRunning && !requestPending) {
+      $('status').textContent = 'Agent 当前已空闲。';
+    }
   }
-  $('impl').onchange = updateImplUi;
+  async function refreshRunState() {
+    if (statusPolling) return;
+    statusPolling = true;
+    try {
+      const res = await fetch('/api/status', {cache: 'no-store'});
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '状态查询失败');
+      applyRunState(data);
+    } catch (e) {
+      $('run').disabled = true;
+      $('status').textContent = `无法确认 Agent 状态：${e.message}，正在重试查询。`;
+    } finally { statusPolling = false; }
+  }
+  $('stop').onclick = async () => {
+    $('stop').disabled = true;
+    try {
+      const res = await fetch('/api/stop', {method: 'POST'});
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '停止请求失败');
+      applyRunState(data);
+    } catch (e) {
+      $('status').textContent = `停止请求失败：${e.message}，请确认 Agent 连接。`;
+      await refreshRunState();
+    }
+  };
+  refreshRunState();
+  setInterval(refreshRunState, 1000);
   function render(data) {
     const allSteps = data.summaries[0]?.steps || [];
+    const timings = values => values?.length ? values.map(v => Number(v).toFixed(0)).join(', ') + ' ms' : '—';
     $('flow').innerHTML = allSteps.map(s => `<span class="flow-step ${s.verdict === 'pass' ? 'active' : s.verdict === 'fail' ? 'failed' : s.verdict === 'unknown' ? 'unknown' : ''}">${esc(s.step)}</span>`).join('');
     const passed = data.summaries.filter(x => x.ok).length;
-    $('summary').innerHTML = `<span class="pill ${data.ok ? 'ok' : 'fail'}">${data.ok ? '全部完成' : '存在失败'}</span><span class="pill">${passed}/${data.summaries.length} 杯</span><span class="pill">剩余故障：${data.faults_remaining}</span>`;
+    $('summary').innerHTML = `<span class="pill ${data.ok ? 'ok' : 'fail'}">${data.stopped ? '已手动停止' : data.ok ? '全部完成' : '存在失败'}</span><span class="pill">${passed}/${data.summaries.length} 杯</span>`;
     $('tables').className = '';
-    $('tables').innerHTML = data.summaries.map(s => `<h3>${esc(s.cup)} · ${esc(s.order)}</h3><table><thead><tr><th>步骤</th><th>工作站</th><th>instruction</th><th>判定</th><th>尝试</th><th>总耗时</th><th>VLA / 导航预算</th><th>降级</th></tr></thead><tbody>${s.steps.map(x => `<tr><td>${esc(x.step)}</td><td>${esc(x.station)}</td><td title="${esc(x.instruction || '')}">${esc(x.instruction || '-')}</td><td class="${x.verdict}">${esc(x.verdict)}</td><td>${x.attempts}</td><td>${(x.elapsed_s * 1000).toFixed(0)} ms</td><td>${(x.timeout_s * 1000).toFixed(0)} / ${((x.nav_timeout_s || 0) * 1000).toFixed(0)} ms</td><td>${esc((x.degraded || []).join(', ') || '-')}</td></tr>`).join('')}</tbody></table>`).join('');
+    $('tables').innerHTML = data.summaries.map(s => `<h3>${esc(s.cup)} · ${esc(s.order)}</h3><table><thead><tr><th>步骤</th><th>操作位置</th><th>instruction</th><th>判定</th><th>尝试</th><th>视觉轮询</th><th>验收 / 取帧+验收</th><th>总耗时</th><th>等待 / 导航上限</th><th>降级</th></tr></thead><tbody>${s.steps.map(x => `<tr><td>${esc(x.step)}</td><td>${esc(x.station)}</td><td title="${esc(x.instruction || '')}">${esc(x.instruction || '-')}</td><td class="${x.verdict}">${esc(x.verdict)}</td><td>${x.attempts}</td><td>${x.completion_polls || 0}</td><td>${timings(x.completion_latency_ms)}<br>${timings(x.vision_cycle_latency_ms)}</td><td>${(x.elapsed_s * 1000).toFixed(0)} ms</td><td>${(x.timeout_s * 1000).toFixed(0)} / ${navigationEnabled ? ((x.nav_timeout_s || 0) * 1000).toFixed(0) + ' ms' : '不启用'}</td><td>${esc((x.degraded || []).join(', ') || '-')}</td></tr>`).join('')}</tbody></table>`).join('');
     $('raw').textContent = JSON.stringify(data, null, 2);
   }
   $('run').onclick = async () => {
-    const button = $('run'); button.disabled = true; $('status').textContent = '运行中…';
-    const selected = $('orderPreset').value;
-    const order = selected === '__custom__'
-      ? ($('customOrder').value.trim() || '拿铁')
-      : `${labelFor('size', $('size').value)}${labelFor('serving', $('serving').value)}${labelFor('sweetness', $('sweetness').value)}${selectedDrink?.name || selected}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30000);
+    const custom = $('orderPreset').value === '__custom__';
+    const order = custom ? $('customOrder').value.trim() : orderParts().join('');
+    if (!order) { $('customOrder').focus(); return; }
+    requestPending = true;
+    $('run').disabled = true;
+    $('status').textContent = '正在提交…';
     try {
-      const res = await fetch('/api/run', { method: 'POST', signal: controller.signal, headers: {'Content-Type':'application/json'}, body: JSON.stringify({ impl: $('impl').value, llm_impl: $('llmImpl').value, nav_impl: $('navImpl').value, vla_impl: $('vlaImpl').value, order, cups: Number($('cups').value), latency_ms: Number($('latency').value), step_timeout_s: Number($('stepTimeout').value) / 1000, nav_timeout_s: Number($('navTimeout').value) / 1000, inject: faults }) });
+      const res = await fetch('/api/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ order, cups: Number($('cups').value) }) });
       const data = await res.json(); if (!res.ok) throw new Error(data.error || 'request failed');
-      render(data); $('status').textContent = '运行完成';
-    } catch (e) { $('status').textContent = e.name === 'AbortError' ? '错误：请求超时（30 秒）' : `错误：${e.message}`; }
-    finally { clearTimeout(timer); button.disabled = false; }
+      render(data); $('status').textContent = data.stopped ? '已手动停止 Agent 流程' : data.ok ? '运行完成' : '流程已结束，请查看结果';
+    } catch (e) { $('status').textContent = `错误：${e.message}。连接异常不代表机器人已停止，请确认服务状态后再提交。`; }
+    finally { requestPending = false; await refreshRunState(); }
   };
   fetch('/api/meta').then(r => r.json()).then(meta => {
-    $('stepTimeout').value = Math.round((meta.runtime?.step_timeout_s || 30) * 1000);
-    $('navTimeout').value = Math.round((meta.runtime?.nav_timeout_s || 30) * 1000);
-    steps = meta.steps; $('faultStep').innerHTML = steps.map(x => `<option>${esc(x)}</option>`).join('');
+    navigationEnabled = meta.runtime?.navigation_enabled !== false;
+    $('sceneMode').textContent = navigationEnabled ? '按步骤目标站点判断是否导航。' : '单桌面模式：机器人保持原位，全程不查询或调用导航。';
     drinks = meta.drinks || [];
-    if (drinks.length) {
-      $('orderPreset').innerHTML = drinks.map(drink => `<option value="${esc(drink.id)}">${esc(drink.name)}</option>`).join('') + '<option value="__custom__">自定义订单</option>';
-      $('menuGrid').innerHTML = drinks.map((drink, index) => `<button type="button" class="menu-card" data-id="${esc(drink.id)}"><img src="${index % 2 ? 'https://images.unsplash.com/photo-1525629505067-73d18610bc39?auto=format&fit=crop&w=600&q=80' : 'https://images.unsplash.com/photo-1537286164997-b6a9bbac8b55?auto=format&fit=crop&w=600&q=80'}" alt="${esc(drink.name)}"><span>${esc(drink.name)}</span></button>`).join('');
-      document.querySelectorAll('.menu-card').forEach(card => card.onclick = () => applyDrink(card.dataset.id));
-      applyDrink(drinks[0].id);
-    } else {
-      $('orderPreset').innerHTML = meta.orders.map(x => `<option>${esc(x)}</option>`).join('') + '<option value="__custom__">自定义订单</option>';
-    }
-    $('customOrder').disabled = true;
-    updateImplUi();
+    if (!drinks.length && !meta.orders?.length) throw new Error('没有饮品配置');
+    const menu = drinks.length ? drinks : meta.orders.map(name => ({id:name, name}));
+    drinks = menu;
+    $('orderPreset').replaceChildren(...menu.map(d => new Option(d.name, d.id)), new Option('自定义订单', '__custom__'));
+    $('menuGrid').innerHTML = menu.map(d => `<button type="button" class="menu-card" data-id="${esc(d.id)}">${esc(d.name)}</button>`).join('');
+    document.querySelectorAll('.menu-card').forEach(card => card.onclick = () => applyDrink(card.dataset.id));
+    applyDrink(menu[0].id);
+    menuReady = true;
+    refreshRunState();
+  }).catch(e => {
+    $('sceneMode').textContent = `菜单加载失败，请刷新页面：${e.message}`;
   });
 </script>
 </body>

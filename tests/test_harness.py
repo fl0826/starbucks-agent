@@ -1,62 +1,360 @@
-"""回归测试：把 harness 的每个分支都钉死。
-
-跑法（不需要 GPU、不需要网络、不需要任何服务）：
-    python -m unittest discover -s tests -v
-
-这些用例是"真服务上线时唯一能保护你"的东西 ——
-它们只验证编排逻辑，与 mock/remote 无关。
-"""
+"""离线回归测试：配置、步骤编排和服务契约。"""
 
 from __future__ import annotations
 
+import json
+import io
+import base64
+import tempfile
+from pathlib import Path
+from contextlib import redirect_stderr, redirect_stdout
+import threading
+import time
 import unittest
-from unittest.mock import patch
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.server import ThreadingHTTPServer
+from copy import deepcopy
+from dataclasses import replace
+from unittest.mock import Mock, patch
 
-from starbucks_agent.adapters import FaultPlan, _LlmRemote, build_ports
+from starbucks_agent.clients import LlmRemote, build_ports
+from starbucks_agent.mock import FaultPlan
 from starbucks_agent.config import Config
-from starbucks_agent.orchestrator import Orchestrator
-from starbucks_agent.runtime import Memory, Runtime
-from starbucks_agent.server import run_mock
-from starbucks_agent.scheduler import OrderScheduler
+from starbucks_agent.engine import Orchestrator
+from starbucks_agent.state import Memory, Runtime
+from starbucks_agent.app import Handler, OrderScheduler, check_teleop, run_orders
 
 
-LEGACY_WORKFLOW = (
-    "accept_order", "pick_cup", "label_cup", "add_syrup", "brew",
-    "add_milk", "add_ice", "seal_lid", "deliver", "package",
+TEST_WORKFLOW = (
+    "accept_order", "prepare_cup", "add_syrup", "add_water", "brew",
+    "add_milk", "add_ice", "seal_lid", "package", "deliver",
 )
-LEGACY_RECIPES = {
+TEST_RECIPES = {
     "少糖拿铁": {"name": "少糖拿铁", "pumps": 1, "milk_ml": 30, "cubes": 4, "grams": 18.0},
     "拿铁": {"name": "拿铁", "pumps": 2, "milk_ml": 30, "cubes": 0, "grams": 18.0},
 }
 
 
-def make_runtime(injects: list[str] | None = None) -> Runtime:
-    base = Config.from_env()
+TEST_STATIONS = {
+    f"station_{name}": {"name": name, "pose": [0.0, 0.0, 0.0]}
+    for name in TEST_WORKFLOW if name != "accept_order"
+}
+for recipe in TEST_RECIPES.values():
+    recipe["plan_steps"] = [
+        {"id": name, "station": "" if name == "accept_order" else f"station_{name}"}
+        for name in TEST_WORKFLOW
+    ]
+
+
+def make_runtime(injects: list[str] | None = None, **overrides) -> Runtime:
+    """显式构造多点位测试流程，与现场单桌面配置分离。"""
     cfg = Config(
-        impl="mock",
-        mock_latency_ms=0.0,
-        workflow=LEGACY_WORKFLOW,
-        stations=base.stations,
-        recipes=LEGACY_RECIPES,
+        impl="mock", mock_latency_ms=0.0, recovery_enabled=True,
+        stations=deepcopy(TEST_STATIONS), recipes=deepcopy(TEST_RECIPES),
+        instructions=Config.from_env().instructions,
     )
+    cfg = replace(cfg, **overrides)
     ports = build_ports(cfg, faults=FaultPlan(injects or []))
     return Runtime(cfg=cfg, ports=ports, memory=Memory(None))
 
 
-def make_dynamic_runtime(injects: list[str] | None = None) -> Runtime:
+def make_dynamic_runtime(injects: list[str] | None = None, *, step_timeout_s: float | None = None) -> Runtime:
     base = Config.from_env()
+    drinks = deepcopy(base.drinks)
+    # 视觉测试仅缩短动作等待，保持实际饮品步骤和完成判据。
+    if step_timeout_s is not None:
+        for drink in drinks.values():
+            for step in drink["steps"]:
+                step["timeout_s"] = step_timeout_s
     cfg = Config(
         impl="mock",
         mock_latency_ms=0.0,
         stations=base.stations,
         recipes=base.recipes,
         scene=base.scene,
-        drinks=base.drinks,
+        navigation_enabled=base.navigation_enabled,
+        instructions=base.instructions,
+        drinks=drinks,
     )
     return Runtime(cfg=cfg, ports=build_ports(cfg, faults=FaultPlan(injects or [])), memory=Memory(None))
 
 
+def make_visual_runtime(*, wait_s: float = 0.001) -> Runtime:
+    """使用两步真饮品计划和本地替身，测试远程视觉流程而不连接服务。"""
+    from starbucks_agent.state import VlaResult
+
+    rt = make_dynamic_runtime(step_timeout_s=wait_s)
+    rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][:3]
+    rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
+
+    def running_infer(req):
+        rt.ports.vla.inner.requests.append(req)
+        return VlaResult(ok=True, request_id=req.request_id,
+                         meta={"task_status": "running"})
+
+    rt.ports.vla.inner.infer = running_infer
+    return rt
+
+
+class TestStub(unittest.TestCase):
+    def test_instruction_session_is_idempotent_and_history_is_not_success(self) -> None:
+        from services.vla_stub.vla_stub import TaskStore
+        store = TaskStore()
+        first = {"request_id": "one", "step": "prepare_cup", "instruction": "取杯"}
+        with patch("builtins.print"):
+            self.assertTrue(store.accept(first)["ok"])
+            self.assertTrue(store.accept(first)["ok"])
+            busy = store.accept({"request_id": "two", "step": "brew", "instruction": "贴标"})
+            self.assertEqual(busy["error"], "vla_busy")
+            self.assertEqual(store.status()["received_count"], 1)
+            store.cancel("other")
+            self.assertEqual(store.status()["request_id"], "one")
+            store.cancel("one")
+        status = store.status()
+        self.assertEqual(status["state"], "idle")
+        self.assertEqual(status["history"][0]["instruction"], "取杯")
+        self.assertEqual(status["history"][0]["end_reason"], "cancelled")
+        self.assertNotIn("completed", status["history"][0])
+
+
 class TestFlow(unittest.TestCase):
+    def test_default_latte_seven_instructions_and_no_sugar_variant(self):
+        seven = ["prepare_cup", "brew", "add_milk", "pour_coffee", "seal_lid", "package", "deliver"]
+        for order, pumps in [("拿铁", 2), ("无糖拿铁", 0)]:
+            rt = make_dynamic_runtime()
+            summary = Orchestrator(rt).run_cup(order, "seven")
+            self.assertTrue(summary["ok"])
+            requests = rt.ports.vla.inner.requests
+            self.assertEqual([r.step for r in requests], seven)
+            self.assertEqual(rt.ports.plant.syrup_pumps, pumps)
+            self.assertEqual("泵糖浆" in requests[2].instruction, bool(pumps))
+            self.assertEqual(rt.ports.plant.milk_ml, 240)
+
+    def test_history_stays_in_one_action_and_stale_frames_do_not_trigger_checks(self):
+        from starbucks_agent.state import Observation
+        rt = make_visual_runtime(wait_s=0.08)
+        # 先接浓缩、再交付；只有接浓缩需要历史。
+        steps = rt.cfg.drinks["latte"]["steps"]
+        steps[:] = [steps[-1], {"id": "deliver", "timeout_s": 0.001}]
+        log, sent = [], []
+        stamps = iter([1, 2, 3, 4, 4, 5, 5, 6, 7])
+        def camera(step, timeout_s):
+            n = next(stamps)
+            log.append(("camera", step, n))
+            return Observation(images={"head": f"frame-{n}"}, timestamp_ms=n)
+        infer = rt.ports.vla.inner.infer
+        def dispatch(req):
+            log.append(("infer", req.step, 0))
+            return infer(req)
+        def verify(p):
+            sent.append(p)
+            return {"completed": len(sent) > 1}
+        rt.ports.vla.inner.infer = dispatch
+        rt.ports.camera.inner.frame = camera
+        rt.ports.llm.inner.verify_completion = verify
+        result = Orchestrator(rt).run_cup("拿铁", "history")
+        self.assertTrue(result["ok"])
+        self.assertEqual(log[:2], [("camera", "brew", 1), ("infer", "brew", 0)])
+        self.assertEqual([p["observation"]["timestamp_ms"] for p in sent], [5, 6, 7])
+        self.assertEqual([x[1] for x in sent[0]["history"]], [f"frame-{i}" for i in range(1, 5)])
+        self.assertEqual(sent[1]["history"][-1], ("POLL 1", "frame-5"))
+        self.assertEqual(sent[2]["history"], [])
+        self.assertEqual([s["completion_polls"] for s in result["steps"]], [2, 1])
+
+    def test_one_montage_separates_example_from_current_and_requires_live_image(self):
+        from PIL import Image
+        def frame(color):
+            buf = io.BytesIO()
+            Image.new("RGB", (80, 60), color).save(buf, format="PNG")
+            return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        llm = LlmRemote("http://unused", 1)
+        llm.http.close()
+        llm.http = Mock()
+        llm.http.post.return_value = {"choices": [{"message": {"content": '{"completed":false}'}}]}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sample.png"
+            Image.new("RGB", (80, 60), "blue").save(path)
+            payload = {"history": [("BEFORE", frame("black"))], "success_example": str(path)}
+            self.assertFalse(llm.verify_completion(payload)["completed"])
+            llm.http.post.assert_not_called()
+            payload["observation"] = {"images": {"head": frame("white")}}
+            self.assertFalse(llm.verify_completion(payload)["completed"])
+            parts = llm.http.post.call_args.args[1]["messages"][1]["content"]
+            urls = [x["image_url"]["url"] for x in parts if x["type"] == "image_url"]
+            self.assertEqual(len(urls), 1)
+            with Image.open(io.BytesIO(base64.b64decode(urls[0].split(",")[1]))) as composite:
+                self.assertGreater(composite.getpixel((40, 54))[0], 245)  # NOW
+                self.assertLess(composite.getpixel((40, 139))[0], 10)  # BEFORE
+                self.assertGreater(composite.getpixel((360, 139))[2], 245)  # EXAMPLE
+
+    def test_unknown_requires_diagnosis_for_all_step_types(self) -> None:
+        for name in ("seal_lid", "add_milk", "prepare_cup"):
+            with self.subTest(step=name):
+                rt = make_runtime([f"{name}:vla:unknown:1"])
+                summary = Orchestrator(rt).run_cup("拿铁", f"unknown-{name}")
+                self.assertTrue(summary["ok"])
+                step = next(row for row in summary["steps"] if row["step"] == name)
+                self.assertEqual(step["attempts"], 2)
+                self.assertEqual(step["verdict"], "pass")
+                self.assertEqual(rt.ports.llm.inner.diagnoses[0]["verdict"], "unknown")
+                if name == "seal_lid":
+                    self.assertIn("unknown_on_irreversible", step["degraded"])
+
+    def test_missing_plan_aborts_without_robot_calls(self) -> None:
+        rt = make_runtime(recipes={"拿铁": {"name": "拿铁"}})
+        summary = Orchestrator(rt).run_cup("拿铁", "missing-plan")
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "plan_missing")
+        self.assertEqual(summary["steps"], [])
+        self.assertEqual(rt.ports.vla.inner.requests, [])
+        self.assertEqual(summary["calls"]["nav"], 0)
+
+    def test_missing_or_invalid_instruction_aborts_before_any_step(self) -> None:
+        for template, reason in ((None, "missing_instruction:brew"),
+                                 ("萃取 {missing_field}", "invalid_instruction:brew")):
+            with self.subTest(template=template):
+                rt = make_dynamic_runtime()
+                if template is None:
+                    rt.cfg.instructions.pop("brew")
+                else:
+                    rt.cfg.instructions["brew"] = template
+                summary = Orchestrator(rt).run_cup("拿铁", "bad-instruction")
+                self.assertFalse(summary["ok"])
+                self.assertIn(reason, summary["abort_reason"])
+                self.assertEqual(summary["steps"], [])
+                self.assertEqual(rt.ports.vla.inner.requests, [])
+                self.assertEqual(summary["calls"]["nav"], 0)
+                self.assertEqual(rt.ports.llm.inner.diagnoses, [])
+
+    def test_single_table_never_calls_navigation(self) -> None:
+        rt = make_dynamic_runtime()
+
+        def forbidden(*args, **kwargs):
+            self.fail("single-table orders must not query or command navigation")
+
+        for method in ("status", "current_location", "go_to", "cancel"):
+            setattr(rt.ports.nav.inner, method, forbidden)
+        summary = Orchestrator(rt).run_cup("大杯冰拿铁", "single-table")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["calls"]["nav"], 0)
+        self.assertEqual(summary["steps"][0]["station"], "")
+        self.assertEqual({step["station"] for step in summary["steps"][1:]}, {"coffee_table"})
+
+    def test_future_station_override_can_enable_navigation(self) -> None:
+        rt = make_dynamic_runtime()
+        rt.cfg = replace(rt.cfg, navigation_enabled=True,
+                         stations={**rt.cfg.stations, "ice_room": {"name": "冰块间", "pose": None}})
+        ice = next(step for step in rt.cfg.drinks["latte"]["steps"] if step["id"] == "add_ice")
+        ice["station"] = "ice_room"
+        targets = []
+        go_to = rt.ports.nav.inner.go_to
+
+        def capture_goal(goal):
+            targets.append((goal.step, goal.station))
+            return go_to(goal)
+
+        rt.ports.nav.inner.go_to = capture_goal
+        summary = Orchestrator(rt).run_cup("冰拿铁", "expanded-scene")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(targets, [("prepare_cup", "coffee_table"), ("add_ice", "ice_room"),
+                                   ("seal_lid", "coffee_table")])
+
+    def test_remote_measure_still_requires_visual_check_and_keeps_criteria_out_of_vla(self) -> None:
+        from starbucks_agent.clients import VlaRemote
+
+        rt = make_dynamic_runtime(step_timeout_s=0.01)
+        # 使用替身 HTTP，确保本测试不触发真实远程请求。
+        rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
+        sent = []
+
+        class FakeVlaHttp:
+            timeout_s = 1.0
+
+            def get(self, path, **kwargs):
+                return {"state": "idle"}
+
+            def post(self, path, payload, **kwargs):
+                if path == "/infer":
+                    sent.append(dict(payload))
+                return {"ok": True, "request_id": payload.get("request_id", ""),
+                        "meta": {"task_status": "completed", "measure": {"cup_ready": True}}}
+
+        remote = VlaRemote("http://unused", 1.0)
+        remote.http = FakeVlaHttp()
+        rt.ports.vla.inner = remote
+        checked = []
+
+        def verify(payload):
+            checked.append(payload)
+            return {"completed": len(checked) > 1}
+
+        rt.ports.llm.inner.verify_completion = verify
+        summary = Orchestrator(rt).run_cup("热拿铁", "remote-measure")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(rt.memory.stats("prepare_cup"), {"pass": 1, "fail": 0, "unknown": 0})
+        self.assertEqual(summary["steps"][1]["completion_polls"], 2)
+        self.assertTrue(all(step["completion_polls"] >= 1 for step in summary["steps"][1:]))
+        criteria = {step["id"]: step["completion_check"] for step in summary["plan"]
+                    if "completion_check" in step}
+        for payload in checked:
+            self.assertEqual(payload["completion_check"], criteria[payload["step"]])
+        for payload in sent:
+            self.assertNotIn("completion_check", payload)
+
+    def test_remote_retry_measure_still_waits_for_visual_success(self) -> None:
+        from starbucks_agent.clients import VlaRemote
+
+        rt = make_dynamic_runtime(step_timeout_s=0.01)
+        rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"}, recovery_enabled=True)
+        events = []
+        pick_attempts = 0
+
+        class RetryVlaHttp:
+            timeout_s = 1.0
+
+            def get(self, path, **kwargs):
+                return {"state": "idle"}
+
+            def post(self, path, payload, **kwargs):
+                nonlocal pick_attempts
+                if path == "/infer":
+                    events.append(("infer", payload["step"]))
+                    if payload["step"] == "prepare_cup":
+                        pick_attempts += 1
+                        if pick_attempts == 1:
+                            return {"ok": False, "error": "vla_failed",
+                                    "meta": {"task_status": "failed"}}
+                return {"ok": True, "request_id": payload.get("request_id", ""),
+                        "meta": {"task_status": "completed", "measure": {"cup_ready": True}}}
+
+        remote = VlaRemote("http://unused", 1.0)
+        remote.http = RetryVlaHttp()
+        rt.ports.vla.inner = remote
+        pick_polls = 0
+
+        def verify(payload):
+            nonlocal pick_polls
+            if payload["step"] == "prepare_cup":
+                pick_polls += 1
+            completed = payload["step"] != "prepare_cup" or pick_polls > 1
+            events.append(("verify", payload["step"], completed))
+            return {"completed": completed}
+
+        rt.ports.llm.inner.verify_completion = verify
+        summary = Orchestrator(rt).run_cup("热拿铁", "remote-retry-visual")
+        self.assertTrue(summary["ok"])
+        pick = next(step for step in summary["steps"] if step["step"] == "prepare_cup")
+        self.assertEqual(pick["attempts"], 2)
+        self.assertEqual(pick["completion_polls"], 2)
+        self.assertIn("retry#1", pick["degraded"])
+        self.assertEqual(events[:5], [
+            ("infer", "prepare_cup"), ("infer", "prepare_cup"),
+            ("verify", "prepare_cup", False), ("verify", "prepare_cup", True),
+            ("infer", "brew"),
+        ])
+
     def test_happy_path(self) -> None:
         rt = make_runtime()
         s = Orchestrator(rt).run_cup("少糖拿铁", "c1")
@@ -67,10 +365,10 @@ class TestFlow(unittest.TestCase):
         self.assertEqual(s["calls"]["vla"], 9)
 
     def test_fail_then_retry(self) -> None:
-        rt = make_runtime(["pick_cup:vla:fail:1"])
+        rt = make_runtime(["prepare_cup:vla:fail:1"])
         s = Orchestrator(rt).run_cup("拿铁", "c2")
         self.assertTrue(s["ok"])
-        step = next(x for x in s["steps"] if x["step"] == "pick_cup")
+        step = next(x for x in s["steps"] if x["step"] == "prepare_cup")
         self.assertEqual(step["attempts"], 2)
         self.assertIn("retry#1", step["degraded"])
         self.assertTrue(rt.ports.llm.inner.diagnoses)
@@ -79,21 +377,11 @@ class TestFlow(unittest.TestCase):
 
     def test_step_watchdog_turns_hanging_vla_into_timeout_diagnosis(self) -> None:
         """VLA 不返回时，本地 watchdog 取消请求并立即进入 GPT timeout case。"""
-        base = Config.from_env()
-        cfg = Config(
-            impl="mock",
-            mock_latency_ms=30.0,
-            step_timeout_s=0.005,
-            degrade_retries=0,
-            workflow=LEGACY_WORKFLOW,
-            stations=base.stations,
-            recipes=LEGACY_RECIPES,
-            recovery=base.recovery,
-        )
-        rt = Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))
+        rt = make_runtime(mock_latency_ms=30.0, timeout_s=0.005,
+                          degrade_retries=0, recovery=Config.from_env().recovery)
         summary = Orchestrator(rt).run_cup("拿铁", "watchdog-1")
         self.assertFalse(summary["ok"])
-        step = next(x for x in summary["steps"] if x["step"] == "pick_cup")
+        step = next(x for x in summary["steps"] if x["step"] == "prepare_cup")
         self.assertEqual(step["verdict"], "fail")
         self.assertIn("timeout", step["degraded"])
         self.assertEqual(step["diagnosis"]["case_id"], "timeout")
@@ -102,31 +390,21 @@ class TestFlow(unittest.TestCase):
 
     def test_navigation_watchdog_uses_same_timeout_case(self) -> None:
         """导航不返回时也取消请求并走统一 timeout 诊断。"""
-        base = Config.from_env()
-        cfg = Config(
-            impl="mock",
-            mock_latency_ms=30.0,
-            nav_timeout_s=0.005,
-            degrade_retries=0,
-            workflow=LEGACY_WORKFLOW,
-            stations=base.stations,
-            recipes=LEGACY_RECIPES,
-            recovery=base.recovery,
-        )
-        rt = Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))
+        rt = make_runtime(mock_latency_ms=30.0, nav_timeout_s=0.005,
+                          degrade_retries=0, recovery=Config.from_env().recovery)
         summary = Orchestrator(rt).run_cup("拿铁", "nav-watchdog-1")
         self.assertFalse(summary["ok"])
-        step = next(x for x in summary["steps"] if x["step"] == "pick_cup")
+        step = next(x for x in summary["steps"] if x["step"] == "prepare_cup")
         self.assertEqual(step["diagnosis"]["case_id"], "timeout")
         self.assertIn("nav_failed", summary["abort_reason"] or "")
 
     def test_gpt_accept_is_blocked_without_recovery_permission(self) -> None:
         """GPT 不能绕过 recovery.yaml 直接放行失败步骤。"""
-        rt = make_runtime(["pick_cup:vla:fail:2"])
+        rt = make_runtime(["prepare_cup:vla:fail:2"])
         rt.ports.llm.inner.diagnose = lambda payload: {"action": "accept"}
         summary = Orchestrator(rt).run_cup("拿铁", "accept-guard")
         self.assertFalse(summary["ok"])
-        step = next(x for x in summary["steps"] if x["step"] == "pick_cup")
+        step = next(x for x in summary["steps"] if x["step"] == "prepare_cup")
         self.assertEqual(step["attempts"], 1)
         self.assertIn(step["diagnosis"]["action"], {"retry", "manual", "abort"})
 
@@ -140,15 +418,14 @@ class TestFlow(unittest.TestCase):
         self.assertEqual(
             [req.instruction for req in rt.ports.vla.inner.requests],
             [
-                "从杯架取一只空杯",
-                "打印并贴好 拿铁 杯贴",
-                "按配方加入 2 泵糖浆",
-                "操作咖啡机萃取 18 g 咖啡",
-                "拧开奶瓶盖并倒入 300 ml 牛奶",
+                "从杯架取一只饮用杯，贴好拿铁杯贴，将杯子正立放在柜台工作区并松手",
+                "把接浓缩的小杯放在咖啡机出液口正下方，按下萃取按钮，用小杯接取 18 g 浓缩咖啡，等出液停止",
+                "向贴标饮用杯加入 2 泵糖浆，再倒入 300 ml 牛奶，倒完将奶盒放回柜台",
+                "将小杯中的浓缩倒入贴标饮用杯，倒完把小杯放回柜台",
                 "用铲子加入 5 块冰",
                 "取杯盖并沿杯口压紧",
-                "把咖啡放到交付位",
                 "把咖啡放进袋子，并放入吸管和纸巾",
+                "把打包好的咖啡放到同一桌面的交付区域",
             ],
         )
 
@@ -160,36 +437,11 @@ class TestFlow(unittest.TestCase):
         rt.cfg.drinks["latte"]["steps"][1]["nav_timeout_s"] = 18.0
         summary = Orchestrator(rt).run_cup("拿铁", "instruction-override")
         self.assertEqual(rt.ports.vla.inner.requests[0].instruction, "训练指令：从杯架取空杯")
-        pick = next(step for step in summary["steps"] if step["step"] == "pick_cup")
+        pick = next(step for step in summary["steps"] if step["step"] == "prepare_cup")
         self.assertEqual(pick["instruction"], "训练指令：从杯架取空杯")
         self.assertEqual(pick["timeout_s"], 12.5)
         self.assertEqual(pick["nav_timeout_s"], 18.0)
 
-    def test_unknown_on_irreversible_requires_diagnosis(self) -> None:
-        """关键步骤判不了 => 先交给 GPT，不能静默放行。"""
-        rt = make_runtime(["seal_lid:vla:unknown:1"])
-        s = Orchestrator(rt).run_cup("拿铁", "c3")
-        step = next(x for x in s["steps"] if x["step"] == "seal_lid")
-        self.assertIn("unknown_on_irreversible", step["degraded"])
-        self.assertEqual(step["verdict"], "pass")   # 重试后成功
-        self.assertEqual(step["attempts"], 2)
-
-    def test_unknown_on_reversible_is_diagnosed_and_retried(self) -> None:
-        """VLA UNKNOWN => GPT 诊断 retry，恢复后继续制作。"""
-        rt = make_runtime(["add_milk:vla:unknown:1"])
-        s = Orchestrator(rt).run_cup("拿铁", "c4")
-        self.assertTrue(s["ok"])
-        step = next(x for x in s["steps"] if x["step"] == "add_milk")
-        self.assertEqual(step["verdict"], "pass")
-        self.assertEqual(step["attempts"], 2)
-
-    def test_unknown_without_special_policy_is_also_diagnosed(self) -> None:
-        """即使步骤没有专门复核配置，VLA UNKNOWN 也必须交给 GPT 诊断。"""
-        rt = make_runtime(["pick_cup:vla:unknown:1"])
-        s = Orchestrator(rt).run_cup("拿铁", "c4b")
-        step = next(x for x in s["steps"] if x["step"] == "pick_cup")
-        self.assertEqual(step["verdict"], "pass")
-        self.assertEqual(step["attempts"], 2)
 
     def test_unrecoverable_aborts(self) -> None:
         rt = make_runtime(["brew:vla:timeout:5"])
@@ -204,7 +456,7 @@ class TestFlow(unittest.TestCase):
         orch = Orchestrator(rt)
         orch.run_cup("拿铁", "c6")
         orch.run_cup("拿铁", "c7")
-        self.assertEqual(rt.memory.stats("pick_cup")["pass"], 2)
+        self.assertEqual(rt.memory.stats("prepare_cup")["pass"], 2)
 
     def test_vla_captures_fresh_observation_on_service_side(self) -> None:
         rt = make_runtime()
@@ -212,26 +464,375 @@ class TestFlow(unittest.TestCase):
         requests = rt.ports.vla.inner.requests
         self.assertGreaterEqual(len(requests), 2)
         # Agent 只替换 instruction；相机、关节和末端位姿由 VLA 服务获取。
-        self.assertIsNone(requests[0].observation)
-        self.assertIsNone(requests[1].observation)
-        self.assertTrue(rt.ports.plant.cup_in_hand)
+        self.assertTrue(all("observation" not in vars(req) for req in requests))
+        self.assertTrue(rt.ports.plant.cup_ready)
         self.assertIn("executing", [row["state"] for row in summary["transitions"]])
 
+    def test_visual_monitor_polls_until_completion(self) -> None:
+        """VLA 没有完成信号时，预算后持续轮询多模态检查，不能一次 UNKNOWN 就停。"""
+        from starbucks_agent.state import VlaResult
+
+        rt = make_dynamic_runtime(step_timeout_s=0.01)
+        rt.cfg = replace(
+            rt.cfg,
+            mock_latency_ms=0.0,
+            step_timeout_s=0.001,
+        )
+        def running_infer(req):
+            rt.ports.vla.inner.requests.append(req)
+            return VlaResult(
+                ok=True,
+                request_id=req.request_id,
+                meta={"task_status": "running", "subtask": req.step},
+            )
+
+        rt.ports.vla.inner.infer = running_infer
+        polls = {"count": 0}
+
+        def verify(payload):
+            polls["count"] += 1
+            if polls["count"] < 3:
+                self.assertEqual(len(rt.ports.vla.inner.requests), 1)
+                # 字符串 false 不能被当作 True 放行；false 后不能提前下发下一步。
+                return {"completed": "false" if polls["count"] == 1 else False}
+            return {"completed": polls["count"] >= 3}
+
+        rt.ports.llm.inner.verify_completion = verify
+        summary = Orchestrator(rt).run_cup("拿铁", "visual-monitor")
+        self.assertTrue(summary["ok"])
+        self.assertGreaterEqual(polls["count"], 3)
+        self.assertGreater(summary["steps"][1]["completion_polls"], 1)
+
+    def test_visual_polling_has_no_delay_between_results(self) -> None:
+        rt = make_visual_runtime(wait_s=0.01)
+        rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][:2]
+        polls = []
+        def verify(payload):
+            polls.append(payload["poll_index"])
+            return {"completed": len(polls) == 3}
+        rt.ports.llm.inner.verify_completion = verify
+        with patch.object(rt.stop_event, "wait", wraps=rt.stop_event.wait) as wait:
+            summary = Orchestrator(rt).run_cup("拿铁", "continuous-poll")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(polls, [1, 2, 3])
+        self.assertEqual(wait.call_count, 1)  # 只有本步预留时间，没有轮询间隔。
+        self.assertLessEqual(wait.call_args.args[0], 0.01)
+        self.assertEqual(len(rt.ports.vla.inner.requests), 1)
+        self.assertEqual(len(summary["steps"][1]["completion_latency_ms"]), 3)
+        self.assertEqual(len(summary["steps"][1]["frame_latency_ms"]), 3)
+        self.assertEqual(len(summary["steps"][1]["vision_cycle_latency_ms"]), 3)
+
+    def test_manual_stop_during_visual_polling_cancels_and_does_not_advance(self) -> None:
+        from starbucks_agent.state import VlaResult
+
+        rt = make_dynamic_runtime(step_timeout_s=0.01)
+
+        def running_infer(req):
+            rt.ports.vla.inner.requests.append(req)
+            return VlaResult(ok=True, request_id=req.request_id,
+                             meta={"task_status": "running"})
+
+        rt.ports.vla.inner.infer = running_infer
+        def stop_after_observation(payload):
+            rt.stop_event.set()
+            return {"completed": False}
+
+        rt.ports.llm.inner.verify_completion = stop_after_observation
+        summary = Orchestrator(rt).run_cup("拿铁", "visual-stop")
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "manual_stop")
+        self.assertEqual(len(rt.ports.vla.inner.requests), 1)
+        self.assertIn(rt.ports.vla.inner.requests[0].request_id, rt.ports.vla.inner._cancelled)
+
+    def test_elapsed_cup_time_does_not_prevent_next_step(self) -> None:
+        rt = make_dynamic_runtime()
+        clock = {"now": 0.0}
+        parse = rt.ports.llm.inner.parse_recipe
+
+        def slow_parse(text):
+            clock["now"] = 301.0
+            return parse(text)
+
+        rt.ports.llm.inner.parse_recipe = slow_parse
+        with patch("starbucks_agent.engine.time.perf_counter", side_effect=lambda: clock["now"]):
+            summary = Orchestrator(rt).run_cup("拿铁", "budget-exceeded")
+        self.assertTrue(summary["ok"])
+        self.assertGreater(summary["elapsed_s"], 300)
+        self.assertEqual(summary["steps"][-1]["step"], "deliver")
+
+    def test_visual_false_keeps_same_request_even_after_300_seconds(self) -> None:
+        rt = make_visual_runtime()
+        clock = {"now": 0.0}
+        events = []
+
+        def verify(payload):
+            clock["now"] += 301.0
+            events.append(payload["step"])
+            if len(events) <= 2:
+                self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup"])
+                return {"completed": False if len(events) == 1 else "true"}
+            return {"completed": True}
+
+        rt.ports.llm.inner.verify_completion = verify
+        with patch("starbucks_agent.engine.time.perf_counter", side_effect=lambda: clock["now"]):
+            summary = Orchestrator(rt).run_cup("拿铁", "long-visual-wait")
+        self.assertTrue(summary["ok"])
+        self.assertGreater(summary["elapsed_s"], 900)
+        self.assertEqual(events, ["prepare_cup", "prepare_cup", "prepare_cup", "brew"])
+        self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup", "brew"])
+        self.assertEqual(rt.ports.llm.inner.diagnoses, [])
+
+    def test_preallocated_wait_finishes_before_first_visual_call(self) -> None:
+        rt = make_visual_runtime(wait_s=0.05)
+        sent_at = {}
+        infer = rt.ports.vla.inner.infer
+        checks = []
+
+        def record_infer(req):
+            sent_at[req.step] = time.perf_counter()
+            return infer(req)
+
+        def verify(payload):
+            checks.append(time.perf_counter() - sent_at[payload["step"]])
+            return {"completed": True}
+
+        rt.ports.vla.inner.infer = record_infer
+        rt.ports.llm.inner.verify_completion = verify
+        summary = Orchestrator(rt).run_cup("拿铁", "reserved-wait")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(len(checks), 2)
+        self.assertTrue(all(elapsed >= 0.045 for elapsed in checks), checks)
+
+    def test_manual_stop_interrupts_normal_wait_without_visual_call(self) -> None:
+        rt = make_visual_runtime(wait_s=30.0)
+        accepted = threading.Event()
+        infer = rt.ports.vla.inner.infer
+        verify = Mock(return_value={"completed": True})
+
+        def record_infer(req):
+            result = infer(req)
+            accepted.set()
+            return result
+
+        rt.ports.vla.inner.infer = record_infer
+        rt.ports.llm.inner.verify_completion = verify
+        summaries = []
+        worker = threading.Thread(
+            target=lambda: summaries.append(Orchestrator(rt).run_cup("拿铁", "stop-wait")),
+            daemon=True,
+        )
+        worker.start()
+        try:
+            self.assertTrue(accepted.wait(1), "VLA instruction was not accepted")
+            verify.assert_not_called()
+        finally:
+            rt.stop_event.set()
+            worker.join(timeout=2)
+        self.assertFalse(worker.is_alive(), "manual stop must interrupt the 30-second wait")
+        self.assertEqual(summaries[0]["abort_reason"], "manual_stop")
+        verify.assert_not_called()
+        self.assertEqual(len(rt.ports.vla.inner.requests), 1)
+        self.assertIn(rt.ports.vla.inner.requests[0].request_id, rt.ports.vla.inner._cancelled)
+
+    def test_remote_empty_request_id_and_self_report_still_require_visual(self) -> None:
+        from starbucks_agent.state import VlaResult
+
+        rt = make_visual_runtime()
+
+        def empty_id_infer(req):
+            rt.ports.vla.inner.requests.append(req)
+            return VlaResult(ok=True, request_id="", meta={
+                "task_status": "completed", "measure": {"cup_ready": True},
+            })
+
+        verified = []
+        rt.ports.vla.inner.infer = empty_id_infer
+        rt.ports.llm.inner.verify_completion = lambda payload: (
+            verified.append(payload["step"]) or {"completed": True}
+        )
+        summary = Orchestrator(rt).run_cup("拿铁", "empty-response-id")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(verified, ["prepare_cup", "brew"])
+        self.assertTrue(all(req.request_id in rt.ports.vla.inner._cancelled
+                            for req in rt.ports.vla.inner.requests))
+
+    def test_remote_custom_zero_ice_step_verifies_without_cancelling_an_empty_session(self) -> None:
+        cfg = Config(
+            impl="mock", navigation_enabled=False, mock_latency_ms=0.0, step_timeout_s=0.001,
+            workflow=("accept_order", "add_ice"), instructions=Config.from_env().instructions,
+            recipes={"去冰订单": {"name": "去冰订单", "cubes": 0}},
+        )
+        rt = Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))
+        rt.cfg = replace(cfg, request_impl_overrides={"vla": "remote"})
+        verify = Mock(return_value={"completed": True})
+        infer = Mock(side_effect=AssertionError("zero ice must not execute VLA"))
+        cancel = Mock(side_effect=AssertionError("no VLA session exists to cancel"))
+        rt.ports.llm.inner.verify_completion = verify
+        rt.ports.vla.inner.infer = infer
+        rt.ports.vla.inner.cancel = cancel
+        timeout_guard = threading.Timer(1.0, rt.stop_event.set)
+        timeout_guard.start()
+        try:
+            summary = Orchestrator(rt).run_cup("去冰订单", "zero-ice")
+        finally:
+            timeout_guard.cancel()
+        self.assertTrue(summary["ok"], summary["abort_reason"])
+        self.assertEqual(summary["steps"][-1]["step"], "add_ice")
+        self.assertEqual(summary["steps"][-1]["verdict"], "pass")
+        verify.assert_called_once()
+        infer.assert_not_called()
+        cancel.assert_not_called()
+
+    def test_cancel_failure_blocks_next_instruction_and_only_retries_cancel(self) -> None:
+        rt = make_visual_runtime()
+        events = []
+        infer = rt.ports.vla.inner.infer
+        cancel = rt.ports.vla.inner.cancel
+        first_id = {"value": ""}
+        first_cancel_attempts = {"count": 0}
+
+        def record_infer(req):
+            first_id["value"] = first_id["value"] or req.request_id
+            events.append(("infer", req.step))
+            return infer(req)
+
+        def flaky_cancel(request_id, cancel_token=""):
+            events.append(("cancel", request_id == first_id["value"]))
+            if request_id == first_id["value"]:
+                first_cancel_attempts["count"] += 1
+                self.assertEqual(len(rt.ports.vla.inner.requests), 1)
+                if first_cancel_attempts["count"] == 1:
+                    return False
+            return cancel(request_id, cancel_token)
+
+        rt.ports.vla.inner.infer = record_infer
+        rt.ports.vla.inner.cancel = flaky_cancel
+        summary = Orchestrator(rt).run_cup("拿铁", "cancel-confirmation")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(events[:4], [
+            ("infer", "prepare_cup"), ("cancel", True), ("cancel", True), ("infer", "brew"),
+        ])
+        self.assertEqual(rt.ports.llm.inner.diagnoses, [])
+
+    def test_manual_stop_while_cancel_keeps_failing_does_not_reverify_or_advance(self) -> None:
+        rt = make_visual_runtime()
+        verify = Mock(return_value={"completed": True})
+        cancellations = []
+
+        def never_cancel(request_id, cancel_token=""):
+            cancellations.append(request_id)
+            if len(cancellations) >= 2:
+                rt.stop_event.set()
+            return False
+
+        rt.ports.llm.inner.verify_completion = verify
+        rt.ports.vla.inner.cancel = never_cancel
+        summary = Orchestrator(rt).run_cup("拿铁", "stop-during-cancel")
+        self.assertEqual(summary["abort_reason"], "manual_stop")
+        verify.assert_called_once()
+        self.assertGreaterEqual(len(cancellations), 2)
+        self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup"])
+        self.assertEqual(rt.ports.llm.inner.diagnoses, [])
+
+    def test_manual_stop_wins_when_visual_api_returns_true_at_the_same_time(self) -> None:
+        rt = make_visual_runtime()
+
+        def stop_and_complete(payload):
+            rt.stop_event.set()
+            return {"completed": True}
+
+        rt.ports.llm.inner.verify_completion = stop_and_complete
+        summary = Orchestrator(rt).run_cup("拿铁", "stop-with-completion")
+        self.assertEqual(summary["abort_reason"], "manual_stop")
+        self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup"])
+        self.assertIn(rt.ports.vla.inner.requests[0].request_id, rt.ports.vla.inner._cancelled)
+
+    def test_recovery_is_disabled_by_default_and_does_not_resend(self) -> None:
+        rt = make_dynamic_runtime(["prepare_cup:vla:fail:1"])
+        rt.cfg = replace(rt.cfg, recovery=Config.from_env().recovery)
+        self.assertFalse(rt.cfg.recovery_enabled)
+        summary = Orchestrator(rt).run_cup("拿铁", "no-automatic-recovery")
+        self.assertFalse(summary["ok"])
+        self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup"])
+        self.assertEqual(rt.ports.llm.inner.diagnoses, [])
+
+    def test_disabled_recovery_also_blocks_configured_whole_cup_retries(self) -> None:
+        rt = make_runtime(["prepare_cup:vla:fail:1"], recovery_enabled=False, order_retries=3)
+        scheduler = OrderScheduler(Orchestrator(rt), rt.cfg)
+        scheduler.submit("拿铁", "no-whole-cup-retry")
+        summaries = scheduler.run_pending()
+        self.assertEqual(len(summaries), 1)
+        self.assertFalse(summaries[0]["ok"])
+        self.assertEqual(scheduler.status("no-whole-cup-retry")["attempts"], 1)
+        self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup"])
+
+    def test_enabled_reobserve_checks_evidence_without_repeating_action(self) -> None:
+        rt = make_runtime(["prepare_cup:vla:unknown:1"], step_timeout_s=0.001)
+        rt.ports.llm.inner.diagnose = lambda payload: {
+            "action": "reobserve", "case_id": payload["case_id"],
+        }
+        verify = Mock(return_value={"completed": True})
+        rt.ports.llm.inner.verify_completion = verify
+        summary = Orchestrator(rt).run_cup("拿铁", "reobserve-only")
+        self.assertTrue(summary["ok"])
+        self.assertEqual([req.step for req in rt.ports.vla.inner.requests].count("prepare_cup"), 1)
+        verify.assert_called_once()
+
+    def test_remote_recovery_catalog_cannot_accept_failed_execution(self) -> None:
+        from starbucks_agent.state import VlaResult
+
+        rt = make_visual_runtime()
+        rt.cfg = replace(rt.cfg, recovery_enabled=True, recovery={
+            "default_failure": {"actions": ["accept"], "default_action": "accept",
+                                "allow_accept": True, "max_retries": 0},
+        })
+
+        def failed_infer(req):
+            rt.ports.vla.inner.requests.append(req)
+            return VlaResult(ok=False, request_id=req.request_id, error="execution_failed")
+
+        rt.ports.vla.inner.infer = failed_infer
+        rt.ports.llm.inner.diagnose = lambda payload: {"action": "accept"}
+        summary = Orchestrator(rt).run_cup("拿铁", "remote-no-recovery-accept")
+        self.assertFalse(summary["ok"])
+        self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup"])
+        self.assertEqual(summary["steps"][-1]["diagnosis"]["action"], "manual")
+
+    def test_manual_stop_pauses_remaining_cups_even_when_failure_pause_is_off(self) -> None:
+        rt = make_visual_runtime()
+        rt.cfg = replace(rt.cfg, pause_on_order_failure=False, order_retries=3)
+
+        def stop_during_verify(payload):
+            rt.stop_event.set()
+            return {"completed": False}
+
+        rt.ports.llm.inner.verify_completion = stop_during_verify
+        scheduler = OrderScheduler(Orchestrator(rt), rt.cfg)
+        scheduler.submit("拿铁", "stop-cup-1")
+        scheduler.submit("拿铁", "stop-cup-2")
+        results = scheduler.run_pending()
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["abort_reason"], "manual_stop")
+        self.assertTrue(scheduler.paused)
+        self.assertEqual(scheduler.status("stop-cup-1")["attempts"], 1)
+        self.assertEqual(scheduler.status("stop-cup-2")["status"], "queued")
+        self.assertEqual(len(rt.ports.vla.inner.requests), 1)
+
     def test_navigation_failure_uses_unified_retry(self) -> None:
-        rt = make_runtime(["pick_cup:nav:fail:1"])
+        rt = make_runtime(["prepare_cup:nav:fail:1"])
         summary = Orchestrator(rt).run_cup("拿铁", "nav-retry")
         self.assertTrue(summary["ok"])
         self.assertEqual(summary["calls"]["nav"], 11)  # 10 go_to + 1 cancel
 
     def test_missing_location_cannot_skip_navigation(self) -> None:
         """导航状态缺少点位时，不能沿用旧位置直接跳过导航。"""
-        from starbucks_agent.contracts import NavResult
+        from starbucks_agent.state import NavResult
 
         rt = make_runtime()
         rt.ports.nav.inner.current_location = lambda timeout_s=None: NavResult(ok=True)
         summary = Orchestrator(rt).run_cup("拿铁", "missing-location")
         self.assertTrue(summary["ok"])
-        self.assertGreaterEqual(summary["calls"]["nav"], len(summary["steps"]))
+        self.assertGreaterEqual(summary["calls"]["nav"], len(summary["steps"]) - 1)
 
     def test_order_scheduler_pauses_failed_queue(self) -> None:
         rt = make_runtime(["brew:vla:timeout:2"])
@@ -257,18 +858,18 @@ class TestFlow(unittest.TestCase):
         self.assertEqual(summary["abort_reason"], "recipe_not_found")
 
     def test_failed_call_cannot_pass_from_stale_measure(self) -> None:
-        from starbucks_agent.contracts import Verdict
-        from starbucks_agent.runtime import Ctx, StepOutcome
-        from starbucks_agent.skills import _at_least
+        from starbucks_agent.state import Verdict
+        from starbucks_agent.state import Ctx, StepOutcome
+        from starbucks_agent.plan import _at_least
 
         oracle = _at_least("syrup_pumps", 2)
         outcome = StepOutcome(ok=False, meta={"measure": {"syrup_pumps": 2}})
         self.assertEqual(oracle(outcome, Ctx(cup_id="stale-measure")), Verdict.FAIL)
 
     def test_malformed_measure_becomes_unknown(self) -> None:
-        from starbucks_agent.contracts import Verdict
-        from starbucks_agent.runtime import Ctx, StepOutcome
-        from starbucks_agent.skills import _at_least
+        from starbucks_agent.state import Verdict
+        from starbucks_agent.state import Ctx, StepOutcome
+        from starbucks_agent.plan import _at_least
 
         oracle = _at_least("water_ml", 240)
         outcome = StepOutcome(ok=True, meta={"measure": {"water_ml": "not-a-number"}})
@@ -276,22 +877,16 @@ class TestFlow(unittest.TestCase):
 
 
 class TestPortContract(unittest.TestCase):
-    """同一套断言，mock 和 remote 都要过。remote 没起服务时自动跳过。"""
+    """检查 mock 和替身 HTTP 响应的接口契约。"""
 
     def _ports(self):
         return build_ports(Config(impl="mock", mock_latency_ms=0.0))
 
-    def test_vla_returns_measure(self) -> None:
-        from starbucks_agent.contracts import VlaRequest
-
-        r = self._ports().vla.infer(VlaRequest(step="pick_cup", task_token="pick_cup"))
-        self.assertIsInstance(r.ok, bool)
-        self.assertIn("measure", r.meta)
 
     def test_nav_returns_station(self) -> None:
-        from starbucks_agent.contracts import NavGoal
+        from starbucks_agent.state import NavGoal
 
-        r = self._ports().nav.go_to(NavGoal(step="pick_cup", station="cup_stack"))
+        r = self._ports().nav.go_to(NavGoal(step="prepare_cup", station="cup_stack"))
         self.assertTrue(r.ok)
         self.assertEqual(r.station, "cup_stack")
 
@@ -302,17 +897,17 @@ class TestPortContract(unittest.TestCase):
         self.assertEqual(ports.vla.status().state, "idle")
 
     def test_vla_controls_operation_and_returns_measure(self) -> None:
-        from starbucks_agent.contracts import VlaRequest
+        from starbucks_agent.state import VlaRequest
 
         r = self._ports().vla.infer(
-            VlaRequest(step="add_syrup", task_token="add_syrup", instruction="加入 1 泵糖浆")
+            VlaRequest(step="add_syrup", instruction="加入 1 泵糖浆")
         )
         self.assertTrue(r.ok)
         self.assertEqual(r.meta["measure"]["syrup_pumps"], 1)
 
-    def test_remote_adapters_fill_absolute_deadline(self) -> None:
-        from starbucks_agent.adapters import NavRemote, VlaRemote
-        from starbucks_agent.contracts import NavGoal, VlaRequest
+    def test_vla_has_no_execution_deadline_and_navigation_keeps_its_deadline(self) -> None:
+        from starbucks_agent.clients import CameraRemote, NavRemote, VlaRemote
+        from starbucks_agent.state import NavGoal, VlaRequest
 
         class CaptureHttp:
             timeout_s = 5.0
@@ -320,24 +915,49 @@ class TestPortContract(unittest.TestCase):
             def __init__(self, response):
                 self.response = response
                 self.payloads = []
+                self.timeouts = []
 
             def post(self, path, payload, **kwargs):
                 self.payloads.append((path, payload))
+                self.timeouts.append(kwargs.get("timeout_s"))
                 return self.response
+
+            def get(self, path, **kwargs):
+                self.payloads.append((path, kwargs))
+                return {"ok": True, "observation": {"images": {"head": "data:image/jpeg;base64,x"}}}
 
         vla_http = CaptureHttp({"ok": True, "meta": {"measure": {}}})
         vla = VlaRemote("http://unused", 5.0)
         vla.http = vla_http
-        vla.infer(VlaRequest(step="pick_cup", task_token="pick_cup"))
-        self.assertIsInstance(vla_http.payloads[0][1]["deadline_ms"], int)
+        vla.infer(VlaRequest(step="prepare_cup"))
+        self.assertNotIn("deadline_ms", vla_http.payloads[0][1])
+        self.assertEqual(vla_http.timeouts[0], 5.0)
         self.assertNotIn("observation", vla_http.payloads[0][1])
-        self.assertTrue(vla_http.payloads[0][1]["capture_observation"])
+        self.assertEqual(set(vla_http.payloads[0][1]), {"step", "instruction", "request_id", "cancel_token"})
 
         nav_http = CaptureHttp({"ok": True, "station": "cup_stack", "meta": {"measure": {}}})
         nav = NavRemote("http://unused", 5.0)
         nav.http = nav_http
-        nav.go_to(NavGoal(step="pick_cup", station="cup_stack"))
+        nav.go_to(NavGoal(step="prepare_cup", station="cup_stack"))
         self.assertIsInstance(nav_http.payloads[0][1]["deadline_ms"], int)
+
+        camera_http = CaptureHttp(None)
+        camera = CameraRemote("http://unused", 5.0, ("head",))
+        camera.http = camera_http
+        frame = camera.frame("prepare_cup")
+        self.assertIn("camera=head", camera_http.payloads[0][0])
+        self.assertIn("head", frame.images)
+
+    def test_order_parser_calls_only_chat_completions(self):
+        llm = LlmRemote("http://unused", 1.0)
+        try:
+            with patch.object(llm.http, "post", return_value={
+                "choices": [{"message": {"content": '{"drink_id":"latte","size":"large"}'}}]
+            }) as post:
+                self.assertEqual(llm.parse_recipe("大杯拿铁"), {"drink_id": "latte", "size": "large"})
+                self.assertEqual([c.args[0] for c in post.call_args_list], ["/chat/completions"])
+        finally:
+            llm.close()
 
     def test_remote_llm_parse_falls_back_to_yaml_recipe(self) -> None:
         from urllib.error import URLError
@@ -346,13 +966,47 @@ class TestPortContract(unittest.TestCase):
             def post(self, path, payload):
                 raise URLError("service unavailable")
 
-        llm = _LlmRemote(
+        llm = LlmRemote(
             "http://unused", 1.0,
             recipes={"少糖拿铁": {"name": "少糖拿铁", "pumps": 1}},
         )
         llm.http = FailingHttp()
         recipe = llm.parse_recipe("少糖拿铁")
         self.assertEqual(recipe["pumps"], 1)
+
+    def test_remote_visual_verifier_without_images_never_calls_http(self) -> None:
+        llm = LlmRemote("http://unused", 1.0)
+        llm.http = Mock()
+        for observation in ({}, {"images": {}}, {"images": {"head": ""}},
+                            {"images": {"head": {"url": ""}}}):
+            with self.subTest(observation=observation):
+                result = llm.verify_completion({"step": "prepare_cup", "instruction": "取杯",
+                                                "observation": observation})
+                self.assertEqual(result, {"completed": False, "reason": "camera_image_unavailable"})
+        llm.http.post.assert_not_called()
+
+    def test_visual_api_uses_one_short_request_and_provider_specific_options(self) -> None:
+        for url in ("https://api.deepseek.com", "https://relay.example/v1"):
+            with self.subTest(url=url):
+                llm = LlmRemote(url, 1.0, model="vision-model")
+                llm.http.close()
+                llm.http = Mock()
+                llm.http.post.return_value = {"choices": [{"message": {"content": '{"completed":false}'}}]}
+                result = llm.verify_completion({
+                    "instruction": "取杯", "completion_check": "杯子已离开杯架",
+                    "observation": {"images": {"head": "data:image/jpeg;base64,AA=="}},
+                })
+                self.assertEqual(result, {"completed": False})
+                llm.http.post.assert_called_once()
+                path, payload = llm.http.post.call_args.args
+                self.assertEqual(path, "/chat/completions")
+                self.assertEqual(payload["max_tokens"], 32)
+                self.assertEqual(len(payload["messages"][1]["content"]), 2)
+                if "api.deepseek.com" in url:
+                    self.assertEqual(payload["thinking"], {"type": "disabled"})
+                else:
+                    self.assertNotIn("thinking", payload)
+                llm.close()
 
     def test_per_port_impl_override(self) -> None:
         cfg = Config(impl="remote", impl_overrides={"llm": "mock"})
@@ -366,6 +1020,34 @@ class TestPortContract(unittest.TestCase):
         with patch.dict("os.environ", {"COFFEE_NAV_IMPL": "remote"}):
             self.assertEqual(cfg.impl_for("nav"), "mock")
 
+    def test_unverified_never_advances_when_vision_or_action_port_is_remote(self) -> None:
+        for port in ("vla", "camera", "llm"):
+            with self.subTest(port=port):
+                rt = make_visual_runtime()
+                rt.cfg = replace(rt.cfg, request_impl_overrides={port: "remote"})
+                polls = []
+
+                def verify(payload):
+                    polls.append(payload["step"])
+                    if len(polls) == 2:
+                        rt.stop_event.set()
+                    return {"completed": False}
+
+                rt.ports.llm.inner.verify_completion = verify
+                summary = Orchestrator(rt).run_cup("拿铁", f"simulation-guard-{port}")
+                self.assertEqual(summary["abort_reason"], "manual_stop")
+                self.assertEqual(polls, ["prepare_cup", "prepare_cup"])
+                self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup"])
+
+    def test_remote_vla_requires_vision_even_with_recovery_enabled(self) -> None:
+        rt = make_visual_runtime()
+        rt.cfg = replace(rt.cfg, recovery_enabled=True)
+        verify = Mock(return_value={"completed": True})
+        rt.ports.llm.inner.verify_completion = verify
+        summary = Orchestrator(rt).run_cup("拿铁", "remote-mode-guard")
+        self.assertTrue(summary["ok"])
+        self.assertEqual(verify.call_count, 2)
+
     def test_yaml_impl_overrides_are_loaded(self) -> None:
         with patch(
             "starbucks_agent.config.load_settings",
@@ -376,8 +1058,8 @@ class TestPortContract(unittest.TestCase):
         self.assertEqual(cfg.impl_for("llm"), "mock")
 
     def test_remote_non_json_is_transport_failure(self) -> None:
-        from starbucks_agent.adapters import VlaRemote
-        from starbucks_agent.contracts import VlaRequest
+        from starbucks_agent.clients import VlaRemote
+        from starbucks_agent.state import VlaRequest
 
         class BadJsonHttp:
             timeout_s = 1.0
@@ -387,20 +1069,38 @@ class TestPortContract(unittest.TestCase):
 
         vla = VlaRemote("http://unused", 1.0)
         vla.http = BadJsonHttp()
-        result = vla.infer(VlaRequest(step="pick_cup", task_token="pick_cup"))
+        result = vla.infer(VlaRequest(step="prepare_cup"))
         self.assertFalse(result.ok)
         self.assertIn("transport:ValueError", result.error or "")
 
     def test_external_config_loads_scene_drinks_and_llm(self) -> None:
         cfg = Config.from_env()
+        self.assertFalse(cfg.recovery_enabled)
+        self.assertFalse(hasattr(cfg, "cup_budget_s"))
+        self.assertFalse(hasattr(cfg, "completion_poll_timeout_s"))
         self.assertEqual(cfg.recipes, {})
-        self.assertIsNone(cfg.scene["stations"]["cup_stack"]["pose"])
-        self.assertEqual(cfg.llm_model, "gpt-6-astra")
+        self.assertIsNone(cfg.scene["stations"]["coffee_table"]["pose"])
+        self.assertFalse(cfg.navigation_enabled)
+        self.assertEqual(cfg.impl_for("nav"), "mock")
+        for port in ("vla", "camera", "llm"):
+            self.assertEqual(cfg.impl_for(port), "remote")
+        self.assertEqual(cfg.llm_model, "deepseek-flash")
         self.assertEqual(set(cfg.drinks), {"americano", "latte"})
-        self.assertIn("grasp_failed", cfg.recovery)
+        self.assertEqual(cfg.recovery, {})
+        with patch.dict("os.environ", {"COFFEE_RECOVERY_ENABLED": "true"}):
+            self.assertIn("grasp_failed", Config.from_env().recovery)
+
+    def test_drink_step_budgets_override_global_fallback(self) -> None:
+        rt = make_dynamic_runtime()
+        rt.cfg = replace(rt.cfg, step_timeout_s=99.0, nav_timeout_s=88.0)
+        summary = Orchestrator(rt).run_cup("大杯热拿铁", "drink-budgets")
+        self.assertTrue(summary["ok"])
+        pick = next(step for step in summary["steps"] if step["step"] == "prepare_cup")
+        self.assertEqual(pick["timeout_s"], 35.0)
+        self.assertEqual(pick["nav_timeout_s"], 88.0)
 
     def test_llm_selection_is_completed_by_yaml_defaults(self) -> None:
-        from starbucks_agent.recipes import resolve_recipe
+        from starbucks_agent.plan import resolve_recipe
 
         cfg = Config.from_env()
         recipe = resolve_recipe(
@@ -416,20 +1116,9 @@ class TestPortContract(unittest.TestCase):
 
     def test_step_and_nav_timeout_maps_are_configurable(self) -> None:
         """default.yaml 的逐步骤预算会分别约束 VLA 和导航。"""
-        base = Config.from_env()
-        cfg = Config(
-            impl="mock",
-            mock_latency_ms=0.0,
-            workflow=LEGACY_WORKFLOW,
-            stations=base.stations,
-            recipes=LEGACY_RECIPES,
-            step_timeouts={"pick_cup": 12.5},
-            nav_timeouts={"pick_cup": 18.0},
-        )
-        summary = Orchestrator(Runtime(cfg=cfg, ports=build_ports(cfg), memory=Memory(None))).run_cup(
-            "拿铁", "timeout-map"
-        )
-        pick = next(step for step in summary["steps"] if step["step"] == "pick_cup")
+        rt = make_runtime(step_timeouts={"prepare_cup": 12.5}, nav_timeouts={"prepare_cup": 18.0})
+        summary = Orchestrator(rt).run_cup("拿铁", "timeout-map")
+        pick = next(step for step in summary["steps"] if step["step"] == "prepare_cup")
         self.assertEqual(pick["timeout_s"], 12.5)
         self.assertEqual(pick["nav_timeout_s"], 18.0)
 
@@ -443,7 +1132,10 @@ class TestPortContract(unittest.TestCase):
         self.assertEqual(rt.ports.plant.milk_ml, 300)
         self.assertEqual(rt.ports.plant.ice_cubes, 5)
         self.assertEqual(rt.ports.plant.syrup_pumps, 2)
-        self.assertLess(summary["calls"]["nav"], len(names))
+        self.assertEqual(summary["calls"]["nav"], 0)
+        self.assertLess(names.index("add_milk"), names.index("pour_coffee"))
+        self.assertLess(names.index("pour_coffee"), names.index("add_ice"))
+        self.assertLess(names.index("package"), names.index("deliver"))
 
     def test_dynamic_hot_sugar_free_americano_plan(self) -> None:
         rt = make_dynamic_runtime()
@@ -456,27 +1148,172 @@ class TestPortContract(unittest.TestCase):
         self.assertEqual(rt.ports.plant.water_ml, 180)
         self.assertEqual(rt.ports.plant.syrup_pumps, 0)
 
-    def test_dynamic_brew_failure_uses_drink_policy(self) -> None:
+    def test_dynamic_brew_service_error_stops_without_retry(self) -> None:
         rt = make_dynamic_runtime(["brew:vla:fail:1"])
         summary = Orchestrator(rt).run_cup("中杯热美式", "dynamic-brew-fail")
         self.assertFalse(summary["ok"])
-        self.assertEqual(summary["abort_reason"], "manual_intervention_required:brew")
+        self.assertEqual(summary["abort_reason"], "step_fail:brew")
         brew = next(step for step in summary["steps"] if step["step"] == "brew")
-        self.assertIn("manual_intervention_required", brew["degraded"])
+        self.assertEqual(brew["attempts"], 1)
+        self.assertNotIn("pour_coffee", [step["step"] for step in summary["steps"]])
 
     def test_debug_run_keeps_configured_workflow(self) -> None:
         cfg = Config(
             impl="mock",
             mock_latency_ms=0.0,
-            workflow=("accept_order", "pick_cup", "deliver"),
+            workflow=("accept_order", "prepare_cup", "deliver"),
+            instructions=Config.from_env().instructions,
             recipes={"拿铁": {"name": "拿铁", "pumps": 2, "milk_ml": 30, "cubes": 0, "grams": 18.0}},
         )
-        with patch("starbucks_agent.server.Config.from_env", return_value=cfg):
-            result = run_mock({"order": "拿铁", "cups": 1})
+        with patch("starbucks_agent.app.Config.from_env", return_value=cfg):
+            result = run_orders({"order": "拿铁", "cups": 1})
         self.assertTrue(result["ok"])
         self.assertEqual([x["step"] for x in result["summaries"][0]["steps"]], [
-            "accept_order", "pick_cup", "deliver",
+            "accept_order", "prepare_cup", "deliver",
         ])
+
+
+class TestHttpEntry(unittest.TestCase):
+    def test_stop_request_is_available_while_run_and_cleanup_hold_the_lock(self) -> None:
+        entered = threading.Event()
+        stop_received = threading.Event()
+        release_cleanup = threading.Event()
+
+        class TestHandler(Handler):
+            run_lock = threading.Lock()
+
+            def log_message(self, fmt, *args):
+                pass
+
+        def waiting_run(payload, *, stop_event, **kwargs):
+            entered.set()
+            if not stop_event.wait(2):
+                raise TimeoutError("test stop request was not delivered")
+            stop_received.set()
+            if not release_cleanup.wait(2):
+                raise TimeoutError("test cleanup was not released")
+            return {"ok": False, "summaries": [{"ok": False, "abort_reason": "manual_stop"}]}
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
+        worker = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+        worker.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+
+        def request(path, *, method="GET", body=None):
+            req = urllib.request.Request(
+                base_url + path,
+                data=(body if body is not None else b'{"impl":"mock"}' if path == "/api/run" else b"") if method == "POST" else None,
+                headers={"Content-Type": "application/json"}, method=method,
+            )
+            with urllib.request.urlopen(req, timeout=4) as response:
+                return response.status, json.load(response)
+
+        try:
+            with patch("starbucks_agent.app.run_orders", side_effect=waiting_run):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    running = pool.submit(request, "/api/run", method="POST")
+                    try:
+                        self.assertTrue(entered.wait(1))
+                        self.assertTrue(request("/api/status")[1]["running"])
+                        status, stopped = request("/api/stop", method="POST", body=b"{}")
+                        self.assertEqual(status, 200)
+                        self.assertTrue(stopped["running"])
+                        self.assertTrue(stopped["stopping"])
+                        self.assertTrue(stop_received.wait(1))
+                        current = request("/api/status")[1]
+                        self.assertTrue(current["running"])
+                        self.assertTrue(current["stopping"])
+                        with self.assertRaises(urllib.error.HTTPError) as caught:
+                            request("/api/run", method="POST")
+                        with caught.exception as response:
+                            self.assertEqual(response.code, 409)
+                            self.assertEqual(json.load(response)["error"], "agent_busy")
+                    finally:
+                        release_cleanup.set()
+                    status, result = running.result(timeout=2)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(result["summaries"][0]["abort_reason"], "manual_stop")
+                self.assertFalse(request("/api/status")[1]["running"])
+                self.assertFalse(request("/api/stop", method="POST")[1]["running"])
+        finally:
+            release_cleanup.set()
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=1)
+
+    def test_busy_request_returns_409_and_releases_lock_after_completion(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        class TestHandler(Handler):
+            run_lock = threading.Lock()
+
+            def log_message(self, fmt, *args):
+                pass
+
+        def blocked_run(payload, **kwargs):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("test did not release the first request")
+            return {"ok": True, "summaries": []}
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
+        worker = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+        worker.start()
+        url = f"http://127.0.0.1:{server.server_port}/api/run"
+
+        def post():
+            request = urllib.request.Request(
+                url, data=b'{"impl":"mock"}', headers={"Content-Type": "application/json"}
+            )
+            with urllib.request.urlopen(request, timeout=4) as response:
+                return response.status, json.load(response)
+
+        try:
+            with patch("starbucks_agent.app.run_orders", side_effect=blocked_run) as run:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    first = pool.submit(post)
+                    try:
+                        self.assertTrue(entered.wait(1), "first request did not start")
+                        with self.assertRaises(urllib.error.HTTPError) as caught:
+                            post()
+                        self.assertEqual(caught.exception.code, 409)
+                        with caught.exception as response:
+                            self.assertEqual(json.load(response)["error"], "agent_busy")
+                        self.assertEqual(run.call_count, 1)
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result(timeout=2)[0], 200)
+                self.assertEqual(post()[0], 200)
+                self.assertEqual(run.call_count, 2)
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=1)
+
+
+class TeleopStartupTest(unittest.TestCase):
+    def test_stale_or_missing_camera_and_busy_stub_block_start(self):
+        cfg = replace(Config(), impl="remote", camera_views=("head",), llm_api_key="test",
+                      navigation_enabled=False, drinks={"latte": {}})
+        for state, stamps, keys, expected in [
+            ("idle", [1, 2], ["head"], True), ("idle", [1, 1], ["head"], False),
+            ("idle", [1, 2], ["torso"], False), ("inferencing", [1, 2], ["head"], False),
+        ]:
+            def get(url, timeout):
+                if url.endswith('/status'):
+                    body = {"state": state}
+                else:
+                    self.assertTrue(url.endswith('/frame?camera=head'))
+                    body = {"observation": {"images": {k: "data:image/jpeg;base64,/9j/2Q==" for k in keys},
+                                            "timestamp_ms": stamps.pop(0)}}
+                return io.BytesIO(json.dumps(body).encode())
+
+            with self.subTest(state=state, stamps=list(stamps), keys=keys), \
+                    patch('urllib.request.urlopen', side_effect=get), patch('time.sleep'), \
+                    redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                self.assertEqual(check_teleop(cfg), expected)
 
 
 if __name__ == "__main__":

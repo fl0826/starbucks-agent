@@ -1,17 +1,12 @@
-# 静态场景配置。pose 由导航团队填写；当前 null 只是占位。
+# 导航点位与桌面物品。物品不单独作为导航目标。
 scene:
-  name: coffee_bar
-  description: 星尘智能机器人 Astribot-S1 咖啡制作工作区
+  name: coffee_tabletop
+  description: 机器人静止在同一张桌前完成制作；接单由线上后台处理
+  navigation_enabled: false  # false：连位置/状态查询也不调用；增加真实站点后再开启
 
-# key 供饮品步骤引用；name 用于显示；capabilities/contains 描述能力和物品。
 stations:
-  counter: {name: 接单区, pose: null, capabilities: [order]}
-  cup_stack: {name: 杯架, pose: null, contains: [empty_cup]}
-  labeling: {name: 贴标区, pose: null, capabilities: [label]}
-  syrup: {name: 糖浆区, pose: null, capabilities: [dispense_syrup]}
-  brewer: {name: 咖啡机, pose: null, capabilities: [brew_espresso, add_water]}
-  milk: {name: 牛奶区, pose: null, contains: [whole_milk, oat_milk, soy_milk]}
-  ice: {name: 冰块机, pose: null, capabilities: [dispense_ice]}
-  sealer: {name: 压盖区, pose: null, capabilities: [seal_lid]}
-  handoff: {name: 交付位, pose: null, capabilities: [handoff]}
-  bagging: {name: 打包区, pose: null, capabilities: [package]}
+  coffee_table:
+    name: 咖啡制作桌
+    pose: null  # 单桌面模式无需位姿；启用真实导航后再填写
+    contains: [cup_rack, labels, syrup, coffee_machine, coffee_pitcher, milk, ice, lids, bags, handoff_area]
+    capabilities: [prepare_cup, dispense_syrup, brew_espresso, pour_coffee, add_water, add_milk, add_ice, seal_lid, package, handoff]

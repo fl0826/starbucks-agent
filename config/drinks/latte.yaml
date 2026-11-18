@@ -1,6 +1,7 @@
 # 饮品标识和用户可输入的名称。
 id: latte
 name: 拿铁
+station: coffee_table  # 所有操作共用此桌面；未来某步换地点时在该步骤覆盖 station
 aliases: [拿铁咖啡]
 
 # 可选值；serving 合并冷热和冰量。
@@ -31,34 +32,49 @@ sizes:
 sweetness_pumps: {none: 0, 3: 1, 5: 2, 7: 3, standard: 2, full: 4}
 ice_cubes: {none: 0, less: 3, standard: 5, extra: 7}
 
-# 按顺序执行；when 控制条件步骤；recovery 控制失败处理。
+# 按顺序执行；when 控制条件步骤。
+# timeout_s：下发 instruction 后的正常等待时间（秒）；到点开始视觉轮询，不代表动作失败。
+# completion_check：给视觉 LLM 的完成判据，不发送给 VLA；现场可按实际摆放调整。
+# visual_history: true 表示保留本步 head 过程图；可选 success_example: examples/latte-milk.jpg（相对本文件）。
+# 默认标准糖，糖浆与倒奶只派发一次；含冰订单在压盖前额外加冰。
+# 当前不导航；未来某步骤可添加 station 和 nav_timeout_s。
+# 按实际动作耗时修改各步 timeout_s；缺省时使用内部兜底 30 秒。
 steps:
   - id: accept_order
-    station: counter
-  - id: pick_cup
-    station: cup_stack
-  - id: label_cup
-    station: labeling
-    recovery: {policy: retry, max_retries: 1}
-  - id: add_syrup
-    station: syrup
-    when: {sweetness: {not: none}}
-    recovery: {policy: retry, max_retries: 1}
+    timeout_s: 5.0
+  - id: prepare_cup
+    completion_check: "同一只饮用杯已离开杯架，杯身可见贴好的标签，正立在柜台工作区且机械手已松开。只拿杯、标签仍在台面或杯仍被握住，都算未完成。"
+    timeout_s: 35.0
   - id: brew
-    station: brewer
-    recovery: {policy: manual, max_retries: 0}
+    completion_check: "跟踪接浓缩的小杯：先放到出液口下，按萃取按钮启动。若过程帧没拍到按键瞬间，可用咖啡机随后向同一小杯出液作为启动证据。须看到咖啡流入该杯，或前后对照可见该杯从空杯变为装有咖啡，且当前已停止出液。仅放杯、仅按键、手靠近按钮、咖啡流到杯外或仍在出液，都不算完成。"
+    visual_history: true
+    timeout_s: 45.0
   - id: add_milk
-    station: milk
-    recovery: {policy: retry, max_retries: 1}
+    when: {sweetness: {not: none}}
+    instruction: "向贴标饮用杯加入 {pumps} 泵糖浆，再倒入 {ml} ml 牛奶，倒完将奶盒放回柜台"
+    completion_check: "本指令含糖浆和牛奶：须看见糖浆向贴标杯加注的证据，还要确认牛奶倒进同一贴标饮用杯：看到白色液流进入杯内，或前后杯内新出现奶液／奶液面上升；当前倾倒已停止，奶盒已离开杯口。仅奶盒在桌上、拿起过或倾斜过都不够；不推算泵数或毫升数。"
+    visual_history: true
+    timeout_s: 40.0
+  - id: add_milk
+    when: {sweetness: none}
+    completion_check: "确认牛奶倒进同一贴标饮用杯：看到白色液流进入杯内，或前后杯内新出现奶液／奶液面上升；当前倾倒已停止，奶盒已离开杯口。仅奶盒在桌上、拿起过或倾斜过都不够；不推算泵数或毫升数。"
+    visual_history: true
+    timeout_s: 25.0
+  - id: pour_coffee
+    completion_check: "可见深色浓缩从小杯流入贴标饮用杯，或该饮用杯内液体相比之前明显变为咖啡色；当前已停倒，小杯已放回柜台。不能把咖啡机向小杯出液算作本步。"
+    visual_history: true
+    timeout_s: 30.0
   - id: add_ice
-    station: ice
+    completion_check: "当前饮用杯中可见冰块且冰铲已离开；只看到桌面的冰块容器不算完成。"
+    timeout_s: 30.0
     when: {temperature: iced, ice: {not: none}}
   - id: seal_lid
-    station: sealer
-    recovery: {policy: retry, max_retries: 1}
-  - id: deliver
-    station: handoff
-    recovery: {policy: abort, max_retries: 0}
+    completion_check: "当前饮用杯的杯盖边缘可见且平整贴合杯口，机械手已结束按压；拿盖靠近、斜放或一侧翘起不算。"
+    timeout_s: 20.0
   - id: package
-    station: bagging
-    recovery: {policy: abort, max_retries: 0}
+    completion_check: "能确认已盖好的杯、吸管和纸巾都已放进同一袋中，装袋动作已结束。可用过程帧确认后来被袋子遮住的物品；旁边摆有空袋不算。"
+    visual_history: true
+    timeout_s: 25.0
+  - id: deliver
+    completion_check: "装有本杯的袋子放在指定交付区，由台面承托且机械手已松开；仍在搬运或仍在打包区不算。"
+    timeout_s: 20.0

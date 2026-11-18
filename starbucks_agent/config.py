@@ -1,13 +1,4 @@
-"""配置：实现选择 + 端点 + 预算。
-
-真服务联调时优先修改 config/default.yaml；环境变量只用于临时覆盖：
-
-    runtime:
-      impl: remote
-      # impl_overrides:
-      #   nav: remote
-      #   llm: mock
-"""
+"""读取全局、场景和饮品配置，并应用环境变量覆盖。"""
 
 from __future__ import annotations
 
@@ -16,8 +7,37 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .recipes import load_drinks
-from .settings import default_config_path, load_settings
+import yaml
+
+
+def default_config_path() -> Path:
+    return Path(__file__).resolve().parent.parent / "config" / "default.yaml"
+
+
+def load_settings(path: str | Path | None = None) -> dict[str, Any]:
+    """读取 YAML 映射；配置路径相对于调用方指定目录。"""
+    config_path = Path(path) if path else default_config_path()
+    if not config_path.exists():
+        return {}
+    with config_path.open("r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    return data if isinstance(data, dict) else {}
+
+
+def load_drinks(directory: str | Path) -> dict[str, dict[str, Any]]:
+    """读取饮品目录，以 id 或文件名建立索引。"""
+    drinks = {}
+    for file in sorted(Path(directory).glob("*.y*ml")):
+        data = load_settings(file)
+        if data:
+            for step in data.get("steps", []):
+                if step.get("success_example"):
+                    example = (file.parent / step["success_example"]).resolve()
+                    if not example.is_relative_to(file.parent.resolve()) or example.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+                        raise ValueError(f"{file.name}: success_example 须为饮品目录内的 JPG/PNG")
+                    step["success_example"] = str(example)
+            drinks[str(data.get("id", file.stem))] = data
+    return drinks
 
 
 VALID_IMPLS = frozenset({"mock", "remote"})
@@ -27,6 +47,7 @@ VALID_IMPLS = frozenset({"mock", "remote"})
 class Endpoints:
     vla: str = "http://127.0.0.1:8001"
     nav: str = "http://127.0.0.1:8002"
+    camera: str = "http://127.0.0.1:8003"
     llm: str = "http://127.0.0.1:8004"
 
     @classmethod
@@ -36,6 +57,7 @@ class Endpoints:
         return cls(
             vla=os.environ.get("COFFEE_VLA_URL", services.get("vla", {}).get("url", d.vla)),
             nav=os.environ.get("COFFEE_NAV_URL", services.get("nav", {}).get("url", d.nav)),
+            camera=os.environ.get("COFFEE_CAMERA_URL", services.get("camera", {}).get("url", d.camera)),
             llm=os.environ.get("COFFEE_LLM_URL", services.get("llm", {}).get("url", d.llm)),
         )
 
@@ -47,25 +69,25 @@ class Config:
     request_impl_overrides: dict[str, str] = field(default_factory=dict)
     endpoints: Endpoints = field(default_factory=Endpoints)
 
+    navigation_enabled: bool = True         # scene.yaml 控制是否调用导航端口
     timeout_s: float = 5.0                   # 单次调用超时
-    step_timeout_s: float = 30.0             # 单个 VLA 步骤的 watchdog 预算
+    step_timeout_s: float = 30.0             # 视觉验收前的预留时间，不是动作截止时间
     nav_timeout_s: float = 30.0              # 单次导航的 watchdog 预算
-    step_timeouts: dict[str, float] = field(default_factory=dict)  # 按步骤覆盖 VLA 预算
+    step_timeouts: dict[str, float] = field(default_factory=dict)  # 按步骤覆盖开始识别前的预留时间
     nav_timeouts: dict[str, float] = field(default_factory=dict)    # 按步骤覆盖导航预算
-    cup_budget_s: float = 120.0              # 一杯的总预算，超了就 abort
-    vla_horizon: int = 8                     # 每次只执行短 chunk，执行后重新观测
+    recovery_enabled: bool = False         # 恢复目录和自动诊断暂不启用
     order_retries: int = 0                   # 整单失败后的自动重排队次数
     pause_on_order_failure: bool = True      # 失败订单暂停队列
 
-    mock_latency_ms: float = 50.0            # mock 的模拟延迟（很重要，见 README）
+    mock_latency_ms: float = 50.0            # mock 模拟延迟
     degrade_retries: int = 1                 # 同一步重试次数
-    workflow: tuple[str, ...] = ()           # 空值表示使用代码内置流程
+    workflow: tuple[str, ...] = ()           # 空值使用饮品 steps；非空为显式自定义流程
     stations: dict[str, dict[str, Any]] = field(default_factory=dict)
     recipes: dict[str, dict[str, Any]] = field(default_factory=dict)
     scene: dict[str, Any] = field(default_factory=dict)
     drinks: dict[str, dict[str, Any]] = field(default_factory=dict)
     recovery: dict[str, dict[str, Any]] = field(default_factory=dict)
-    vla_model: str = "single-vla-placeholder"
+    camera_views: tuple[str, ...] = ("head",)
     llm_model: str = "gpt-6-astra"
     llm_api_key: str = ""
     llm_api_key_env: str = "OPENAI_API_KEY"
@@ -86,21 +108,19 @@ class Config:
         selected_path = Path(config_path or os.environ.get("COFFEE_CONFIG") or default_config_path())
         settings = load_settings(selected_path)
         runtime = settings.get("runtime", {})
-        vla = settings.get("services", {}).get("vla", {})
+        camera = settings.get("services", {}).get("camera", {})
         llm = settings.get("services", {}).get("llm", {})
         impl_overrides = runtime.get("impl_overrides", {}) or {}
-        scene_path = Path(settings.get("scene_file", "scene.yaml"))
-        if not scene_path.is_absolute():
-            scene_path = selected_path.parent / scene_path
-        scene = load_settings(scene_path)
-        drinks_path = Path(settings.get("drinks_dir", "drinks"))
-        if not drinks_path.is_absolute():
-            drinks_path = selected_path.parent / drinks_path
-        drinks = load_drinks(drinks_path)
-        recovery_path = Path(settings.get("recovery_file", "recovery.yaml"))
-        if not recovery_path.is_absolute():
-            recovery_path = selected_path.parent / recovery_path
-        recovery_settings = load_settings(recovery_path)
+        def config_file(key: str, default: str) -> Path:
+            path = Path(settings.get(key, default))
+            return path if path.is_absolute() else selected_path.parent / path
+
+        scene = load_settings(config_file("scene_file", "scene.yaml"))
+        drinks = load_drinks(config_file("drinks_dir", "drinks"))
+        recovery_enabled = str(os.environ.get(
+            "COFFEE_RECOVERY_ENABLED", runtime.get("recovery_enabled", False)
+        )).lower() in {"1", "true", "yes", "on"}
+        recovery_settings = load_settings(config_file("recovery_file", "recovery.yaml")) if recovery_enabled else {}
         api_key_env = os.environ.get("COFFEE_LLM_API_KEY_ENV", llm.get("api_key_env", "OPENAI_API_KEY"))
         api_key = os.environ.get("COFFEE_LLM_API_KEY")
         if api_key is None:
@@ -109,13 +129,13 @@ class Config:
             impl=os.environ.get("COFFEE_IMPL", runtime.get("impl", "mock")),
             impl_overrides=dict(impl_overrides),
             endpoints=Endpoints.from_env(settings.get("services", {})),
+            navigation_enabled=bool(scene.get("scene", {}).get("navigation_enabled", True)),
             timeout_s=float(os.environ.get("COFFEE_TIMEOUT_S", runtime.get("timeout_s", 5.0))),
             step_timeout_s=float(os.environ.get("COFFEE_STEP_TIMEOUT_S", runtime.get("step_timeout_s", 30.0))),
             nav_timeout_s=float(os.environ.get("COFFEE_NAV_TIMEOUT_S", runtime.get("nav_timeout_s", 30.0))),
             step_timeouts={str(k): float(v) for k, v in (runtime.get("step_timeouts", {}) or {}).items()},
             nav_timeouts={str(k): float(v) for k, v in (runtime.get("nav_timeouts", {}) or {}).items()},
-            cup_budget_s=float(os.environ.get("COFFEE_CUP_BUDGET_S", runtime.get("cup_budget_s", 120.0))),
-            vla_horizon=int(os.environ.get("COFFEE_VLA_HORIZON", runtime.get("vla_horizon", 8))),
+            recovery_enabled=recovery_enabled,
             order_retries=int(os.environ.get("COFFEE_ORDER_RETRIES", runtime.get("order_retries", 0))),
             pause_on_order_failure=str(os.environ.get("COFFEE_PAUSE_ON_ORDER_FAILURE", runtime.get("pause_on_order_failure", True))).lower() in {"1", "true", "yes", "on"},
             mock_latency_ms=float(os.environ.get("COFFEE_MOCK_LATENCY_MS", runtime.get("mock_latency_ms", 50.0))),
@@ -126,7 +146,11 @@ class Config:
             scene=scene,
             drinks=drinks,
             recovery=dict(recovery_settings.get("cases", {}) or {}),
-            vla_model=os.environ.get("COFFEE_VLA_MODEL", vla.get("model", "single-vla-placeholder")),
+            camera_views=tuple(
+                value.strip() for value in str(
+                    os.environ.get("COFFEE_CAMERA_VIEWS", ",".join(camera.get("views", ["head"])))
+                ).split(",") if value.strip()
+            ) or ("head",),
             llm_model=os.environ.get("COFFEE_LLM_MODEL", llm.get("model", "gpt-6-astra")),
             llm_api_key=api_key,
             llm_api_key_env=api_key_env,

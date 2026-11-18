@@ -144,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
 <h1>ROS cameras</h1><main>{cards}</main><script>
 async function preview(img) {{
   const url = '/image.jpg?camera=' + encodeURIComponent(img.dataset.camera);
-  const periodMs = 1000 / 10;
+  const periodMs = 1000 / 30;
   while (true) {{
     if (document.hidden) {{
       await new Promise(resolve => document.addEventListener('visibilitychange', resolve, {{once: true}}));

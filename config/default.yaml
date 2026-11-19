@@ -13,7 +13,7 @@ drinks_dir: drinks
 # 各端口服务地址：vla、nav、camera、llm。
 services:
   # Windows 用下面的局域网 VLA 地址和本地相机隧道。
-  # 工作站 start-agent.sh 通过环境变量改用本机 VLA 和 Orin 相机直连。
+  # 工作站一键启动时使用本机 VLA，并通过有线网络直连 Orin 相机。
   vla:
     url: http://192.168.31.122:8001
   nav:
@@ -23,11 +23,10 @@ services:
     # head 为顶部视角；需补充时改为 [head, stereo, torso]。
     views: [head]
   llm:
-    # 更换多模态 API 时修改 url、model 和凭据。
+    # 更换多模态服务时，只需修改 url、model 和 api_key。
     url: https://api.deepseek.com
     model: deepseek-flash
-    api_key: ""  # 本机可填一次，启动时自动读取；留空则读取下一行指定的环境变量。
-    api_key_env: DEEPSEEK_API_KEY
+    api_key: ""
 
 # 一个 VLA 模型，通过不同 instruction 执行不同子任务。
 # 这里先放可运行的占位指令；训练完成后只改配置，不改编排代码。

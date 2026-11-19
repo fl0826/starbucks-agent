@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import io
 import base64
+import shutil
+import socket
+import sys
 import tempfile
 from pathlib import Path
 from contextlib import redirect_stderr, redirect_stdout
@@ -24,7 +27,7 @@ from starbucks_agent.mock import FaultPlan
 from starbucks_agent.config import Config
 from starbucks_agent.engine import Orchestrator
 from starbucks_agent.state import Memory, Runtime
-from starbucks_agent.app import Handler, OrderScheduler, check_teleop, run_orders
+from starbucks_agent.app import Handler, OrderScheduler, _exit_if_idle, check_teleop, run_orders
 
 
 TEST_WORKFLOW = (
@@ -1294,6 +1297,57 @@ class TestHttpEntry(unittest.TestCase):
 
 
 class TeleopStartupTest(unittest.TestCase):
+    def test_exit_signal_respects_order_lock(self):
+        with patch.object(Handler, "run_lock", threading.Lock()) as lock:
+            with lock:
+                _exit_if_idle(None, None)
+            with self.assertRaises(SystemExit):
+                _exit_if_idle(None, None)
+            self.assertTrue(lock.locked())
+            lock.release()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "工作站使用 Linux")
+    def test_stop_requires_idle_agent_and_vla(self):
+        from services import workstation
+        idle_agent = {"ok": True, "running": False, "stopping": False}
+        idle_vla = {"state": "idle", "task_status": "idle"}
+        for agent, vla in (({**idle_agent, "running": True}, idle_vla), ({}, idle_vla),
+                           (idle_agent, {"state": "inferencing"}), (idle_agent, {})):
+            with self.subTest(agent=agent, vla=vla), patch.object(workstation, "owner", return_value=123), \
+                    patch.object(workstation, "status", side_effect={"agent": agent, "vla": vla}.__getitem__), \
+                    patch.object(workstation, "terminate") as terminate, patch.object(workstation, "camera_command") as camera:
+                with self.assertRaises(RuntimeError):
+                    workstation.stop()
+                terminate.assert_not_called()
+                camera.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("ss"), "工作站使用 Linux ss")
+    def test_foreign_listener_is_refused(self):
+        from services import workstation
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            with patch.dict(workstation.PORTS, {"vla": [listener.getsockname()]}):
+                with self.assertRaises(RuntimeError):
+                    workstation.owner("vla")
+
+    def test_camera_timeout_reports_configured_endpoint_and_model(self):
+        base = Config()
+        cfg = replace(base, impl="remote", navigation_enabled=False, drinks={"latte": {}},
+                      endpoints=replace(base.endpoints, camera="http://orin:8003/"),
+                      llm_model="test-vision", llm_api_key="example-secret")
+        replies = [io.BytesIO(b'{"state":"idle"}'), TimeoutError("timed out")]
+        out, err = io.StringIO(), io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=replies) as read, \
+                redirect_stdout(out), redirect_stderr(err):
+            self.assertFalse(check_teleop(cfg))
+        self.assertEqual(read.call_count, 2)
+        self.assertIn("http://orin:8003/frame?camera=head", err.getvalue())
+        self.assertIn("timed out", err.getvalue())
+        self.assertNotIn("Windows", err.getvalue())
+        self.assertIn("test-vision", out.getvalue())
+        self.assertNotIn(cfg.llm_api_key, out.getvalue() + err.getvalue())
+
     def test_stale_or_missing_camera_and_busy_stub_block_start(self):
         cfg = replace(Config(), impl="remote", camera_views=("head",), llm_api_key="test",
                       navigation_enabled=False, drinks={"latte": {}})

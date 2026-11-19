@@ -334,20 +334,26 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
         else:
             print("相机: head 帧持续更新")
     except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
-        problems.append(f"相机 /frame 不可用（Windows 还需要 SSH 隧道）：{exc}")
+        problems.append(f"无法读取 head 帧 {cfg.endpoints.camera.rstrip('/')}/frame?camera=head：{exc}")
 
     key = cfg.llm_api_key.strip()
     if not key and prompt_key and not problems and sys.stdin.isatty():
-        key = getpass.getpass(f"请输入 {cfg.llm_api_key_env}（仅本进程使用）：").strip()
+        key = getpass.getpass("请输入视觉模型 API 密钥（仅本进程使用）：").strip()
         if key:
             os.environ["COFFEE_LLM_API_KEY"] = key
     if not key:
-        problems.append(f"当前进程没有 API key：请设置 {cfg.llm_api_key_env}。")
+        problems.append("缺少视觉模型 API 密钥，请设置 COFFEE_LLM_API_KEY。")
     else:
-        print(f"视觉模型: {cfg.llm_model}（key 已读取，未发起付费识别）")
+        print(f"已配置视觉模型 {cfg.llm_model} 和 API 密钥（启动检查未调用模型）")
     for problem in problems:
         print(problem, file=sys.stderr)
     return not problems
+
+
+def _exit_if_idle(signum, frame) -> None:
+    # 与 /api/run 共用锁。仍有订单时忽略停机请求，空闲时先封住入口再退出。
+    if Handler.run_lock.acquire(blocking=False):
+        raise SystemExit(0)
 
 
 def main() -> None:
@@ -373,6 +379,8 @@ def main() -> None:
         if args.check:
             return
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, _exit_if_idle)
     print(f"Agent UI: http://{args.host}:{args.port}")
     try:
         server.serve_forever()

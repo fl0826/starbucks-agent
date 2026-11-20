@@ -51,10 +51,7 @@ def _observation(plant: MockPlant, *, step: str = "") -> dict[str, Any]:
 
 
 def _apply_effect(plant: MockPlant, step: str, params: dict[str, Any]) -> None:
-    """把一步动作的效果写进模拟状态，让前后两次 measure 相互自洽。
-
-    例如 add_milk 会同时增加奶量和糖浆泵数，因为拿铁那一步是"加糖浆+倒奶"合并的。
-    """
+    """记录该动作对模拟咖啡台的影响。"""
     if step == "prepare_cup":
         plant.cup_ready = True
     elif step == "add_syrup":
@@ -67,7 +64,6 @@ def _apply_effect(plant: MockPlant, step: str, params: dict[str, Any]) -> None:
         plant.coffee_poured = True
     elif step == "add_milk":
         plant.milk_ml += float(params.get("ml", 30.0))
-        plant.syrup_pumps += int(params.get("pumps", 0))
     elif step == "add_ice":
         plant.ice_cubes += int(params.get("cubes", 4))
     elif step == "seal_lid":
@@ -79,11 +75,12 @@ def _apply_effect(plant: MockPlant, step: str, params: dict[str, Any]) -> None:
 
 
 def _vla_params(req: VlaRequest) -> dict[str, Any]:
-    """从 instruction 提取 mock 所需的配料数量。"""
+    """订单模拟读取配方用量，兼容直接调用时传入的旧式带量指令。"""
+    if req.quantities is not None:
+        return req.quantities
     match = re.search(r"(\d+(?:\.\d+)?)\s*ml", req.instruction)
     if match and req.step in {"add_water", "add_milk"}:
-        syrup = re.search(r"(\d+)\s*泵", req.instruction)
-        return {"ml": float(match.group(1)), "pumps": int(syrup.group(1)) if syrup else 0}
+        return {"ml": float(match.group(1))}
     match = re.search(r"(\d+(?:\.\d+)?)\s*(?:泵|泵数)", req.instruction)
     if match and req.step == "add_syrup":
         return {"pumps": int(float(match.group(1)))}

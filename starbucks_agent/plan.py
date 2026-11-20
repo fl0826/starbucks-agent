@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -34,8 +35,11 @@ def _option_from_text(text: str, key: str, drink: dict[str, Any]) -> str | None:
     """
     labels = drink.get("labels", {}).get(key, {})
     aliases = {str(label): str(value) for value, label in labels.items()}
+    if key == "sweetness" and re.search(r"(?:不(?:用|要|必|需(?:要)?)?|无需|别)(?:给我)?(?:再|另(?:外)?|额外)*(?:加|放|添)糖", text):
+        return "none"
     extra = {"serving": {"不加冰": "none", "冰": "standard", "冷": "standard"},
-             "sweetness": {"不加糖": "none", "少糖": "3"}}
+             "sweetness": {"无糖": "none", "不要糖": "none",
+                           "少糖": "3", "半糖": "5", "加糖": "standard"}}
     aliases.update(extra.get(key, {}))
     match = max((label for label in aliases if label in text), key=len, default=None)
     return aliases.get(match)
@@ -70,7 +74,10 @@ def _compose_drink_recipe(drink_id: str, drink: dict[str, Any], selected: dict[s
     """只用 YAML 计算数量和步骤，LLM 只能提供选项，不直接改配方。"""
     defaults = {str(k): str(v) for k, v in drink.get("defaults", {}).items()}
     size = str(selected.get("size", defaults.get("size", "medium")))
-    sweetness = str(selected.get("sweetness", defaults.get("sweetness", "standard")))
+    default_sweetness = defaults.get("sweetness", "none")
+    sweetness = str(selected.get("sweetness", default_sweetness))
+    if sweetness not in {str(code) for code in drink.get("sweetness_pumps", {})}:
+        sweetness = default_sweetness
     serving = str(selected.get("serving", defaults.get("serving", "hot")))
     if serving not in {"hot", "none", "less", "standard", "extra"}:
         serving = defaults.get("serving", "hot")
@@ -146,6 +153,13 @@ def resolve_recipe(text: str, parsed: dict[str, Any] | None,
             for key in ("size", "sweetness", "serving")
             if parsed.get(key) is not None
         }
+        if text.strip():
+            # 明确的菜单选项以订单原文为准，避免模型给普通订单补糖。
+            explicit = _option_from_text(text, "sweetness", drink)
+            if explicit is not None:
+                selected["sweetness"] = explicit
+            elif not any(word in text.casefold() for word in ("糖", "甜", "泵", "sugar", "sweet", "syrup")):
+                selected.pop("sweetness", None)
         return _compose_drink_recipe(drink_id, drink, selected)
     return parse_local_recipe(text, catalog, drinks)
 
@@ -285,6 +299,12 @@ def _vla_step(ctx: Ctx, rt: Runtime, step: str, instruction: str) -> StepOutcome
     request = VlaRequest(
         step=step, instruction=instruction, request_id=request_id,
     )
+    if rt.cfg.impl_for("vla") == "mock":
+        quantity = {"add_syrup": "pumps", "add_milk": "milk_ml", "add_water": "water_ml",
+                    "add_ice": "cubes", "brew": "grams"}.get(step)
+        if quantity is not None and quantity in ctx.recipe:
+            param = "ml" if quantity in {"milk_ml", "water_ml"} else quantity
+            request.quantities = {param: ctx.recipe[quantity]}
     result = rt.vla.infer(request)
     # 超时取消后，迟到响应不能覆盖新步骤的上下文。
     if ctx.active_request_id != request_id:

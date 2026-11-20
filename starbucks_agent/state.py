@@ -74,6 +74,7 @@ class VlaRequest:
     instruction: str = ""
     request_id: str = ""
     cancel_token: str = ""
+    quantities: dict[str, float] | None = None  # 离线模拟使用，不进入远程 /infer。
 
 
 @dataclass

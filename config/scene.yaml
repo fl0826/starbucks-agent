@@ -9,4 +9,4 @@ stations:
     name: 咖啡制作桌
     pose: null  # 单桌面模式无需位姿；启用真实导航后再填写
     contains: [cup_rack, labels, syrup, coffee_machine, coffee_pitcher, milk, ice, lids, bags, handoff_area]
-    capabilities: [prepare_cup, add_syrup, brew, pour_coffee, add_water, add_milk, add_ice, seal_lid, package, deliver]
+    capabilities: [prepare_cup, brew, add_syrup, add_milk, pour_coffee, add_ice, seal_lid, package, deliver]

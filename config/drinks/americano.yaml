@@ -14,19 +14,19 @@ options:
 labels:
   size: {small: 小杯, medium: 中杯, large: 大杯}
   serving: {hot: 热, none: 去冰, less: 少冰, standard: 正常冰, extra: 多冰}
-  sweetness: {none: 无糖, 3: 三分糖, 5: 五分糖, 7: 七分糖, standard: 标准糖, full: 全糖}
+  sweetness: {none: 不额外加糖, 3: 三分糖, 5: 五分糖, 7: 七分糖, standard: 标准糖, full: 全糖}
 
 # 未指定选项时使用的默认值。
 defaults:
   size: medium
   serving: hot
-  sweetness: standard
+  sweetness: none  # 原料自带甜味，默认不加糖浆。
 
 # 不同杯型的配料用量。
 sizes:
-  small: {espresso_shots: 1, water_ml: 180}
-  medium: {espresso_shots: 2, water_ml: 240}
-  large: {espresso_shots: 3, water_ml: 300}
+  small: {espresso_shots: 1, milk_ml: 180}
+  medium: {espresso_shots: 2, milk_ml: 240}
+  large: {espresso_shots: 3, milk_ml: 300}
 
 # 甜度对应泵数，冰量对应冰块数。
 sweetness_pumps: {none: 0, 3: 1, 5: 2, 7: 3, standard: 2, full: 4}
@@ -41,18 +41,18 @@ steps:
   - id: prepare_cup
     completion_check: "目标饮用杯已正立放稳在工作区。杯身可见贴纸，或先前有把标签贴向杯身的动作，即可确认贴标，无需读清文字。"
     timeout_s: 20.0
-  - id: add_syrup
-    when: {sweetness: {not: none}}
-    completion_check: "当前向饮用杯加糖浆的动作已结束。可参考糖浆泵对着该杯加注的姿态，无需辨清糖浆液流或逐泵计数。"
-    timeout_s: 20.0
   - id: brew
     completion_check: "当前小杯接取浓缩的过程已结束。可看小杯里已接到咖啡，也可参考小杯在出液口下接取时操作咖啡机的姿态，无需辨清按键或细小液流。"
     timeout_s: 20.0
-  - id: add_water
-    completion_check: "当前饮用杯接水的动作已结束。可看杯内已加水的状态，或参考饮用杯在咖啡机出水口下接水时操作机器的姿态。"
+  - id: add_syrup
+    when: {sweetness: {not: none}}
+    completion_check: "糖浆已加到贴标饮用杯，按泵动作已结束。可结合先前饮用杯对准糖浆泵并按压的动作和当前已松手的状态判断，无需看清液流或逐泵计数。"
+    timeout_s: 20.0
+  - id: add_milk
+    completion_check: "牛奶已倒入贴标饮用杯，奶盒已盖好并放回原位。可结合先前奶盒向杯口倾倒、盖回盒盖的动作和当前奶盒放稳的状态判断，无需看清液流或盖子细节。"
     timeout_s: 20.0
   - id: pour_coffee
-    completion_check: "当前向饮用杯倒浓缩的动作已结束。先前看到接浓缩的小杯朝该杯杯口倾倒，或能看到杯中已混入咖啡，即可确认。"
+    completion_check: "小杯中的浓缩咖啡已倒入贴标饮用杯，小杯已放回原位。可结合先前小杯向杯口倾倒的动作和当前小杯放稳的状态判断，无需看清液流。"
     timeout_s: 20.0
   - id: add_ice
     when: {temperature: iced, ice: {not: none}}
@@ -62,7 +62,7 @@ steps:
     completion_check: "当前饮用杯已盖好，加盖动作已结束。可看杯口有盖的轮廓，或参考先前将杯盖对准杯口压下的动作，无需辨清盖沿。"
     timeout_s: 20.0
   - id: package
-    completion_check: "当前咖啡已装袋，装袋动作已结束。杯身被袋子挡住时，可参考先前将杯子放入袋口的动作。无需逐件辨认吸管和纸巾。"
+    completion_check: "杯子已经放进袋内，装袋动作已结束。若当前袋子遮住杯身，需从先前画面确认杯子确实放入，并在当前画面确认已松手。仅看到桌上有袋、杯子靠近袋口或杯子被遮住时，判未完成。无需逐件辨认吸管和纸巾。"
     timeout_s: 20.0
   - id: deliver
     completion_check: "当前装好咖啡的袋子已放在指定交付区，搬运动作已结束。先前将袋子移入该区的动作可辅助确认。"

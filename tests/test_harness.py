@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
-from itertools import count
+from itertools import count, product
 from copy import deepcopy
 from dataclasses import replace
 from unittest.mock import Mock, patch
@@ -74,7 +74,7 @@ def make_runtime(injects: list[str] | None = None, **overrides) -> Runtime:
     cfg = Config(
         impl="mock", mock_latency_ms=0.0, recovery_enabled=True,
         stations=deepcopy(TEST_STATIONS), recipes=deepcopy(TEST_RECIPES),
-        instructions=Config.from_env().instructions,
+        instructions={**Config.from_env().instructions, "add_water": "将水加入饮用杯"},
     )
     cfg = replace(cfg, **overrides)
     ports = build_ports(cfg, faults=FaultPlan(injects or []))
@@ -128,6 +128,16 @@ def make_visual_runtime(*, wait_s: float = 0.001) -> Runtime:
     return rt
 
 
+def tabletop_actions(*, syrup: bool, ice: bool = False) -> list[str]:
+    steps = ["prepare_cup", "brew"]
+    if syrup:
+        steps.append("add_syrup")
+    steps.extend(["add_milk", "pour_coffee"])
+    if ice:
+        steps.append("add_ice")
+    return steps + ["seal_lid", "package", "deliver"]
+
+
 class TestStub(unittest.TestCase):
     def test_instruction_session_is_idempotent_and_history_is_not_success(self) -> None:
         from services.vla_stub.vla_stub import TaskStore
@@ -150,17 +160,24 @@ class TestStub(unittest.TestCase):
 
 
 class TestFlow(unittest.TestCase):
-    def test_default_latte_seven_instructions_and_no_sugar_variant(self):
-        seven = ["prepare_cup", "brew", "add_milk", "pour_coffee", "seal_lid", "package", "deliver"]
-        for order, pumps in [("拿铁", 2), ("无糖拿铁", 0)]:
-            rt = make_dynamic_runtime()
-            summary = Orchestrator(rt).run_cup(order, "seven")
-            self.assertTrue(summary["ok"])
-            requests = rt.ports.vla.inner.requests
-            self.assertEqual([r.step for r in requests], seven)
-            self.assertEqual(rt.ports.plant.syrup_pumps, pumps)
-            self.assertEqual("泵糖浆" in requests[2].instruction, bool(pumps))
-            self.assertEqual(rt.ports.plant.milk_ml, 240)
+    def test_only_explicit_extra_sugar_dispatches_a_separate_syrup_step(self):
+        variants = [("", 0), ("无糖", 0), ("不要加糖", 0), ("不用加糖", 0),
+                    ("不要额外加糖", 0), ("也别给我再加糖", 0),
+                    ("标准糖", 2), ("加糖", 2), ("三分糖", 1)]
+        for drink, (sweetness, pumps) in product(("美式", "拿铁"), variants):
+            with self.subTest(drink=drink, sweetness=sweetness):
+                rt = make_dynamic_runtime()
+                summary = Orchestrator(rt).run_cup(sweetness + drink, "syrup-order")
+                self.assertTrue(summary["ok"], summary.get("abort_reason"))
+                expected = tabletop_actions(syrup=bool(pumps))
+                self.assertEqual([s["step"] for s in summary["steps"]], ["accept_order", *expected])
+                requests = rt.ports.vla.inner.requests
+                self.assertEqual([r.step for r in requests], expected)
+                self.assertEqual([r.step for r in requests if "糖浆" in r.instruction],
+                                 ["add_syrup"] if pumps else [])
+                self.assertEqual(rt.ports.plant.syrup_pumps, pumps)
+                self.assertEqual(rt.ports.plant.milk_ml, 240)
+                self.assertEqual(rt.ports.plant.water_ml, 0)
 
     def test_anchors_stay_fixed_and_latest_slot_rolls(self):
         rt = make_visual_runtime(wait_s=20)
@@ -532,22 +549,34 @@ class TestFlow(unittest.TestCase):
         """LLM 只识别选项；执行顺序和 instruction 来自 YAML plan/config。"""
         rt = make_dynamic_runtime()
         summary = Orchestrator(rt).run_cup("大杯冰五分糖拿铁", "instruction-1")
-        plan_steps = [step["id"] for step in summary["plan"]]
-        request_steps = [req.step for req in rt.ports.vla.inner.requests]
-        self.assertEqual(request_steps, [step for step in plan_steps if step != "accept_order"])
+        self.assertTrue(summary["ok"])
         self.assertEqual(
-            [req.instruction for req in rt.ports.vla.inner.requests],
-            [
-                "从杯架取一只饮用杯，贴好拿铁杯贴，将杯子正立放在柜台工作区并松手",
-                "把接浓缩的小杯放在咖啡机出液口正下方，按下萃取按钮，用小杯接取 18 g 浓缩咖啡，等出液停止",
-                "向贴标饮用杯加入 2 泵糖浆，再倒入 300 ml 牛奶，倒完将奶盒放回柜台",
-                "将小杯中的浓缩倒入贴标饮用杯，倒完把小杯放回柜台",
-                "用铲子加入 5 块冰",
-                "取杯盖并沿杯口压紧",
-                "把咖啡放进袋子，并放入吸管和纸巾",
-                "把打包好的咖啡放到同一桌面的交付区域",
-            ],
+            [(req.step, req.instruction) for req in rt.ports.vla.inner.requests],
+            [(step["id"], step["instruction"]) for step in summary["plan"] if step["id"] != "accept_order"],
         )
+
+    def test_menu_instructions_omit_ingredient_quantities(self) -> None:
+        from starbucks_agent.plan import render_instruction, resolve_recipe
+
+        cfg = Config.from_env()
+        for drink_id, drink in cfg.drinks.items():
+            options = drink["options"]
+            for size, serving, sweetness in product(options["size"], options["serving"], options["sweetness"]):
+                with self.subTest(drink=drink_id, size=size, serving=serving, sweetness=sweetness):
+                    selected = dict(drink_id=drink_id, size=size, serving=serving, sweetness=sweetness)
+                    recipe = resolve_recipe("", selected, cfg.recipes, cfg.drinks)
+                    steps = [s["id"] for s in recipe["plan_steps"]]
+                    expected = tabletop_actions(syrup=sweetness != "none", ice=serving in ("less", "standard", "extra"))
+                    self.assertEqual(steps, ["accept_order", *expected])
+                    for step in recipe["plan_steps"]:
+                        instruction = render_instruction(step["id"], cfg, recipe, step.get("instruction", ""))
+                        self.assertNotRegex(instruction, r"\d|[零一二两三四五六七八九十百千]+\s*(?:克|毫升|泵|块)")
+                        self.assertEqual("糖浆" in instruction, step["id"] == "add_syrup")
+                        if step["id"] == "add_milk":
+                            self.assertNotIn("糖", step["completion_check"])
+                        if step["id"] == "add_syrup":
+                            self.assertNotIn("牛奶", instruction)
+                            self.assertIn("糖浆", step["completion_check"])
 
     def test_yaml_step_instruction_override_is_used(self) -> None:
         """训练后的单步 instruction 可以直接写到饮品 YAML，优先于占位模板。"""
@@ -1089,6 +1118,7 @@ class TestFlow(unittest.TestCase):
         orch = Orchestrator(rt)
         orch.run_cup("拿铁", "reset-1")
         self.assertEqual(rt.ports.plant.syrup_pumps, 2)
+        self.assertEqual([r.step for r in rt.ports.vla.inner.requests if "糖浆" in r.instruction], ["add_syrup"])
         orch.run_cup("拿铁", "reset-2")
         self.assertEqual(rt.ports.plant.syrup_pumps, 2)
 
@@ -1371,9 +1401,33 @@ class TestPortContract(unittest.TestCase):
             cfg.drinks,
         )
         self.assertEqual(recipe["size"], "large")
-        self.assertEqual(recipe["sweetness"], "standard")
+        self.assertEqual(recipe["sweetness"], "none")
+        self.assertEqual(recipe["pumps"], 0)
+        self.assertNotIn("add_syrup", [s["id"] for s in recipe["plan_steps"]])
         self.assertEqual(recipe["milk_ml"], 300)
         self.assertTrue(recipe["plan_steps"])
+
+    def test_extra_syrup_requires_a_supported_customer_selection(self) -> None:
+        from starbucks_agent.plan import resolve_recipe
+
+        cfg = Config.from_env()
+        cases = [
+            ("大杯拿铁", "standard", "none"),
+            ("拿铁不额外加糖", "standard", "none"),
+            ("拿铁，加糖", None, "standard"),
+            ("拿铁，七分糖", "standard", "7"),
+            ("", "standard", "standard"),
+            ("", "unknown_option", "none"),
+        ]
+        for order, llm_sweetness, expected in cases:
+            with self.subTest(order=order, llm_sweetness=llm_sweetness):
+                parsed = {"drink_id": "latte"}
+                if llm_sweetness is not None:
+                    parsed["sweetness"] = llm_sweetness
+                recipe = resolve_recipe(order, parsed, cfg.recipes, cfg.drinks)
+                self.assertEqual(recipe["sweetness"], expected)
+                self.assertEqual([s["id"] for s in recipe["plan_steps"]],
+                                 ["accept_order", *tabletop_actions(syrup=expected != "none")])
 
     def test_step_and_nav_timeout_maps_are_configurable(self) -> None:
         """default.yaml 的逐步骤预算会分别约束 VLA 和导航。"""
@@ -1403,11 +1457,43 @@ class TestPortContract(unittest.TestCase):
         summary = Orchestrator(rt).run_cup("小杯热无糖美式", "dynamic-americano")
         self.assertTrue(summary["ok"])
         names = [step["step"] for step in summary["steps"]]
-        self.assertNotIn("add_milk", names)
+        self.assertEqual(names[3:5], ["add_milk", "pour_coffee"])
+        milk, coffee = summary["plan"][3:5]
+        self.assertRegex(milk["instruction"], r"拿起.*打开.*牛奶.*倒入.*盖好.*放回原位")
+        self.assertIn("奶盒", milk["completion_check"])
+        self.assertRegex(coffee["instruction"], r"小杯.*浓缩.*倒入.*小杯.*放回原位")
+        self.assertIn("小杯", coffee["completion_check"])
+        self.assertNotIn("add_water", names)
         self.assertNotIn("add_ice", names)
-        self.assertIn("add_water", names)
-        self.assertEqual(rt.ports.plant.water_ml, 180)
+        self.assertEqual(rt.ports.plant.milk_ml, 180)
+        self.assertEqual(rt.ports.plant.water_ml, 0)
         self.assertEqual(rt.ports.plant.syrup_pumps, 0)
+
+    def test_remote_vla_receives_both_drinks_rendered_instructions(self) -> None:
+        from starbucks_agent.clients import VlaRemote
+
+        for drink, sweetness in product(("美式", "拿铁"), ("", "标准糖")):
+            with self.subTest(drink=drink, sweetness=sweetness):
+                rt = make_dynamic_runtime(step_timeout_s=0.001)
+                rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
+                remote = VlaRemote("http://unused", 1.0)
+                remote.http = Mock(timeout_s=1.0)
+                remote.http.get.return_value = {"state": "idle"}
+                remote.http.post.return_value = {"ok": True}
+                rt.ports.vla.inner = remote
+                rt.ports.llm.inner.verify_completion = Mock(return_value={"completed": True})
+
+                summary = Orchestrator(rt).run_cup(sweetness + drink, "remote-plan")
+                self.assertTrue(summary["ok"], summary.get("abort_reason"))
+                sent = [call.args[1] for call in remote.http.post.call_args_list if call.args[0] == "/infer"]
+                expected = tabletop_actions(syrup=bool(sweetness))
+                self.assertEqual([p["step"] for p in sent], expected)
+                verified = [c.args[0]["step"] for c in rt.ports.llm.inner.verify_completion.call_args_list]
+                self.assertEqual(verified, expected)
+                self.assertEqual([(p["step"], p["instruction"]) for p in sent],
+                                 [(s["id"], s["instruction"]) for s in summary["plan"] if s["id"] != "accept_order"])
+                for payload in sent:
+                    self.assertEqual(set(payload), {"step", "instruction", "request_id", "cancel_token"})
 
     def test_dynamic_brew_service_error_stops_without_retry(self) -> None:
         rt = make_dynamic_runtime(["brew:vla:fail:1"])
@@ -1438,6 +1524,23 @@ local_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class TestHttpEntry(unittest.TestCase):
+    def test_menu_default_means_no_extra_syrup(self) -> None:
+        from starbucks_agent.plan import resolve_recipe
+
+        handler = Mock(path="/api/meta")
+        cfg = handler.config.return_value = Config.from_env()
+        Handler.do_GET(handler)
+        status, meta = handler._json.call_args.args
+        self.assertEqual(status, 200)
+        self.assertEqual({d["id"] for d in meta["drinks"]}, {"americano", "latte"})
+        for d in meta["drinks"]:
+            with self.subTest(drink=d["id"]):
+                self.assertEqual(d["defaults"], {"size": "medium", "serving": "hot", "sweetness": "none"})
+                order = "".join(d["labels"][k][d["defaults"][k]] for k in ("size", "serving", "sweetness")) + d["name"]
+                recipe = resolve_recipe(order, None, cfg.recipes, cfg.drinks)
+                self.assertEqual(recipe["pumps"], 0)
+                self.assertNotIn("add_syrup", [step["id"] for step in recipe["plan_steps"]])
+
     def test_stop_request_is_available_while_run_and_cleanup_hold_the_lock(self) -> None:
         entered = threading.Event()
         stop_received = threading.Event()

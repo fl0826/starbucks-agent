@@ -34,6 +34,7 @@ class MockPlant:
 
 
 def _measure(plant: MockPlant) -> dict[str, Any]:
+    """把模拟状态转成 measure 字典；station 是位置不是配料，所以剔除。"""
     return {key: value for key, value in asdict(plant).items() if key != "station"}
 
 
@@ -50,6 +51,10 @@ def _observation(plant: MockPlant, *, step: str = "") -> dict[str, Any]:
 
 
 def _apply_effect(plant: MockPlant, step: str, params: dict[str, Any]) -> None:
+    """把一步动作的效果写进模拟状态，让前后两次 measure 相互自洽。
+
+    例如 add_milk 会同时增加奶量和糖浆泵数，因为拿铁那一步是"加糖浆+倒奶"合并的。
+    """
     if step == "prepare_cup":
         plant.cup_ready = True
     elif step == "add_syrup":
@@ -97,6 +102,7 @@ class FaultPlan:
     VALID = {"ok", "fail", "unknown", "timeout"}
 
     def __init__(self, specs: list[str] | None = None) -> None:
+        """解析注入规格并排进队列；格式不对当场报错，不拖到运行中。"""
         self._q: dict[tuple[str, str], list[str]] = {}
         for spec in specs or []:
             parts = spec.split(":")
@@ -109,15 +115,20 @@ class FaultPlan:
             self._q.setdefault((port, step), []).extend([outcome] * times)
 
     def take(self, port: str, step: str) -> str:
+        """取出这一步该注入的结果；没有排到就返回 ok。"""
         q = self._q.get((port, step))
         return q.pop(0) if q else "ok"
 
     def remaining(self) -> int:
+        """还剩多少次注入没用掉，用于命令行提示。"""
         return sum(len(v) for v in self._q.values())
 
 
 class VlaMock:
+    """离线 VLA 替身：不执行真动作，只按故障计划返回受理结果。"""
+
     def __init__(self, plant: MockPlant, faults: FaultPlan, latency_ms: float = 50.0) -> None:
+        """记录收到的请求和已取消的 request_id，便于测试断言。"""
         self.plant = plant
         self.faults = faults
         self.latency_ms = latency_ms
@@ -125,9 +136,15 @@ class VlaMock:
         self._cancelled: set[str] = set()
 
     def status(self, timeout_s: float | None = None) -> RobotStatus:
+        """替身永远空闲。"""
         return RobotStatus(state="idle", meta={"source": "mock"})
 
     def infer(self, req: VlaRequest) -> VlaResult:
+        """按故障计划返回结果；正常时把动作效果写进模拟状态。
+
+        实现细节：先查是否已被取消，再按 ok/fail/timeout 分支返回，
+        这样测试可以精确模拟"请求已发出但会话被取消"的时序。
+        """
         self.requests.append(req)
         t0 = time.perf_counter()
         rid = req.request_id or f"vla-{req.step}-{int(t0 * 1e6)}"
@@ -168,36 +185,45 @@ class VlaMock:
         )
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
+        """记录已取消的请求；下次同 id 的 infer 会返回 cancelled。"""
         self._cancelled.add(request_id)
         return True
 
 
 class CameraMock:
+    """离线相机替身：返回固定帧，形状与真实相机一致。"""
+
     def __init__(self, plant: MockPlant) -> None:
+        """只需要共享的模拟状态，用来生成对应 measure。"""
         self.plant = plant
 
     def frame(self, step: str = "", timeout_s: float | None = None) -> Observation:
-        raw = _observation(self.plant, step=step)
-        return Observation(images=raw["images"], joints=raw["joints"], eef=raw["eef"],
-                           measurements=raw["measurements"], step=step, source="mock")
+        """返回一帧模拟观测；真实相机不可用时也返回同样的空壳结构。"""
+        return Observation(**_observation(self.plant, step=step))
 
 
 class NavMock:
+    """离线导航替身；单桌模式默认用不到。"""
+
     def __init__(self, plant: MockPlant, faults: FaultPlan, latency_ms: float = 50.0) -> None:
+        """和 VlaMock 一样支持按步骤注入故障。"""
         self.plant = plant
         self.faults = faults
         self.latency_ms = latency_ms
         self._cancelled: set[str] = set()
 
     def status(self, timeout_s: float | None = None) -> RobotStatus:
+        """替身永远空闲，并报告当前站点。"""
         return RobotStatus(state="idle", location=self.plant.station,
                            meta={"source": "mock"})
 
     def current_location(self, timeout_s: float | None = None) -> NavResult:
+        """直接返回模拟站点，不需要真的移动。"""
         return NavResult(ok=True, station=self.plant.station, pose=[0.0, 0.0, 0.0],
                          meta={"measure": {"station": self.plant.station}, "source": "mock"})
 
     def go_to(self, goal: NavGoal) -> NavResult:
+        """按故障计划返回；成功时把模拟站点改到目标。"""
         request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
         t0 = time.perf_counter()
         mode = self.faults.take("nav", goal.step)
@@ -223,6 +249,7 @@ class NavMock:
         )
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
+        """标记该次导航已取消。"""
         self._cancelled.add(request_id)
         return True
 
@@ -232,24 +259,29 @@ class LlmMock:
 
     def __init__(self, latency_ms: float = 50.0, recipes: dict[str, dict[str, Any]] | None = None,
                  drinks: dict[str, dict[str, Any]] | None = None) -> None:
+        """drinks 是饮品 YAML 目录；diagnoses 保留每次诊断入参，供测试断言。"""
         self.latency_ms = latency_ms
         self.recipes = recipes
         self.drinks = drinks or {}
         self.diagnoses: list[dict[str, Any]] = []
 
     def _sleep(self) -> None:
+        """统一模拟一次网络往返的延迟。"""
         time.sleep(self.latency_ms / 1000.0)
 
     def parse_recipe(self, text: str) -> dict[str, Any] | None:
+        """用本地规则解析订单，不调用任何模型。"""
         self._sleep()
         return parse_local_recipe(text, self.recipes, self.drinks)
 
     def diagnose(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """默认返回 retry；测试可以按 case 断言调用参数。"""
         self._sleep()
         self.diagnoses.append(dict(payload))
         return {"action": "retry", "case_id": payload.get("case_id", "default_failure"),
                 "reason": "mock diagnosis"}
 
     def verify_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """替身永远判"已完成"，让离线流程能一路走到底。"""
         self._sleep()
         return {"completed": True, "reason": "mock completion verifier"}

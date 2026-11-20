@@ -3,8 +3,8 @@ runtime:
   impl: remote
   impl_overrides: {nav: mock}   # 当前 scene 不调用导航；后续接入时改为 remote
   timeout_s: 5.0               # 单次远程调用超时（秒）
+  max_visual_polls_per_step: 0  # 0 表示持续识别直到完成；正整数为每步验收轮数上限。
   # 每步识图前的等待时间在 drinks/*.yaml 的 steps[].timeout_s 中修改。
-  # 等待后连续识别，成功才下一步；未完成不重发动作，无单步/整杯时限。
 
 # 场景和饮品目录，路径相对于本文件。
 scene_file: scene.yaml
@@ -12,15 +12,14 @@ drinks_dir: drinks
 
 # 各端口服务地址：vla、nav、camera、llm。
 services:
-  # Windows 用下面的局域网 VLA 地址和本地相机隧道。
-  # 工作站一键启动时使用本机 VLA，并通过有线网络直连 Orin 相机。
+  # Windows 通过交换机直连工作站 VLA 和 Orin 相机。工作站一键启动时使用本机 VLA。
   vla:
-    url: http://192.168.31.122:8001
+    url: http://192.168.0.3:8001
   nav:
     url: http://127.0.0.1:8002
   camera:
-    url: http://127.0.0.1:8003
-    # head 为顶部视角；需补充时改为 [head, stereo, torso]。
+    url: http://192.168.0.11:8003
+    # 单桌遥操启动检查要求只使用 head。
     views: [head]
   llm:
     # 更换多模态服务时，只需修改 url、model 和 api_key。

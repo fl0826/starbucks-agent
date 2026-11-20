@@ -11,16 +11,20 @@ import signal
 import sys
 import threading
 import time
-import urllib.request
+import traceback
+import uuid
 from collections import deque
 from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlsplit
 
-from .clients import build_ports
+import httpx
+
+from . import clients
 from .config import Config
-from .engine import Orchestrator
+from .engine import Orchestrator, configure_vision_log
 from .mock import FaultPlan
 from .plan import SKILLS
 from .state import Memory, Runtime
@@ -28,17 +32,24 @@ from .state import Memory, Runtime
 
 @dataclass
 class OrderJob:
+    """队列里的一张单：订单文字、杯号、状态和结果。"""
+
     order: str
     cup_id: str
     attempts: int = 0
-    status: str = "queued"
+    status: str = "queued"          # queued / making / completed / stopped / failed
     summary: dict[str, Any] | None = None
 
 
 class OrderScheduler:
-    """按杯次串行执行，最终失败时暂停后续杯次。"""
+    """按杯次串行执行，最终失败时暂停后续杯次。
+
+    一台机器人同一时刻只能做一杯，所以这里刻意不做并行；
+    将来多机器人时，把 run_cup 换成独立 worker 再开并行即可。
+    """
 
     def __init__(self, orchestrator: Orchestrator, config: Config) -> None:
+        """orchestrator 负责真正做一杯，config 提供重排和暂停策略。"""
         self.orchestrator = orchestrator
         self.config = config
         self.queue: deque[OrderJob] = deque()
@@ -48,6 +59,7 @@ class OrderScheduler:
         self.active_cup: str | None = None
 
     def submit(self, order: str, cup_id: str) -> OrderJob:
+        """把一张单加进队列；杯号重复直接报错，避免结果互相覆盖。"""
         if cup_id in self.jobs:
             raise ValueError(f"duplicate cup_id: {cup_id}")
         job = OrderJob(order=order, cup_id=cup_id)
@@ -69,23 +81,26 @@ class OrderScheduler:
             job.summary = summary
             if self.orchestrator.rt.stop_event.is_set() or summary.get("abort_reason") == "manual_stop":
                 job.status = "completed" if summary.get("ok") else "stopped"
-                self.results.append(summary)
+                self.paused = True
+            elif (summary.get("abort_reason") or "").startswith("visual_poll_limit_reached:"):
+                job.status = "stopped"
                 self.paused = True
             elif summary.get("ok"):
                 job.status = "completed"
-                self.results.append(summary)
             elif self.config.recovery_enabled and job.attempts <= self.config.order_retries:
                 job.status = "queued"
                 self.queue.appendleft(job)
             else:
                 job.status = "failed"
-                self.results.append(summary)
                 if self.config.pause_on_order_failure:
                     self.paused = True
+            if job.status != "queued":
+                self.results.append(summary)
             self.active_cup = None
         return list(self.results)
 
     def status(self, cup_id: str | None = None) -> dict[str, Any]:
+        """查询某杯或整个队列的状态，给网页轮询用。"""
         if cup_id is not None:
             job = self.jobs[cup_id]
             return {"cup": job.cup_id, "order": job.order, "status": job.status,
@@ -109,6 +124,11 @@ def _camera_views(value: Any) -> tuple[str, ...]:
 
 def _run_config(payload: dict[str, Any], config_path: str | None,
                 default_impl: str | None) -> Config:
+    """把网页/命令行传来的参数叠加到基准配置上。
+
+    优先级：请求显式指定 > 启动参数 --impl > YAML 配置。
+    这样同一个进程里可以临时用页面切换 mock/remote，不用改配置文件。
+    """
     base_cfg = Config.from_env(config_path)
     requested_impl = payload.get("impl") or default_impl
     ports = ("nav", "vla", "camera", "llm")
@@ -132,18 +152,25 @@ def _run_config(payload: dict[str, Any], config_path: str | None,
 def run_orders(payload: dict[str, Any], *, config_path: str | None = None,
                default_impl: str | None = None, memory_path: str | None = None,
                output_dir: str | None = None,
-               stop_event: threading.Event | None = None) -> dict[str, Any]:
+               stop_event: threading.Event | None = None,
+               on_progress: Callable[[dict], None] | None = None, run_id: str | None = None) -> dict[str, Any]:
     """组装运行环境并执行杯次；网页与 CLI 共用此入口。"""
     cfg = _run_config(payload, config_path, default_impl)
+    order = str(payload.get("order", "拿铁"))
+    cups = max(1, min(int(payload.get("cups", 1)), 20))
     faults = FaultPlan(payload.get("inject", []))
     memory = Memory(memory_path)
     stop_event = stop_event if stop_event is not None else threading.Event()
-    rt = Runtime(cfg=cfg, ports=build_ports(cfg, faults=faults), memory=memory,
+    rt = Runtime(cfg=cfg, ports=clients.build_ports(cfg, faults=faults), memory=memory,
                  stop_event=stop_event)
-    orch = Orchestrator(rt)
+
+    def report(snapshot: dict) -> None:
+        """在进度快照上补齐订单信息，再转给网页。"""
+        on_progress({**snapshot, "order": order, "cups": cups,
+                     "cup_number": int(snapshot["cup"].removeprefix("cup"))})
+
+    orch = Orchestrator(rt, report if on_progress else None, run_id=run_id)
     scheduler = OrderScheduler(orch, cfg)
-    order = str(payload.get("order", "拿铁"))
-    cups = max(1, min(int(payload.get("cups", 1)), 20))
     for i in range(1, cups + 1):
         scheduler.submit(order, f"cup{i:03d}")
     try:
@@ -169,25 +196,73 @@ def run_orders(payload: dict[str, Any], *, config_path: str | None = None,
     }
 
 
+def _exception_diagnostic(exc: BaseException) -> str:
+    """只记录异常类型、固定提示和代码位置，异常原文可能带有请求内容或凭据。"""
+    parts = []
+    seen = set()
+    error: BaseException | None = exc
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        label = type(error).__name__
+        if isinstance(error, ImportError) and "socksio" in str(error).lower():
+            label += "（缺少 SOCKS 代理依赖 socksio）"
+        elif isinstance(error, httpx.InvalidURL):
+            label += ("（URL 端口格式无效）" if str(error).startswith("Invalid port:")
+                      else "（请检查模型服务 URL 的协议、主机和端口）")
+        elif isinstance(error, json.JSONDecodeError):
+            label += f"（JSON 第 {error.lineno} 行，第 {error.colno} 列）"
+        elif isinstance(error, OSError) and isinstance(error.errno, int):
+            label += f" errno={error.errno}"
+        locations = [f"{Path(frame.f_code.co_filename).name}:{line} ({frame.f_code.co_name})"
+                     for frame, line in traceback.walk_tb(error.__traceback__)]
+        parts.append(" -> ".join([label, *locations]))
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return " | caused by ".join(parts)
+
+
 class Handler(BaseHTTPRequestHandler):
+    """下单页和状态接口的 HTTP 处理器。
+
+    类属性即进程级共享状态：运行锁保证一次只有一张单在跑，
+    progress/result 让网页在请求断开后仍能拿到进度和最终结果。
+    """
+
     config_path: str | None = None
     default_impl: str | None = None
     run_lock = threading.Lock()
     control_lock = threading.Lock()
     active_stop_event: threading.Event | None = None
+    run_id: str | None = None
+    progress: dict | None = None
+    result: dict | None = None
 
     @classmethod
-    def run_status(cls) -> dict[str, bool]:
+    def run_status(cls, known_result: str | None = None) -> dict:
+        """当前运行快照：在跑吗、停到哪一步、结果是什么。
+
+        known_result 传入网页已知的 run_id，用来避免重复下发同一份结果。
+        """
         with cls.control_lock:
             event = cls.active_stop_event
-            return {"running": event is not None,
-                    "stopping": event is not None and event.is_set()}
+            snapshot = {"running": event is not None, "stopping": event is not None and event.is_set(),
+                        "run_id": cls.run_id, "progress": cls.progress}
+            if not known_result or known_result != cls.run_id:
+                snapshot["result"] = cls.result
+            return snapshot
+
+    @classmethod
+    def publish(cls, snapshot: dict) -> None:
+        """engine 每推进一步就调这里，把进度存进共享状态供网页轮询。"""
+        with cls.control_lock:
+            cls.progress = snapshot
 
     @classmethod
     def config(cls) -> Config:
+        """按启动参数读一份配置，用于 /api/meta、/api/health 和启动检查。"""
         return _run_config({}, cls.config_path, cls.default_impl)
 
     def _json(self, status: int, value: Any) -> None:
+        """统一的 JSON 应答；带 no-store，避免浏览器缓存状态接口。"""
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -197,16 +272,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path == "/api/status":
-            self._json(200, {"ok": True, **self.run_status()})
+        """四个只读接口：状态、元数据、健康检查、下单页。"""
+        url = urlsplit(self.path)
+        if url.path == "/api/status":
+            known = parse_qs(url.query).get("known_result", [None])[0]
+            self._json(200, {"ok": True, **self.run_status(known)})
             return
         if self.path == "/api/meta":
             cfg = self.config()
             steps = set(cfg.workflow or (() if cfg.drinks else SKILLS))
             orders = set(cfg.recipes) if not cfg.drinks else set()
             drinks = []
-            for drink in cfg.drinks.values():
-                drink_id = str(drink.get("id", ""))
+            for drink_id, drink in cfg.drinks.items():
                 drink_name = str(drink.get("name", drink_id))
                 orders.add(drink_name)
                 drinks.append({
@@ -225,6 +302,7 @@ class Handler(BaseHTTPRequestHandler):
                 "runtime": {
                     "navigation_enabled": cfg.navigation_enabled,
                     "step_timeout_s": cfg.step_timeout_s,
+                    "max_visual_polls_per_step": cfg.max_visual_polls_per_step,
                     "nav_timeout_s": cfg.nav_timeout_s,
                     "step_timeouts": cfg.step_timeouts,
                     "nav_timeouts": cfg.nav_timeouts,
@@ -252,6 +330,11 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:  # noqa: N802
+        """/api/stop 请求停止，/api/run 开始做单。
+
+        /api/run 用非阻塞锁：抢不到直接返回 409，
+        避免两个网页同时操作同一台机器人。
+        """
         cls = type(self)
         if self.path == "/api/stop":
             # 兼容携带 {} 的客户端，消费请求体后再关闭 HTTP/1.0 连接。
@@ -276,34 +359,49 @@ class Handler(BaseHTTPRequestHandler):
             if accepted:
                 event = threading.Event()
                 cls.active_stop_event = event
+                cls.run_id = uuid.uuid4().hex
+                cls.progress = cls.result = None
         if not accepted:
             self._json(409, {"ok": False, "error": "agent_busy"})
             return
+        code, response = 400, {"ok": False, "error": "订单意外中断"}
         try:
             size = int(self.headers.get("Content-Length", "0"))
             payload = json.loads(self.rfile.read(size) or b"{}")
-            self._json(200, run_orders(
+            response = run_orders(
                 payload, config_path=self.config_path, default_impl=self.default_impl,
-                stop_event=event,
-            ))
-        except Exception as exc:  # noqa: BLE001 - debug API returns a readable error
-            self._json(400, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                stop_event=event, on_progress=cls.publish, run_id=cls.run_id,
+            )
+            code = 200
+        except Exception as exc:
+            print(f"[agent] /api/run run_id={cls.run_id} {_exception_diagnostic(exc)}",
+                  file=sys.stderr, flush=True)
+            response["run_id"] = cls.run_id
+            response["error"] = f"订单执行异常（{type(exc).__name__}），可凭运行编号 {cls.run_id} 查询服务日志。"
         finally:
             with cls.control_lock:
+                cls.result = response
                 cls.active_stop_event = None
                 cls.run_lock.release()
+        try:
+            self._json(code, response)
+        except ConnectionError:
+            pass  # 运行中刷新会断开原请求，最终结果仍可从 /api/status 获取。
 
     def log_message(self, fmt: str, *args: object) -> None:
+        """把访问日志前缀统一成 [agent]，方便和其它服务日志区分。"""
         print(f"[agent] {self.address_string()} - {fmt % args}")
 
 
 def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
     """单桌遥操启动前只读检查，不发送订单或调用视觉模型。"""
     def read(base: str, path: str) -> dict:
-        with urllib.request.urlopen(base.rstrip("/") + path, timeout=cfg.timeout_s) as response:
+        """读一个 JSON 接口；启动检查只读，不触发任何动作。"""
+        with clients.open_robot_url(base.rstrip("/") + path, timeout=cfg.timeout_s) as response:
             return json.load(response)
 
     def head_frame() -> int:
+        """取一帧 head 图，返回时间戳；顺便校验图像非空、格式正确。"""
         obs = read(cfg.endpoints.camera, "/frame?camera=head")["observation"]
         images = obs["images"]
         if set(images) != {"head"}:
@@ -314,8 +412,7 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
         return int(obs["timestamp_ms"])
 
     problems = []
-    ports = {p: cfg.impl_for(p) for p in ("vla", "camera", "llm")}
-    if (any(v != "remote" for v in ports.values()) or cfg.navigation_enabled or
+    if (any(cfg.impl_for(port) != "remote" for port in ("vla", "camera", "llm")) or cfg.navigation_enabled or
             cfg.camera_views != ("head",) or cfg.recovery_enabled or not cfg.drinks):
         problems.append("请检查配置：VLA/相机/LLM 应为 remote、仅 head、单桌不导航、恢复关闭，并有饮品配方。")
     try:
@@ -341,22 +438,33 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
         key = getpass.getpass("请输入视觉模型 API 密钥（仅本进程使用）：").strip()
         if key:
             os.environ["COFFEE_LLM_API_KEY"] = key
+            cfg = replace(cfg, llm_api_key=key)
     if not key:
         problems.append("缺少视觉模型 API 密钥，请设置 COFFEE_LLM_API_KEY。")
-    else:
-        print(f"已配置视觉模型 {cfg.llm_model} 和 API 密钥（启动检查未调用模型）")
+    elif cfg.impl_for("llm") == "remote":
+        try:
+            clients.LlmRemote.from_config(cfg).close()
+        except Exception as exc:
+            problems.append(f"视觉模型客户端初始化或关闭失败：{_exception_diagnostic(exc)}")
+        else:
+            print(f"视觉模型 {cfg.llm_model} 客户端已初始化并关闭（启动检查未调用模型）")
     for problem in problems:
         print(problem, file=sys.stderr)
     return not problems
 
 
 def _exit_if_idle(signum, frame) -> None:
+    """收到 SIGUSR1 时优雅退出；仍有订单在跑就先不退出。
+
+    用运行锁判断"是否空闲"，保证不会在一杯做到一半时把进程杀掉。
+    """
     # 与 /api/run 共用锁。仍有订单时忽略停机请求，空闲时先封住入口再退出。
     if Handler.run_lock.acquire(blocking=False):
         raise SystemExit(0)
 
 
 def main() -> None:
+    """网页模式入口：可选先跑启动检查，再拉起 HTTP 服务。"""
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if hasattr(sys.stderr, "reconfigure"):
@@ -366,7 +474,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--config", default=None, help="YAML 配置文件路径")
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="只检查单桌遥操配置、VLA 和 head 相机")
+    mode.add_argument("--check", action="store_true", help="检查单桌遥操配置、VLA、head 相机和本地视觉模型客户端")
     mode.add_argument("--teleop", action="store_true", help="通过单桌遥操检查后启动网页")
     ap.add_argument("--impl", choices=("mock", "remote"), default=None,
                     help="覆盖所有端口实现")
@@ -379,6 +487,7 @@ def main() -> None:
         if args.check:
             return
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    configure_vision_log()
     if hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, _exit_if_idle)
     print(f"Agent UI: http://{args.host}:{args.port}")
@@ -391,6 +500,7 @@ def main() -> None:
 
 
 def _print_cup(summary: dict) -> None:
+    """把一杯的步骤账本打成人能看的表格。"""
     print(f"\n=== cup {summary['cup']}  ({summary['order']}) ===")
     print(f"{'step':<16} {'station':<16} {'verdict':<9} {'try':>4} {'ms':>9}  degraded")
     for s in summary["steps"]:
@@ -403,12 +513,17 @@ def _print_cup(summary: dict) -> None:
 
 
 def cli_main(argv: list[str] | None = None) -> int:
+    """命令行入口：跑完返回退出码，0 表示这一批全部成功。
+
+    Ctrl+C 不直接中断执行，而是设置 stop_event，
+    让 engine 有机会取消远端会话、写完账本再退出。
+    """
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
     ap = argparse.ArgumentParser(prog="starbucks_agent")
     ap.add_argument("--cups", type=int, default=1, help="连续做几杯，范围 1–20")
-    ap.add_argument("--order", default="拿铁", help="订单文本，交给 LLM 解析配方")
+    ap.add_argument("--order", default="拿铁", help="订单文本，用于识别饮品和规格")
     ap.add_argument("--inject", action="append", default=[],
                     metavar="STEP:PORT:OUTCOME[:N]",
                     help="注入故障，如 prepare_cup:vla:fail:1")
@@ -422,6 +537,7 @@ def cli_main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default="runs", help="账本输出目录")
     ap.add_argument("--json", action="store_true", help="以 JSON 输出")
     args = ap.parse_args(argv)
+    configure_vision_log()
 
     payload = {"order": args.order, "cups": args.cups, "inject": args.inject}
     for key, value in (("impl", args.impl), ("latency_ms", args.latency),
@@ -431,6 +547,7 @@ def cli_main(argv: list[str] | None = None) -> int:
     stop_event = threading.Event()
 
     def request_stop(signum, frame) -> None:
+        """Ctrl+C 只置停止标志，真正的清理交给 engine 做完当前会话。"""
         if not stop_event.is_set():
             print("\n正在停止 Agent 流程；遥操机器人的停止请在机器人侧操作。", file=sys.stderr)
         stop_event.set()
@@ -455,8 +572,6 @@ def cli_main(argv: list[str] | None = None) -> int:
         print(f"\n{ok}/{len(all_summaries)} cups ok"
               + (f"  (fault injections left: {result['faults_remaining']})" if result["faults_remaining"] else ""))
     return 0 if result["ok"] else 1
-
-
 
 if __name__ == "__main__":
     main()

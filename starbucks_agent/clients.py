@@ -18,36 +18,51 @@ from PIL import Image, ImageDraw
 from .config import Config
 from .mock import CameraMock, FaultPlan, LlmMock, MockPlant, NavMock, VlaMock
 from .plan import parse_local_recipe
-from .state import NavGoal, NavResult, Observation, Ports, RobotStatus, VlaRequest, VlaResult
+from .state import (
+    MAX_AUXILIARY_FRAMES, NavGoal, NavResult, Observation, Ports, RobotStatus, VlaRequest, VlaResult,
+)
+
+# 相机、VLA 和导航位于机器人局域网。
+open_robot_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
 class _Http:
+    """基于标准库的极简 JSON 客户端，用于 VLA / 导航 / 相机这些内网服务。
+
+    内网直连，不走系统代理，也不重试：超时由上层 watchdog 决定。
+    """
+
     def __init__(self, base: str, timeout_s: float) -> None:
+        """base 是服务根地址，末尾斜杠会被去掉，方便后面直接拼路径。"""
         self.base = base.rstrip("/")
         self.timeout_s = timeout_s
 
     def post(self, path: str, payload: dict[str, Any], *, timeout_s: float | None = None) -> dict[str, Any]:
+        """POST 一个 JSON，返回解析后的 JSON。"""
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             self.base + path, data=body,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        with open_robot_url(req, timeout=timeout_s or self.timeout_s) as resp:
+            return json.load(resp)
 
     def get(self, path: str, *, timeout_s: float | None = None) -> dict[str, Any]:
-        with urllib.request.urlopen(self.base + path, timeout=timeout_s or self.timeout_s) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        """GET 一个 JSON。"""
+        with open_robot_url(self.base + path, timeout=timeout_s or self.timeout_s) as resp:
+            return json.load(resp)
 
 
 class _RobotRemote:
     """导航和 VLA 共用的状态查询和会话取消。"""
 
     def __init__(self, base: str, timeout_s: float) -> None:
+        """base 是服务根地址，如 http://192.168.0.3:8001。"""
         self.http = _Http(base, timeout_s)
 
     def status(self, timeout_s: float | None = None) -> RobotStatus:
+        """查询服务是否空闲；用于下发前预检，避免忙时重复派单。"""
         try:
             body = self.http.get("/status", timeout_s=timeout_s)
             return RobotStatus(
@@ -61,6 +76,7 @@ class _RobotRemote:
             return RobotStatus(state="error", error=f"transport:{type(exc).__name__}")
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
+        """取消一次会话；超时设得很短，因为取消本身不该阻塞主流程。"""
         try:
             body = self.http.post(
                 "/cancel", {"request_id": request_id, "cancel_token": cancel_token},
@@ -72,7 +88,14 @@ class _RobotRemote:
 
 
 class VlaRemote(_RobotRemote):
+    """真实 VLA/遥操服务：只负责把指令递过去，不判断动作是否完成。"""
+
     def infer(self, req: VlaRequest) -> VlaResult:
+        """下发一条子任务指令。
+
+        注意：这里的 HTTP 超时只限制「等应答」的时间，不限制物理动作的时长；
+        动作做多久由遥操员决定，完成与否由视觉验收判断。
+        """
         request_id = req.request_id or f"vla-{uuid.uuid4().hex}"
         payload = {
             "step": req.step,
@@ -103,11 +126,19 @@ class VlaRemote(_RobotRemote):
 
 
 class CameraRemote:
+    """真实相机服务：从 Orin 上的桥接服务取最新一帧。"""
+
     def __init__(self, base: str, timeout_s: float, views: tuple[str, ...] = ("head",)) -> None:
+        """views 决定取哪几路画面；单桌遥操只要 head。"""
         self.http = _Http(base, timeout_s)
         self.views = tuple(view for view in views if view)
 
     def frame(self, step: str = "", timeout_s: float | None = None) -> Observation:
+        """取一帧；取不到时返回 source="unavailable"，由上层决定重试还是中止。
+
+        timestamp_ms 很重要：engine 靠它判断"是不是新的一帧"，
+        避免同一张图反复送给视觉模型、白花 API 费用。
+        """
         try:
             path = "/frame?step=" + urllib.parse.quote(step)
             if self.views:
@@ -129,7 +160,10 @@ class CameraRemote:
 
 
 class NavRemote(_RobotRemote):
+    """真实导航服务；单桌模式下默认不启用。"""
+
     def current_location(self, timeout_s: float | None = None) -> NavResult:
+        """读取当前位置，用来判断这一杯要不要移动。"""
         try:
             body = self.http.get("/location", timeout_s=timeout_s)
             meta = dict(body.get("meta", {}))
@@ -149,6 +183,10 @@ class NavRemote(_RobotRemote):
                              meta={"failure_case": failure_case})
 
     def go_to(self, goal: NavGoal) -> NavResult:
+        """导航到目标站点。
+
+        请求里带 deadline_ms（绝对时间戳），剩余时间按它算，避免多段等待叠加超时。
+        """
         request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
         deadline = goal.deadline_ms or int(time.time() * 1000) + int(self.http.timeout_s * 1000)
         t0 = time.perf_counter()
@@ -187,50 +225,82 @@ class _LlmHttp:
     """复用 LLM 的 HTTPS 连接，避免每张图重新建立 TLS 连接。"""
 
     def __init__(self, base: str, timeout_s: float, headers: dict[str, str] | None) -> None:
-        self.base = base.rstrip("/")
-        self.client = httpx.Client(headers=headers, timeout=timeout_s)
+        """校验端点必须是完整的 HTTP(S) 地址，并禁用系统代理（trust_env=False）。
+
+        禁用代理很重要：视觉模型走公网，机器人服务走内网，
+        如果沿用系统代理设置，内网请求会被错误地绕出去。
+        """
+        endpoint = httpx.URL(base)
+        if endpoint.scheme not in {"http", "https"} or not endpoint.host:
+            raise httpx.InvalidURL("LLM endpoint requires an absolute HTTP(S) URL")
+        self.client = httpx.Client(base_url=endpoint, headers=headers, timeout=timeout_s, trust_env=False)
 
     def post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """发一次 JSON 请求；把 httpx 异常统一成 URLError，方便上层统一catch。"""
         try:
-            response = self.client.post(self.base + path, json=payload)
+            response = self.client.post(path, json=payload)
             response.raise_for_status()
             return response.json()
         except httpx.HTTPError as exc:
             raise urllib.error.URLError(type(exc).__name__) from exc
 
     def close(self) -> None:
+        """关闭连接池；每单结束由 app 调用。"""
         self.client.close()
 
 
 class LlmRemote:
+    """多模态模型客户端（OpenAI 兼容的 /chat/completions）。
+
+    三个用途共用一个连接：解析订单、异常诊断、视觉验收。
+    """
+
     def __init__(self, base: str, timeout_s: float, api_key: str = "",
                  model: str = "", recipes: dict[str, dict[str, Any]] | None = None,
                  drinks: dict[str, dict[str, Any]] | None = None) -> None:
+        """recipes 是旧版平面目录（兼容用），drinks 是饮品 YAML 目录（主路径）。"""
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
-        self.http = _LlmHttp(base, timeout_s, headers=headers)
         self._deepseek = urllib.parse.urlparse(base).hostname == "api.deepseek.com"
+        self.http = _LlmHttp(base, timeout_s, headers=headers)
         self.model = model
         self.recipes = recipes or {}
         self.drinks = drinks or {}
 
+    @classmethod
+    def from_config(cls, cfg: Config) -> LlmRemote:
+        """按全局配置构造；便于命令行和测试复用同一套参数。"""
+        return cls(cfg.endpoints.llm, cfg.timeout_s, cfg.llm_api_key, cfg.llm_model,
+                   cfg.recipes, cfg.drinks)
+
     def close(self) -> None:
+        """释放连接池。"""
         self.http.close()
 
     def parse_recipe(self, text: str) -> dict[str, Any] | None:
+        """让模型把订单文字解析成结构化选项。
+
+        只让模型做「抽取」，不让它算配方——数量和步骤一律由 YAML 决定。
+        调用失败时回退到本地文字解析，保证没有网络也能接单。
+        """
+        menu = {drink_id: [drink.get("name", drink_id), *drink.get("aliases", [])]
+                for drink_id, drink in self.drinks.items()}
         try:
             return self._chat_json(
-                system=("你是咖啡订单解析器。只提取用户明确说出的饮品和规格，"
-                        "严格返回 JSON，不要解释："
-                        "{\"drink_id\":\"latte或americano\",\"size\":\"small/medium/large\","
-                        "\"sweetness\":\"none/3/5/7/standard/full\","
-                        "\"serving\":\"hot/none/less/standard/extra\"}。"
-                        "没有明确说出的字段不要猜，省略即可。"),
+                system=("你是咖啡订单解析器。只输出 JSON 对象，省略用户没有明确指定的字段。"
+                        "drink_id 使用菜单中与订单匹配的 ID，size 可选 small/medium/large，"
+                        "sweetness 可选 none/3/5/7/standard/full，serving 可选 hot/none/less/standard/extra。"
+                        f"饮品菜单（ID 对应名称和别名）：{json.dumps(menu, ensure_ascii=False)}。"),
                 text=text,
             )
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             return parse_local_recipe(text, self.recipes, self.drinks)
 
     def diagnose(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """异常诊断：让模型从 allowed_actions 里挑一个动作。
+
+        模型不能自己生成机器人动作，只能选「重试 / 重新观察 / 人工 / 中止」；
+        选完还要由 engine 再校验一遍是否在白名单里。
+        """
         try:
             return self._chat_json(
                 system=("你是机器人咖啡异常诊断器。只能从 allowed_actions 中选择一个 action，"
@@ -253,6 +323,10 @@ class LlmRemote:
 
     @staticmethod
     def _image_content(observation: dict[str, Any]) -> list[dict[str, Any]]:
+        """把观测里的图片转成 API 要求的 image_url 结构。
+
+        兼容三种来源：http 链接、data: 前缀的完整串、以及裸 base64（自动补前缀）。
+        """
         content: list[dict[str, Any]] = []
         for value in (observation or {}).get("images", {}).values():
             if isinstance(value, dict):
@@ -267,6 +341,11 @@ class LlmRemote:
     def _chat_json(self, *, system: str, text: str,
                    observation: dict[str, Any] | None = None,
                    max_tokens: int | None = None) -> dict[str, Any]:
+        """发一次 chat/completions 并解析出 JSON。
+
+        temperature 固定 0：验收和诊断都要求可复现，不要随机性。
+        返回值不是 JSON 对象时抛异常，由各调用方决定兜底方式。
+        """
         content: list[dict[str, Any]] = [{"type": "text", "text": text}]
         content.extend(self._image_content(observation or {}))
         request = {
@@ -295,6 +374,7 @@ class LlmRemote:
 
     @staticmethod
     def _evidence_view(payload: dict[str, Any]) -> dict[str, Any]:
+        """上方放当前帧，下方最多四格，成功示例与上一轮验收帧共用第四格。"""
         observation = payload.get("observation", {})
         history, example = payload.get("history", []), payload.get("success_example")
         if not history and not example:
@@ -305,39 +385,54 @@ class LlmRemote:
             raise ValueError("head_frame_missing")
         tiles = list(history)
         if example:
-            tiles.append(("EXAMPLE (not this cup)", None))
+            tiles = tiles[:MAX_AUXILIARY_FRAMES - 1]
+            tiles.append(("EXAMPLE - reference only", None))
+        else:
+            tiles = tiles[-MAX_AUXILIARY_FRAMES:]
         with Image.open(io.BytesIO(base64.b64decode(current.split(",", 1)[-1], validate=True))) as img:
             img.thumbnail((1280, 720))
             current_image = img.convert("RGB")
-        cols = min(4, len(tiles))
         offset = 24 + current_image.height
-        sheet = Image.new("RGB", (max(current_image.width, cols * 320),
-                                  offset + ((len(tiles) + cols - 1) // cols) * 204), "white")
+        sheet = Image.new("RGB", (max(current_image.width, len(tiles) * 320), offset + 204), "white")
         draw = ImageDraw.Draw(sheet)
-        draw.text((4, 4), "NOW - current cup", fill="black")
+        draw.text((4, 4), "NOW - LATEST FRAME", fill="black")
         sheet.paste(current_image, (0, 24))
         for i, (label, data) in enumerate(tiles):
             source = io.BytesIO(base64.b64decode(data.split(",", 1)[-1], validate=True)) if data is not None else example
             with Image.open(source) as img:
                 img.thumbnail((320, 180))
-                x, y = i % cols * 320, offset + i // cols * 204
-                sheet.paste(img.convert("RGB"), (x, y + 24))
-                draw.text((x + 4, y + 4), label, fill="black")
+                x = i * 320
+                sheet.paste(img.convert("RGB"), (x, offset + 24))
+                # 标签自带秒数（如 "PAST 12s"），模型能据此判断采样间隔。
+                caption = label
+                draw.text((x + 4, offset + 4), caption, fill="black")
         buf = io.BytesIO()
         sheet.save(buf, format="JPEG", quality=78)
         encoded = base64.b64encode(buf.getvalue()).decode("ascii")
         return {"images": {"head": "data:image/jpeg;base64," + encoded}}
 
     def verify_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """视觉验收：这一步的动作现在结束了没有。
+
+        判定只看 NOW 大图；PAST 只用来辅助确认"确实做过这个动作"，
+        避免模型因为历史帧里还在操作就判未完成。
+
+        返回 {"completed": bool}；没有图时直接返回 camera_image_unavailable，
+        不会拿空图去调模型。
+        """
         if not self._image_content(payload.get("observation", {})):
             return {"completed": False, "reason": "camera_image_unavailable"}
         try:
             return self._chat_json(
-                system=("验收本杯的当前指令，跟踪同一目标饮用杯，区分饮用杯和接浓缩的小杯。"
-                        "单图是此刻；如为拼图，上方 NOW 才是此刻，BEFORE 是指令下发前，DURING/POLL 是本步较早画面，"
-                        "EXAMPLE 是另一杯的完成示意，绝不是本杯的证据。缺少的时刻不可脑补。"
-                        "按判据逐项检查动作证据和最终状态，仍在操作、对象不明、遮挡或缺证都返回"
-                        " {\"completed\":false}；全部有证据才返回 {\"completed\":true}。只输出 JSON。"),
+                system=("上方大图 NOW 是本轮拍到的最后一帧，代表现在。以这张图和 completion_check 判断动作现在是否已结束。"
+                        "下方 PAST 小图全部拍在 NOW 之前，从左到右由早到晚，仅辅助确认目标和做过的动作。"
+                        "每张小图上方的 PAST Ns 表示它拍摄于本步开始后的第 N 秒；"
+                        "相邻两格的间隔不一定相同，不要把它们的间隔当成等间隔连续画面。"
+                        "即使 PAST 里还在操作，也要用 NOW 判断动作现在是否已经收尾。"
+                        "如有 EXAMPLE，它是参考示例。若只有单图，按当前画面判断。"
+                        "看目标位置、容器姿态和手部动作即可，无需看清文字、液流或精确用量。"
+                        "NOW 已显示本步结果，或历史显示做过本步动作且 NOW 显示动作已结束，返回 {\"completed\":true}。"
+                        "动作仍在进行、看错对象，或画面无法区分已做和未做，返回 {\"completed\":false}。只输出 JSON。"),
                 text=json.dumps({
                     "instruction": payload.get("instruction"),
                     "completion_check": payload.get("completion_check", ""),
@@ -350,20 +445,26 @@ class LlmRemote:
 
 
 class _Counting:
-    """统计端口调用次数。"""
+    """给端口套一层调用计数，用于账本里的 calls 统计。
+
+    frame / status / current_location / close 不计数：
+    它们是轮询类的轻量调用，算进去会让「这杯用了几次推理」失去意义。
+    """
 
     def __init__(self, inner: Any) -> None:
-        object.__setattr__(self, "inner", inner)
-        object.__setattr__(self, "calls", 0)
+        """包住真实端口，调用时累加计数。"""
+        self.inner = inner
+        self.calls = 0
 
     def __getattr__(self, name: str):
+        """转发任意方法；只对「有代价的调用」计数。"""
         target = getattr(self.inner, name)
-        if not callable(target):
+        if not callable(target) or name in {"frame", "status", "current_location", "close"}:
             return target
 
         def wrapper(*args, **kwargs):
-            if name not in {"frame", "status", "current_location", "close"}:
-                object.__setattr__(self, "calls", self.calls + 1)
+            """真正被调用的替身：先计数再转发。"""
+            self.calls += 1
             return target(*args, **kwargs)
 
         return wrapper
@@ -376,23 +477,15 @@ def build_ports(cfg: Config, plant: MockPlant | None = None,
     faults = faults or FaultPlan()
     lat = cfg.mock_latency_ms
 
-    def pick(name: str, mock_factory, remote_factory):
-        return mock_factory() if cfg.impl_for(name) == "mock" else remote_factory()
-
+    vla = (VlaMock(plant, faults, lat) if cfg.impl_for("vla") == "mock"
+           else VlaRemote(cfg.endpoints.vla, cfg.timeout_s))
+    nav = (NavMock(plant, faults, lat) if cfg.impl_for("nav") == "mock"
+           else NavRemote(cfg.endpoints.nav, cfg.timeout_s))
+    camera = (CameraMock(plant) if cfg.impl_for("camera") == "mock"
+              else CameraRemote(cfg.endpoints.camera, cfg.timeout_s, cfg.camera_views))
+    llm = (LlmMock(lat, cfg.recipes, cfg.drinks) if cfg.impl_for("llm") == "mock"
+           else LlmRemote.from_config(cfg))
     return Ports(
-        vla=_Counting(pick("vla",
-                           lambda: VlaMock(plant, faults, lat),
-                           lambda: VlaRemote(cfg.endpoints.vla, cfg.timeout_s))),
-        nav=_Counting(pick("nav",
-                           lambda: NavMock(plant, faults, lat),
-                           lambda: NavRemote(cfg.endpoints.nav, cfg.timeout_s))),
-        camera=_Counting(pick("camera",
-                             lambda: CameraMock(plant),
-                             lambda: CameraRemote(cfg.endpoints.camera, cfg.timeout_s, cfg.camera_views))),
-        llm=_Counting(pick("llm",
-                           lambda: LlmMock(lat, cfg.recipes, cfg.drinks),
-                           lambda: LlmRemote(
-                               cfg.endpoints.llm, cfg.timeout_s, cfg.llm_api_key,
-                               cfg.llm_model, cfg.recipes, cfg.drinks))),
-        plant=plant,
+        vla=_Counting(vla), nav=_Counting(nav), camera=_Counting(camera),
+        llm=_Counting(llm), plant=plant,
     )

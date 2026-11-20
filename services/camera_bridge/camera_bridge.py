@@ -24,7 +24,14 @@ DEFAULT_TOPICS: dict[str, str] = {
 
 
 class CameraNode(Node):
+    """订阅 ROS 2 压缩图像，只保留每一路的最新一帧。
+
+    不缓存历史帧——Agent 需要历史时会自己多次来取，
+    这样桥接服务的内存占用是恒定的。
+    """
+
     def __init__(self, topics: dict[str, str]) -> None:
+        """topics 是「视角名 → ROS 话题」的映射，如 head / left_wrist。"""
         super().__init__("starbucks_camera_bridge")
         self._lock = threading.Lock()
         self._frames: dict[str, tuple[bytes, str, int]] = {}
@@ -38,6 +45,10 @@ class CameraNode(Node):
             )
 
     def _on_image(self, name: str, msg: CompressedImage) -> None:
+        """收到一帧就覆盖该视角的缓存，并打上本机时间戳。
+
+        时间戳是给 Agent 判断"是不是新帧"用的，避免把同一张图重复送去识别。
+        """
         with self._lock:
             self._frames[name] = (
                 bytes(msg.data),
@@ -46,6 +57,10 @@ class CameraNode(Node):
             )
 
     def snapshots(self, selected: str = "") -> dict[str, tuple[bytes, str, int]]:
+        """取指定视角的最新帧；selected 为空表示全部。
+
+        返回 {视角名: (图像字节, 格式, 时间戳毫秒)}。
+        """
         with self._lock:
             if selected:
                 names = [name.strip() for name in selected.split(",") if name.strip()]
@@ -57,6 +72,7 @@ class CameraNode(Node):
             return dict(self._frames)
 
     def topic_names(self) -> dict[str, str]:
+        """暴露当前订阅的话题，方便 /health 排查配置。"""
         return dict(self._topics)
 
 
@@ -64,20 +80,28 @@ CAMERA: CameraNode
 
 
 def _mime(fmt: str) -> str:
+    """把 ROS 里的图像格式转成 MIME 类型。"""
     return "image/jpeg" if fmt.lower() in {"jpeg", "jpg"} else f"image/{fmt}"
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _json(self, status: int, body: dict[str, Any]) -> None:
-        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    """对 Agent 暴露 /health、/frame（JSON）和 /image.jpg（单图）。"""
+
+    def _send(self, status: int, content_type: str, raw: bytes) -> None:
+        """发一段原始字节，统一 no-store。"""
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
 
+    def _json(self, status: int, body: dict[str, Any]) -> None:
+        """以 JSON 形式应答。"""
+        self._send(status, "application/json; charset=utf-8", json.dumps(body, ensure_ascii=False).encode("utf-8"))
+
     def do_GET(self) -> None:
+        """三种读法：健康检查、单图（浏览器预览）、JSON 帧（Agent 用）。"""
         url = urlparse(self.path)
         path = url.path
         selected = parse_qs(url.query).get("camera", [""])[0]
@@ -92,23 +116,14 @@ class Handler(BaseHTTPRequestHandler):
                 "topics": CAMERA.topic_names(),
             })
             return
-        if path == "/image.jpg":
+        if path in {"/image.jpg", "/frame"}:
             frames = CAMERA.snapshots(selected)
             if not frames:
                 self._json(503, {"ok": False, "error": "frame_not_ready", "camera": selected})
                 return
-            image, _, _ = next(iter(frames.values()))
-            self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Content-Length", str(len(image)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(image)
-            return
-        if path == "/frame":
-            frames = CAMERA.snapshots(selected)
-            if not frames:
-                self._json(503, {"ok": False, "error": "frame_not_ready", "camera": selected})
+            if path == "/image.jpg":
+                image, _, _ = next(iter(frames.values()))
+                self._send(200, "image/jpeg", image)
                 return
             images: dict[str, str] = {}
             timestamps: dict[str, int] = {}
@@ -162,19 +177,19 @@ async function preview(img) {{
 }}
 document.querySelectorAll('img[data-camera]').forEach(preview);
 </script>""".encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(html)))
-            self.end_headers()
-            self.wfile.write(html)
+            self._send(200, "text/html; charset=utf-8", html)
             return
         self._json(404, {"ok": False, "error": "not_found"})
 
-    def log_message(self, fmt: str, *args: object) -> None:
-        print(f"[camera-bridge] {self.address_string()} - {fmt % args}")
+    def log_request(self, code="-", size="-") -> None:
+        """正常预览约 30 帧/秒，只在出异常时才写日志。"""
+        # 前台预览可达 30 次/秒，只记录异常响应。
+        if code != 200:
+            super().log_request(code, size)
 
 
 def _parse_topics(values: list[str] | None) -> dict[str, str]:
+    """解析 --topic 参数，支持「名字=话题」；只给话题时名字默认 front。"""
     if not values:
         return dict(DEFAULT_TOPICS)
     topics: dict[str, str] = {}
@@ -190,6 +205,7 @@ def _parse_topics(values: list[str] | None) -> dict[str, str]:
 
 
 def main() -> None:
+    """启动相机桥接：ROS 订阅跑在后台线程，HTTP 服务跑在主线程。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--topic", action="append", help="相机名=ROS CompressedImage topic，可重复")
     parser.add_argument("--host", default="0.0.0.0")

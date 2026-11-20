@@ -1,6 +1,5 @@
-# 恢复策略目录。它是可审查的候选动作集合，不是让 LLM 自由生成机器人动作。
-# GPT 只返回 case_id 和 action；Harness 校验 action 是否在这里，并限制重试次数。
-# GPT 的 accept/pass 放行默认关闭；只有明确在某个 case 设置 allow_accept: true 才允许。
+# 每类异常的候选动作、默认动作和最多重试次数。现场遥操默认关闭恢复。
+# allow_accept 仅适用于模拟 VLA。真实 VLA 由视觉验收确认完成。
 cases:
   default_failure:
     description: "步骤明确失败，但现场状态仍可能可以重新执行"

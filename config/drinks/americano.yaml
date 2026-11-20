@@ -32,43 +32,38 @@ sizes:
 sweetness_pumps: {none: 0, 3: 1, 5: 2, 7: 3, standard: 2, full: 4}
 ice_cubes: {none: 0, less: 3, standard: 5, extra: 7}
 
-# 按顺序执行；when 控制条件步骤。
-# timeout_s：下发 instruction 后的正常等待时间（秒）；到点开始视觉轮询，不代表动作失败。
-# completion_check：给视觉 LLM 的完成判据，不发送给 VLA；现场可按实际摆放调整。
-# 当前不导航；未来某步骤可添加 station 和 nav_timeout_s。
-# 按实际动作耗时修改各步 timeout_s；缺省时使用内部兜底 30 秒。
+# timeout_s：本步下发后多久开始视觉验收（秒）。
+# 历史证据：下发前取一张（PAST 0s），等待期内再在 50%、75% 各取一张，这三张整步固定不淘汰；
+#          第 4 格放上一轮验收帧，每轮替换。首次 NOW 出现在 timeout_s 结束时。
+# completion_check：以当前帧判断本步是否结束，较早的画面可辅助确认目标和动作。
 steps:
-  - id: accept_order
-    timeout_s: 5.0
+  - id: accept_order  # 线上接单，直接进入制作流程。
   - id: prepare_cup
-    completion_check: "同一只饮用杯已离开杯架，杯身可见贴好的标签，正立在柜台工作区且机械手已松开。只拿杯、标签仍在台面或杯仍被握住，都算未完成。"
-    timeout_s: 35.0
-  - id: add_syrup
-    completion_check: "能看到向当前杯中加糖浆后的结果且加料工具已归位；单帧不能验证泵数，不要凭瓶子存在就判完成。"
+    completion_check: "目标饮用杯已正立放稳在工作区。杯身可见贴纸，或先前有把标签贴向杯身的动作，即可确认贴标，无需读清文字。"
     timeout_s: 20.0
+  - id: add_syrup
     when: {sweetness: {not: none}}
+    completion_check: "当前向饮用杯加糖浆的动作已结束。可参考糖浆泵对着该杯加注的姿态，无需辨清糖浆液流或逐泵计数。"
+    timeout_s: 20.0
   - id: brew
-    completion_check: "跟踪接浓缩的小杯：先放到出液口下，按萃取按钮启动。若过程帧没拍到按键瞬间，可用咖啡机随后向同一小杯出液作为启动证据。须看到咖啡流入该杯，或前后对照可见该杯从空杯变为装有咖啡，且当前已停止出液。仅放杯、仅按键、手靠近按钮、咖啡流到杯外或仍在出液，都不算完成。"
-    visual_history: true
-    timeout_s: 45.0
+    completion_check: "当前小杯接取浓缩的过程已结束。可看小杯里已接到咖啡，也可参考小杯在出液口下接取时操作咖啡机的姿态，无需辨清按键或细小液流。"
+    timeout_s: 20.0
   - id: add_water
-    completion_check: "饮用杯中已有水且加水停止；无法看清杯内液体时继续观察，不推断精确毫升数。"
-    timeout_s: 25.0
+    completion_check: "当前饮用杯接水的动作已结束。可看杯内已加水的状态，或参考饮用杯在咖啡机出水口下接水时操作机器的姿态。"
+    timeout_s: 20.0
   - id: pour_coffee
-    completion_check: "可见深色浓缩从小杯流入贴标饮用杯，或该饮用杯内液体相比之前明显变为咖啡色；当前已停倒，小杯已放回柜台。不能把咖啡机向小杯出液算作本步。"
-    visual_history: true
-    timeout_s: 30.0
+    completion_check: "当前向饮用杯倒浓缩的动作已结束。先前看到接浓缩的小杯朝该杯杯口倾倒，或能看到杯中已混入咖啡，即可确认。"
+    timeout_s: 20.0
   - id: add_ice
-    completion_check: "当前饮用杯中可见冰块且冰铲已离开；只看到桌面的冰块容器不算完成。"
-    timeout_s: 30.0
     when: {temperature: iced, ice: {not: none}}
+    completion_check: "当前向饮用杯加冰的动作已结束。冰铲曾对着该杯杯口倒冰，或能看到杯中已有冰块，即可确认。"
+    timeout_s: 20.0
   - id: seal_lid
-    completion_check: "当前饮用杯的杯盖边缘可见且平整贴合杯口，机械手已结束按压；拿盖靠近、斜放或一侧翘起不算。"
+    completion_check: "当前饮用杯已盖好，加盖动作已结束。可看杯口有盖的轮廓，或参考先前将杯盖对准杯口压下的动作，无需辨清盖沿。"
     timeout_s: 20.0
   - id: package
-    completion_check: "能确认已盖好的杯、吸管和纸巾都已放进同一袋中，装袋动作已结束。可用过程帧确认后来被袋子遮住的物品；旁边摆有空袋不算。"
-    visual_history: true
-    timeout_s: 25.0
+    completion_check: "当前咖啡已装袋，装袋动作已结束。杯身被袋子挡住时，可参考先前将杯子放入袋口的动作。无需逐件辨认吸管和纸巾。"
+    timeout_s: 20.0
   - id: deliver
-    completion_check: "装有本杯的袋子放在指定交付区，由台面承托且机械手已松开；仍在搬运或仍在打包区不算。"
+    completion_check: "当前装好咖啡的袋子已放在指定交付区，搬运动作已结束。先前将袋子移入该区的动作可辅助确认。"
     timeout_s: 20.0

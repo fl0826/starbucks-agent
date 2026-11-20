@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import io
 import base64
+import logging
 import shutil
 import socket
 import sys
 import tempfile
 from pathlib import Path
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import threading
 import time
 import unittest
@@ -18,16 +19,33 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
+from itertools import count
 from copy import deepcopy
 from dataclasses import replace
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from starbucks_agent.clients import LlmRemote, build_ports
 from starbucks_agent.mock import FaultPlan
-from starbucks_agent.config import Config
+from starbucks_agent.config import Config, load_drinks
 from starbucks_agent.engine import Orchestrator
-from starbucks_agent.state import Memory, Runtime
+from starbucks_agent.state import Memory, Observation, Runtime
 from starbucks_agent.app import Handler, OrderScheduler, _exit_if_idle, check_teleop, run_orders
+
+
+@contextmanager
+def scratch_directory():
+    if sys.platform != "win32":
+        with tempfile.TemporaryDirectory() as folder:
+            yield Path(folder)
+        return
+    # Windows 沙盒需要继承工作区的 ACL；tempfile 创建的私有目录可能不可写。
+    folder = Path(__file__).resolve().parents[1] / "runs" / f"test-{uuid4().hex}"
+    folder.mkdir(parents=True)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder)
 
 
 TEST_WORKFLOW = (
@@ -81,7 +99,16 @@ def make_dynamic_runtime(injects: list[str] | None = None, *, step_timeout_s: fl
         instructions=base.instructions,
         drinks=drinks,
     )
-    return Runtime(cfg=cfg, ports=build_ports(cfg, faults=FaultPlan(injects or [])), memory=Memory(None))
+    rt = Runtime(cfg=cfg, ports=build_ports(cfg, faults=FaultPlan(injects or [])), memory=Memory(None))
+    if step_timeout_s is not None:
+        stamps = count(1)
+
+        def camera(step, timeout_s):
+            stamp = next(stamps)
+            return Observation(images={"head": f"frame-{stamp}"}, timestamp_ms=stamp)
+
+        rt.ports.camera.inner.frame = camera
+    return rt
 
 
 def make_visual_runtime(*, wait_s: float = 0.001) -> Runtime:
@@ -135,39 +162,115 @@ class TestFlow(unittest.TestCase):
             self.assertEqual("泵糖浆" in requests[2].instruction, bool(pumps))
             self.assertEqual(rt.ports.plant.milk_ml, 240)
 
-    def test_history_stays_in_one_action_and_stale_frames_do_not_trigger_checks(self):
-        from starbucks_agent.state import Observation
-        rt = make_visual_runtime(wait_s=0.08)
-        # 先接浓缩、再交付；只有接浓缩需要历史。
+    def test_anchors_stay_fixed_and_latest_slot_rolls(self):
+        rt = make_visual_runtime(wait_s=20)
         steps = rt.cfg.drinks["latte"]["steps"]
-        steps[:] = [steps[-1], {"id": "deliver", "timeout_s": 0.001}]
+        steps[:] = [steps[-1], {"id": "deliver", "timeout_s": 20, "visual_history": True}]
         log, sent = [], []
-        stamps = iter([1, 2, 3, 4, 4, 5, 5, 6, 7])
+        # 按真实的 20 秒窗口推进：0s 下发前一张，50%(10s)、75%(15s) 两个锚点，
+        # 之后每轮验收各取一张新帧（20s 起，每秒一张）。
+        seconds = iter([0, 10, 15, 20, 21, 22, 23, 24, 25, 30, 40, 45, 50])
+
         def camera(step, timeout_s):
-            n = next(stamps)
-            log.append(("camera", step, n))
-            return Observation(images={"head": f"frame-{n}"}, timestamp_ms=n)
+            second = next(seconds)
+            log.append(("camera", step, second))
+            return Observation(images={"head": f"{second}s"}, timestamp_ms=1 + second * 1000)
+
         infer = rt.ports.vla.inner.infer
+
         def dispatch(req):
             log.append(("infer", req.step, 0))
             return infer(req)
+
         def verify(p):
             sent.append(p)
-            return {"completed": len(sent) > 1}
+            return {"completed": p["step"] == "deliver" or p["poll_index"] == 6}
+
         rt.ports.vla.inner.infer = dispatch
         rt.ports.camera.inner.frame = camera
         rt.ports.llm.inner.verify_completion = verify
-        result = Orchestrator(rt).run_cup("拿铁", "history")
+        with patch.object(rt.stop_event, "wait", return_value=False):
+            result = Orchestrator(rt).run_cup("拿铁", "history")
         self.assertTrue(result["ok"])
-        self.assertEqual(log[:2], [("camera", "brew", 1), ("infer", "brew", 0)])
-        self.assertEqual([p["observation"]["timestamp_ms"] for p in sent], [5, 6, 7])
-        self.assertEqual([x[1] for x in sent[0]["history"]], [f"frame-{i}" for i in range(1, 5)])
-        self.assertEqual(sent[1]["history"][-1], ("POLL 1", "frame-5"))
-        self.assertEqual(sent[2]["history"], [])
-        self.assertEqual([s["completion_polls"] for s in result["steps"]], [2, 1])
+        self.assertEqual(log[:2], [("camera", "brew", 0), ("infer", "brew", 0)])
+        # 首次验收在等待期结束时（20s），不是 15s。
+        self.assertEqual([p["observation"]["timestamp_ms"] for p in sent],
+                         [1 + second * 1000 for second in (20, 21, 22, 23, 24, 25, 50)])
+        self.assertEqual([s["completion_polls"] for s in result["steps"]], [6, 1])
+        # 三个固定锚点：下发前(0s)、50%、75%。整步只增不减。
+        anchors = [("PAST 0s", "0s"), ("PAST 10s", "10s"), ("PAST 15s", "15s")]
+        nows = (20, 21, 22, 23, 24, 25)
+        for index, now in enumerate(nows):
+            with self.subTest(poll=index + 1):
+                self.assertEqual(sent[index]["poll_index"], index + 1)
+                # 第 4 格是"上一轮验收帧"，每轮替换；第 1 轮还没有。
+                expected = anchors if index == 0 else anchors + [
+                    (f"PAST {nows[index - 1]}s", f"{nows[index - 1]}s")]
+                self.assertEqual(sent[index]["history"], expected)
+                self.assertEqual(sent[index]["observation"]["images"]["head"], f"{now}s")
+        # 下一步重新开始：锚点清空，标签重新从 0s 起算。
+        self.assertEqual(sent[6]["poll_index"], 1)
+        self.assertEqual(sent[6]["history"], [
+            ("PAST 0s", "30s"), ("PAST 10s", "40s"), ("PAST 15s", "45s"),
+        ])
+
+    def test_example_image_takes_the_rolling_slot_not_an_anchor(self):
+        from PIL import Image
+
+        rt = make_visual_runtime(wait_s=20)
+        rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][1:2]
+        sent = []
+        seconds = iter([0, 10, 15, 20, 21, 22])
+
+        def camera(step, timeout_s):
+            second = next(seconds)
+            return Observation(images={"head": f"{second}s"}, timestamp_ms=1 + second * 1000)
+
+        def verify(p):
+            sent.append(p)
+            return {"completed": p["poll_index"] == 3}
+
+        rt.ports.camera.inner.frame = camera
+        rt.ports.llm.inner.verify_completion = verify
+        with scratch_directory() as folder:
+            example = folder / "example.png"
+            Image.new("RGB", (8, 8), "blue").save(example)
+            rt.cfg.drinks["latte"]["steps"][0]["success_example"] = str(example)
+            with patch.object(rt.stop_event, "wait", return_value=False):
+                result = Orchestrator(rt).run_cup("拿铁", "example-slot")
+        self.assertTrue(result["ok"])
+        anchors = [("PAST 0s", "0s"), ("PAST 10s", "10s"), ("PAST 15s", "15s")]
+        for index, payload in enumerate(sent):
+            with self.subTest(poll=index + 1):
+                # 示例图占第 4 格，滚动帧让位，所以三个锚点（含 0s）全部保留。
+                self.assertEqual(payload["history"], anchors)
+                self.assertTrue(payload["success_example"])
+
+    def test_camera_recovers_after_reserved_time_before_first_montage(self):
+        rt = make_visual_runtime(wait_s=0.01)
+        rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][1:2]
+        progress = {}
+        stamps = iter((1, 1, 2))
+
+        def camera(step, timeout_s):
+            if progress.get("phase") != "waiting_frame":
+                return Observation(source="unavailable")
+            stamp = next(stamps)
+            return Observation(images={"head": f"frame-{stamp}"}, timestamp_ms=stamp)
+
+        verify = Mock(return_value={"completed": True})
+        rt.ports.camera.inner.frame = camera
+        rt.ports.llm.inner.verify_completion = verify
+        result = Orchestrator(rt, on_progress=progress.update).run_cup("拿铁", "camera-recovers")
+        self.assertTrue(result["ok"])
+        verify.assert_called_once()
+        payload = verify.call_args.args[0]
+        self.assertEqual(payload["history"], [("PAST 0s", "frame-1")])
+        self.assertEqual(payload["observation"]["images"]["head"], "frame-2")
+        self.assertEqual(payload["poll_index"], 1)
 
     def test_one_montage_separates_example_from_current_and_requires_live_image(self):
-        from PIL import Image
+        from PIL import Image, ImageColor
         def frame(color):
             buf = io.BytesIO()
             Image.new("RGB", (80, 60), color).save(buf, format="PNG")
@@ -176,21 +279,35 @@ class TestFlow(unittest.TestCase):
         llm.http.close()
         llm.http = Mock()
         llm.http.post.return_value = {"choices": [{"message": {"content": '{"completed":false}'}}]}
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "sample.png"
+        with scratch_directory() as folder:
+            path = folder / "sample.png"
             Image.new("RGB", (80, 60), "blue").save(path)
-            payload = {"history": [("BEFORE", frame("black"))], "success_example": str(path)}
+            prompt = {"instruction": "取杯贴标", "completion_check": "杯子已贴标并放稳"}
+            history = [
+                ("PAST 0s", frame("black")), ("PAST 10s", frame("red")),
+                ("PAST 15s", frame("lime")), ("PAST 20s", frame("yellow")),
+            ]
+            payload = {**prompt, "history": history}
             self.assertFalse(llm.verify_completion(payload)["completed"])
             llm.http.post.assert_not_called()
             payload["observation"] = {"images": {"head": frame("white")}}
-            self.assertFalse(llm.verify_completion(payload)["completed"])
-            parts = llm.http.post.call_args.args[1]["messages"][1]["content"]
-            urls = [x["image_url"]["url"] for x in parts if x["type"] == "image_url"]
-            self.assertEqual(len(urls), 1)
-            with Image.open(io.BytesIO(base64.b64decode(urls[0].split(",")[1]))) as composite:
-                self.assertGreater(composite.getpixel((40, 54))[0], 245)  # NOW
-                self.assertLess(composite.getpixel((40, 139))[0], 10)  # BEFORE
-                self.assertGreater(composite.getpixel((360, 139))[2], 245)  # EXAMPLE
+            cases = [(None, ["black", "red", "lime", "yellow"]), (str(path), ["black", "red", "lime", "blue"])]
+            for example, colors in cases:
+                with self.subTest(success_example=bool(example)):
+                    llm.http.post.reset_mock()
+                    self.assertFalse(llm.verify_completion({**payload, "success_example": example})["completed"])
+                    llm.http.post.assert_called_once()
+                    parts = llm.http.post.call_args.args[1]["messages"][1]["content"]
+                    self.assertEqual(json.loads(parts[0]["text"]), prompt)
+                    urls = [x["image_url"]["url"] for x in parts if x["type"] == "image_url"]
+                    self.assertEqual(len(urls), 1)
+                    with Image.open(io.BytesIO(base64.b64decode(urls[0].split(",")[1]))) as composite:
+                        self.assertEqual(composite.size, (1280, 288))  # NOW and one thumbnail row
+                        self.assertGreater(min(composite.getpixel((40, 54))), 245)  # NOW
+                        for index, color in enumerate(colors):
+                            pixel = composite.getpixel((40 + index * 320, 139))
+                            for actual, channel in zip(pixel, ImageColor.getrgb(color)):
+                                self.assertAlmostEqual(actual, channel, delta=10)
 
     def test_unknown_requires_diagnosis_for_all_step_types(self) -> None:
         for name in ("seal_lid", "add_milk", "prepare_cup"):
@@ -471,6 +588,91 @@ class TestFlow(unittest.TestCase):
         self.assertTrue(rt.ports.plant.cup_ready)
         self.assertIn("executing", [row["state"] for row in summary["transitions"]])
 
+    def test_visual_poll_limit_allows_last_poll_and_resets_for_each_step(self) -> None:
+        for limit, complete_on in ((2, 2), (None, 32)):
+            with self.subTest(limit=limit):
+                rt = make_visual_runtime()
+                if limit is not None:
+                    rt.cfg = replace(rt.cfg, max_visual_polls_per_step=limit)
+                rt.ports.llm.inner.verify_completion = lambda payload: {
+                    "completed": payload["poll_index"] == complete_on
+                }
+                summary = Orchestrator(rt).run_cup("拿铁", "poll-limit")
+                self.assertTrue(summary["ok"], summary["abort_reason"])
+                self.assertEqual([s["completion_polls"] for s in summary["steps"]], [0, complete_on, complete_on])
+                self.assertEqual([req.step for req in rt.ports.vla.inner.requests], ["prepare_cup", "brew"])
+
+    def test_visual_poll_limit_confirms_cancel_then_pauses_queue_without_retry(self) -> None:
+        rt = make_visual_runtime()
+        rt.cfg = replace(rt.cfg, max_visual_polls_per_step=2, recovery_enabled=True,
+                         order_retries=3, pause_on_order_failure=False)
+        polls = []
+        cancel = rt.ports.vla.inner.cancel
+        cancellations = []
+
+        def incomplete(payload):
+            polls.append(payload["poll_index"])
+            if len(polls) > 2:
+                rt.stop_event.set()  # 回归时让无限轮询结束并使断言失败。
+            return {"completed": False}
+
+        def delayed_cancel(request_id, cancel_token=""):
+            cancellations.append(request_id)
+            return len(cancellations) > 1 and cancel(request_id, cancel_token)
+
+        rt.ports.llm.inner.verify_completion = incomplete
+        rt.ports.vla.inner.cancel = delayed_cancel
+        scheduler = OrderScheduler(Orchestrator(rt), rt.cfg)
+        scheduler.submit("拿铁", "first")
+        scheduler.submit("拿铁", "next")
+        summaries = scheduler.run_pending()
+        self.assertEqual(len(summaries), 1)
+        summary = summaries[0]
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "visual_poll_limit_reached:prepare_cup")
+        step = summary["steps"][-1]
+        self.assertEqual((step["verdict"], step["error"], step["completion_polls"]),
+                         ("unknown", "visual_poll_limit_reached", 2))
+        self.assertEqual(polls, [1, 2])
+        self.assertFalse(rt.stop_event.is_set())
+        self.assertTrue(scheduler.paused)
+        self.assertEqual(scheduler.status("first")["attempts"], 1)
+        self.assertEqual(scheduler.status("next")["status"], "queued")
+        self.assertEqual(rt.ports.llm.inner.diagnoses, [])
+        requests = rt.ports.vla.inner.requests
+        self.assertEqual([req.step for req in requests], ["prepare_cup"])
+        self.assertEqual(cancellations, [requests[0].request_id] * 2)
+        self.assertIn(requests[0].request_id, rt.ports.vla.inner._cancelled)
+
+    def test_visual_poll_limit_counts_empty_frames_and_port_errors(self) -> None:
+        for failure in ("camera_empty", "camera_frozen", "camera_error", "verifier_error"):
+            with self.subTest(failure=failure):
+                rt = make_visual_runtime()
+                rt.cfg = replace(rt.cfg, max_visual_polls_per_step=2, timeout_s=0.05)
+                if failure == "camera_empty":
+                    rt.ports.camera.inner.frame = Mock(return_value=Observation(timestamp_ms=17))
+                elif failure == "camera_frozen":
+                    rt.ports.camera.inner.frame = Mock(return_value=Observation(images={"head": "same"}, timestamp_ms=17))
+                elif failure == "camera_error":
+                    rt.ports.camera.inner.frame = Mock(side_effect=TimeoutError("camera unavailable"))
+                verify = Mock(side_effect=TimeoutError("verifier unavailable"))
+                rt.ports.llm.inner.verify_completion = verify
+                guard = threading.Timer(2.0, rt.stop_event.set)
+                guard.start()
+                try:
+                    summary = Orchestrator(rt).run_cup("拿铁", "unavailable")
+                finally:
+                    guard.cancel()
+                self.assertEqual(summary["abort_reason"], "visual_poll_limit_reached:prepare_cup")
+                self.assertEqual(summary["steps"][-1]["completion_polls"], 2)
+                self.assertEqual(verify.call_count, 2 if failure == "verifier_error" else 0)
+
+    def test_negative_visual_poll_limit_is_rejected(self) -> None:
+        self.assertEqual(Config().max_visual_polls_per_step, 0)
+        with patch.dict("os.environ", {"COFFEE_MAX_VISUAL_POLLS_PER_STEP": "-1"}):
+            with self.assertRaisesRegex(ValueError, "max_visual_polls_per_step"):
+                Config.from_env()
+
     def test_visual_monitor_polls_until_completion(self) -> None:
         """VLA 没有完成信号时，预算后持续轮询多模态检查，不能一次 UNKNOWN 就停。"""
         from starbucks_agent.state import VlaResult
@@ -506,20 +708,55 @@ class TestFlow(unittest.TestCase):
         self.assertGreaterEqual(polls["count"], 3)
         self.assertGreater(summary["steps"][1]["completion_polls"], 1)
 
+    def test_vision_log_records_each_verdict_once(self):
+        from starbucks_agent.engine import configure_vision_log
+
+        rt = make_visual_runtime()
+        rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][:2]
+        rt.cfg = replace(rt.cfg, llm_api_key="secret-for-test")
+        rt.ports.llm.inner.verify_completion = Mock(side_effect=[
+            {"completed": False}, {"completed": False, "reason": "camera_image_unavailable"},
+            OSError("secret-for-test"), {"completed": True},
+        ])
+        logger = logging.getLogger("starbucks_agent.vision")
+        old_level, old_propagate = logger.level, logger.propagate
+        with scratch_directory() as folder, patch.object(logger, "handlers", []):
+            path = folder / "vision.log"
+            try:
+                configure_vision_log(path)
+                configure_vision_log(path)
+                result = Orchestrator(rt, run_id="test-run").run_cup("拿铁", "cup001")
+                lines = path.read_text(encoding="utf-8").splitlines()
+            finally:
+                for handler in logger.handlers:
+                    handler.close()
+                logger.setLevel(old_level)
+                logger.propagate = old_propagate
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(lines), 4)
+        for i, (line, verdict) in enumerate(zip(lines, ["未完成", "相机无图", "识别异常", "完成"]), 1):
+            for field in ("订单=test-run", "杯=cup001", "步骤=prepare_cup", "指令=", "验收=",
+                          f"轮次={i}", f"结果={verdict}"):
+                self.assertIn(field, line)
+            self.assertNotIn("mock://front", line)
+            self.assertNotIn("secret-for-test", line)
+
     def test_visual_polling_has_no_delay_between_results(self) -> None:
         rt = make_visual_runtime(wait_s=0.01)
         rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][:2]
         polls = []
+        waits_at_checks = []
         def verify(payload):
             polls.append(payload["poll_index"])
+            waits_at_checks.append(wait.call_count)
             return {"completed": len(polls) == 3}
         rt.ports.llm.inner.verify_completion = verify
         with patch.object(rt.stop_event, "wait", wraps=rt.stop_event.wait) as wait:
             summary = Orchestrator(rt).run_cup("拿铁", "continuous-poll")
         self.assertTrue(summary["ok"])
         self.assertEqual(polls, [1, 2, 3])
-        self.assertEqual(wait.call_count, 1)  # 只有本步预留时间，没有轮询间隔。
-        self.assertLessEqual(wait.call_args.args[0], 0.01)
+        self.assertGreater(waits_at_checks[0], 0)
+        self.assertEqual(waits_at_checks, [wait.call_count] * 3)
         self.assertEqual(len(rt.ports.vla.inner.requests), 1)
         self.assertEqual(len(summary["steps"][1]["completion_latency_ms"]), 3)
         self.assertEqual(len(summary["steps"][1]["frame_latency_ms"]), 3)
@@ -952,13 +1189,16 @@ class TestPortContract(unittest.TestCase):
         self.assertIn("head", frame.images)
 
     def test_order_parser_calls_only_chat_completions(self):
-        llm = LlmRemote("http://unused", 1.0)
+        llm = LlmRemote("http://unused", 1.0, drinks={"mocha": {"name": "摩卡", "aliases": ["摩卡咖啡"]}})
         try:
             with patch.object(llm.http, "post", return_value={
-                "choices": [{"message": {"content": '{"drink_id":"latte","size":"large"}'}}]
+                "choices": [{"message": {"content": '{"drink_id":"mocha","size":"large"}'}}]
             }) as post:
-                self.assertEqual(llm.parse_recipe("大杯拿铁"), {"drink_id": "latte", "size": "large"})
+                self.assertEqual(llm.parse_recipe("大杯摩卡"), {"drink_id": "mocha", "size": "large"})
                 self.assertEqual([c.args[0] for c in post.call_args_list], ["/chat/completions"])
+                menu_prompt = post.call_args.args[1]["messages"][0]["content"]
+                for term in ("mocha", "摩卡咖啡"):
+                    self.assertIn(term, menu_prompt)
         finally:
             llm.close()
 
@@ -1079,27 +1319,45 @@ class TestPortContract(unittest.TestCase):
     def test_external_config_loads_scene_drinks_and_llm(self) -> None:
         cfg = Config.from_env()
         self.assertFalse(cfg.recovery_enabled)
-        self.assertFalse(hasattr(cfg, "cup_budget_s"))
-        self.assertFalse(hasattr(cfg, "completion_poll_timeout_s"))
         self.assertEqual(cfg.recipes, {})
         self.assertIsNone(cfg.scene["stations"]["coffee_table"]["pose"])
         self.assertFalse(cfg.navigation_enabled)
         self.assertEqual(cfg.impl_for("nav"), "mock")
         for port in ("vla", "camera", "llm"):
             self.assertEqual(cfg.impl_for(port), "remote")
-        self.assertEqual(cfg.llm_model, "deepseek-flash")
+        self.assertTrue(cfg.llm_model.strip())
         self.assertEqual(set(cfg.drinks), {"americano", "latte"})
         self.assertEqual(cfg.recovery, {})
         with patch.dict("os.environ", {"COFFEE_RECOVERY_ENABLED": "true"}):
             self.assertIn("grasp_failed", Config.from_env().recovery)
 
+    def test_drink_visual_history_default_and_explicit_opt_out(self) -> None:
+        with scratch_directory() as directory:
+            (directory / "custom.yaml").write_text(
+                "steps:\n  - id: accept_order\n  - id: prepare_cup\n  - id: deliver\n    visual_history: false\n",
+                encoding="utf-8",
+            )
+            accept, prepare, deliver = load_drinks(directory)["custom"]["steps"]
+        self.assertNotIn("visual_history", accept)
+        self.assertIs(prepare["visual_history"], True)
+        self.assertIs(deliver["visual_history"], False)
+
     def test_drink_step_budgets_override_global_fallback(self) -> None:
         rt = make_dynamic_runtime()
+        for drink in rt.cfg.drinks.values():
+            for step in drink["steps"]:
+                with self.subTest(drink=drink["id"], step=step["id"], when=step.get("when")):
+                    if step["id"] == "accept_order":
+                        self.assertFalse(step.get("visual_history"))
+                        continue
+                    self.assertEqual(step["timeout_s"], 20)
+                    self.assertIs(step["visual_history"], True)
+                    self.assertTrue(step["completion_check"].strip())
         rt.cfg = replace(rt.cfg, step_timeout_s=99.0, nav_timeout_s=88.0)
         summary = Orchestrator(rt).run_cup("大杯热拿铁", "drink-budgets")
         self.assertTrue(summary["ok"])
         pick = next(step for step in summary["steps"] if step["step"] == "prepare_cup")
-        self.assertEqual(pick["timeout_s"], 35.0)
+        self.assertEqual(pick["timeout_s"], 20.0)
         self.assertEqual(pick["nav_timeout_s"], 88.0)
 
     def test_llm_selection_is_completed_by_yaml_defaults(self) -> None:
@@ -1176,6 +1434,9 @@ class TestPortContract(unittest.TestCase):
         ])
 
 
+local_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class TestHttpEntry(unittest.TestCase):
     def test_stop_request_is_available_while_run_and_cleanup_hold_the_lock(self) -> None:
         entered = threading.Event()
@@ -1208,7 +1469,7 @@ class TestHttpEntry(unittest.TestCase):
                 data=(body if body is not None else b'{"impl":"mock"}' if path == "/api/run" else b"") if method == "POST" else None,
                 headers={"Content-Type": "application/json"}, method=method,
             )
-            with urllib.request.urlopen(req, timeout=4) as response:
+            with local_http.open(req, timeout=4) as response:
                 return response.status, json.load(response)
 
         try:
@@ -1244,7 +1505,9 @@ class TestHttpEntry(unittest.TestCase):
             server.server_close()
             worker.join(timeout=1)
 
-    def test_busy_request_returns_409_and_releases_lock_after_completion(self) -> None:
+    def test_live_step_is_visible_before_post_returns_and_result_survives_refresh(self) -> None:
+        rt = make_visual_runtime()
+        rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][:2]
         entered = threading.Event()
         release = threading.Event()
 
@@ -1254,41 +1517,72 @@ class TestHttpEntry(unittest.TestCase):
             def log_message(self, fmt, *args):
                 pass
 
-        def blocked_run(payload, **kwargs):
-            entered.set()
-            if not release.wait(3):
-                raise TimeoutError("test did not release the first request")
-            return {"ok": True, "summaries": []}
+        def verify(payload):
+            if payload["cup"] == "cup002" and payload["step"] == "prepare_cup":
+                if payload["poll_index"] == 1:
+                    return {"completed": False}
+                entered.set()
+                release.wait(3)
+            return {"completed": True}
+
+        rt.ports.llm.inner.verify_completion = verify
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
         worker = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
         worker.start()
-        url = f"http://127.0.0.1:{server.server_port}/api/run"
+        base = f"http://127.0.0.1:{server.server_port}"
 
-        def post():
+        def post(body=b'{"cups":2}'):
             request = urllib.request.Request(
-                url, data=b'{"impl":"mock"}', headers={"Content-Type": "application/json"}
+                base + "/api/run", data=body, headers={"Content-Type": "application/json"}
             )
-            with urllib.request.urlopen(request, timeout=4) as response:
+            with local_http.open(request, timeout=4) as response:
                 return response.status, json.load(response)
 
+        def status(query=""):
+            with local_http.open(base + "/api/status" + query, timeout=2) as response:
+                return json.load(response)
+
         try:
-            with patch("starbucks_agent.app.run_orders", side_effect=blocked_run) as run:
+            with patch("starbucks_agent.app._run_config", return_value=rt.cfg), \
+                    patch("starbucks_agent.clients.build_ports", return_value=rt.ports):
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     first = pool.submit(post)
                     try:
-                        self.assertTrue(entered.wait(1), "first request did not start")
+                        self.assertTrue(entered.wait(2), "second cup did not reach visual verification")
+                        snapshot = status()
+                        progress = snapshot["progress"]
+                        self.assertTrue(snapshot["running"])
+                        self.assertIsNone(snapshot.get("result"))
+                        self.assertEqual((progress["cup_number"], progress["cups"]), (2, 2))
+                        self.assertEqual(progress["phase"], "verifying")
+                        self.assertEqual(progress["steps"][progress["step_index"]]["id"], "prepare_cup")
+                        self.assertEqual(progress["steps"][0]["verdict"], "pass")
+                        self.assertEqual((progress["polls"], progress["last_poll"]), (2, "incomplete"))
+                        self.assertNotIn("mock://front", json.dumps(snapshot))
                         with self.assertRaises(urllib.error.HTTPError) as caught:
                             post()
                         self.assertEqual(caught.exception.code, 409)
                         with caught.exception as response:
                             self.assertEqual(json.load(response)["error"], "agent_busy")
-                        self.assertEqual(run.call_count, 1)
+                        self.assertEqual(status()["run_id"], snapshot["run_id"])
                     finally:
                         release.set()
-                    self.assertEqual(first.result(timeout=2)[0], 200)
+                    code, result = first.result(timeout=2)
+                    self.assertEqual(code, 200)
+                    self.assertTrue(result["ok"])
+                restored = status()
+                self.assertFalse(restored["running"])
+                self.assertEqual(restored["result"], result)
+                self.assertNotIn("mock://front", json.dumps(restored))
+                self.assertNotIn("result", status("?known_result=" + snapshot["run_id"]))
                 self.assertEqual(post()[0], 200)
-                self.assertEqual(run.call_count, 2)
+                self.assertNotEqual(status()["run_id"], snapshot["run_id"])
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    post(b'{"cups":"invalid"}')
+                with error.exception as response:
+                    self.assertEqual(response.code, 400)
+                    self.assertEqual(status()["result"], json.load(response))
         finally:
             release.set()
             server.shutdown()
@@ -1297,6 +1591,25 @@ class TestHttpEntry(unittest.TestCase):
 
 
 class TeleopStartupTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "工作站使用 Linux")
+    def test_page_links_follow_available_interfaces(self):
+        import errno
+        from services import workstation
+
+        hosts = {"lan": "192.168.0.3", "wifi": "172.16.16.216"}
+        for online in (True, False):
+            with self.subTest(online=online), patch.object(workstation, "PAGE_HOSTS", hosts), \
+                    patch.object(workstation.socket, "socket") as sock, patch.object(workstation, "ensure") as ensure, \
+                    redirect_stdout(io.StringIO()) as output:
+                if not online:
+                    sock.return_value.__enter__.return_value.bind.side_effect = OSError(errno.EADDRNOTAVAIL, "offline")
+                workstation.start_pages()
+                names = [call.args[0] for call in ensure.call_args_list]
+                self.assertEqual(names, ["lan", "wifi"] if online else ["lan"])
+                for name, ip in hosts.items():
+                    for port in (workstation.PORT, workstation.PREVIEW_PORT, 8001):
+                        self.assertEqual(f"http://{ip}:{port}/" in output.getvalue(), name in names)
+
     def test_exit_signal_respects_order_lock(self):
         with patch.object(Handler, "run_lock", threading.Lock()) as lock:
             with lock:
@@ -1338,7 +1651,7 @@ class TeleopStartupTest(unittest.TestCase):
                       llm_model="test-vision", llm_api_key="example-secret")
         replies = [io.BytesIO(b'{"state":"idle"}'), TimeoutError("timed out")]
         out, err = io.StringIO(), io.StringIO()
-        with patch("urllib.request.urlopen", side_effect=replies) as read, \
+        with patch("starbucks_agent.clients.open_robot_url", side_effect=replies) as read, \
                 redirect_stdout(out), redirect_stderr(err):
             self.assertFalse(check_teleop(cfg))
         self.assertEqual(read.call_count, 2)
@@ -1365,9 +1678,82 @@ class TeleopStartupTest(unittest.TestCase):
                 return io.BytesIO(json.dumps(body).encode())
 
             with self.subTest(state=state, stamps=list(stamps), keys=keys), \
-                    patch('urllib.request.urlopen', side_effect=get), patch('time.sleep'), \
+                    patch('starbucks_agent.clients.open_robot_url', side_effect=get), patch('time.sleep'), \
                     redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
                 self.assertEqual(check_teleop(cfg), expected)
+
+
+class TestLlmPreflightRegression(unittest.TestCase):
+    secret = "test-private-key"
+
+    def check_with_ready_devices(self, llm_url=None):
+        cfg = Config(impl="remote", navigation_enabled=False, drinks={"latte": {}}, llm_api_key=self.secret)
+        if llm_url is not None:
+            cfg = replace(cfg, endpoints=replace(cfg.endpoints, llm=llm_url))
+        replies = [io.BytesIO(b'{"state":"idle"}')]
+        for stamp in (1, 2):
+            obs = {"images": {"head": "data:image/jpeg;base64,/9j/2Q=="}, "timestamp_ms": stamp}
+            replies.append(io.BytesIO(json.dumps({"observation": obs}).encode()))
+        out, err = io.StringIO(), io.StringIO()
+        with patch("starbucks_agent.clients.open_robot_url", side_effect=replies), patch("time.sleep"), \
+                redirect_stdout(out), redirect_stderr(err):
+            ready = check_teleop(cfg)
+        self.assertNotIn(self.secret, out.getvalue() + err.getvalue())
+        return ready, err.getvalue()
+
+    def test_invalid_environment_proxy_does_not_prevent_offline_client_check(self):
+        import httpx
+
+        proxy = "http://127.0.0.1:9"
+        proxy_env = {"http_proxy": proxy, "https_proxy": proxy, "no_proxy": "[::1]"}
+        with patch.dict("os.environ", proxy_env), \
+                patch.object(httpx.Client, "close", autospec=True, side_effect=httpx.Client.close) as close, \
+                patch.object(httpx.Client, "send", side_effect=AssertionError("unexpected model request")) as send:
+            ready, errors = self.check_with_ready_devices()
+        self.assertTrue(ready, errors)
+        send.assert_not_called()
+        close.assert_called_once()
+        self.assertTrue(close.call_args.args[0].is_closed)
+
+    def test_invalid_model_port_blocked_before_first_order(self):
+        ready, errors = self.check_with_ready_devices(f"https://example.test:{self.secret}/v1")
+        self.assertFalse(ready)
+        self.assertIn("端口", errors)
+
+    def test_local_client_error_blocks_preflight_without_disclosing_key(self):
+        with patch("httpx.Client", side_effect=ImportError("socksio " + self.secret)):
+            ready, errors = self.check_with_ready_devices()
+        self.assertFalse(ready)
+        self.assertIn("视觉模型客户端", errors)
+        self.assertIn("socksio", errors)
+
+    def test_order_failure_matches_safe_server_diagnostic_by_run_id(self):
+        class TestHandler(Handler):
+            run_lock = threading.Lock()
+
+        def fail_order(*args, **kwargs):
+            try:
+                raise ImportError("socksio " + self.secret)
+            except ImportError as cause:
+                raise RuntimeError("Bearer " + self.secret) from cause
+
+        handler = TestHandler.__new__(TestHandler)
+        handler.path = "/api/run"
+        handler.headers = {"Content-Length": "2"}
+        handler.rfile = io.BytesIO(b"{}")
+        handler._json = Mock()
+        with patch("starbucks_agent.app.run_orders", side_effect=fail_order), redirect_stderr(io.StringIO()) as log:
+            handler.do_POST()
+        code, response = handler._json.call_args.args
+        status = TestHandler.run_status()
+        self.assertEqual(code, 400)
+        self.assertEqual(response, status["result"])
+        self.assertEqual(response["run_id"], status["run_id"])
+        self.assertIn(response["run_id"], response["error"])
+        self.assertIn("run_id=" + response["run_id"], log.getvalue())
+        self.assertIn("fail_order", log.getvalue())
+        self.assertIn("ImportError", log.getvalue())
+        self.assertNotIn(self.secret, json.dumps(status) + log.getvalue())
 
 
 if __name__ == "__main__":

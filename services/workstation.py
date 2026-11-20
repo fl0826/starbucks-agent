@@ -1,12 +1,14 @@
 """工作站遥操服务的启停和局域网页面转发。"""
 
 import asyncio
+import errno
 import fcntl
 import json
 import os
 import re
 import select
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -17,9 +19,15 @@ from pathlib import Path
 SELF = Path(__file__).resolve()
 ROOT = SELF.parent.parent
 ORIN = "192.168.0.11"
-LAN = os.environ.get("COFFEE_LAN_IP", "192.168.31.122")
+LAN = os.environ.get("COFFEE_LAN_IP", "192.168.0.3")
+WIFI = os.environ.get("COFFEE_WIFI_IP", "172.16.16.216")
 PORT = int(os.environ.get("COFFEE_AGENT_PORT", "18765"))
-PORTS = {"agent": [("127.0.0.1", PORT)], "lan": [(LAN, PORT), (LAN, 18763)],
+PREVIEW_PORT = 18763
+PAGE_HOSTS = {"lan": LAN}
+if WIFI and WIFI != LAN:
+    PAGE_HOSTS["wifi"] = WIFI
+PORTS = {"agent": [("127.0.0.1", PORT)],
+         **{name: [(host, PORT), (host, PREVIEW_PORT)] for name, host in PAGE_HOSTS.items()},
          "vla": [("0.0.0.0", 8001)], "camera": [("0.0.0.0", 8003)]}
 VLA = ROOT / "services/vla_stub/vla_stub.py"
 CAMERA = Path("/home/astribot/camera_bridge.py")
@@ -30,6 +38,11 @@ HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def matches(name, pid):
+    """判断某个 PID 是不是本项目对应的那个服务。
+
+    不是简单看端口，而是核对进程的工作目录、启动参数和脚本路径，
+    避免误杀工作站上别人起的同名服务。
+    """
     proc = Path("/proc") / str(pid)
     try:
         if proc.stat().st_uid != os.getuid() or not (proc / "exe").resolve(strict=True).name.startswith("python"):
@@ -43,14 +56,20 @@ def matches(name, pid):
         script = (cwd / args[0]).resolve()
         if name == "camera":
             return script == CAMERA and TOPIC in args
-        if name == "lan":
-            return (script == SELF and args[1:] == ["lan"]) or script == ROOT / "services/lan_pages.py"
-        return script in (VLA, ROOT.parent / "starbucks-vla-stub/vla_stub.py")
+        if name in PAGE_HOSTS:
+            return (script == SELF and args[1:] == [name]) or (name == "lan" and script == ROOT / "services/lan_pages.py")
+        if name == "vla":
+            return script in (VLA, ROOT.parent / "starbucks-vla-stub/vla_stub.py")
+        return False
     except (IndexError, OSError, UnicodeError):
         return False
 
 
 def owner(name):
+    """查出该服务当前占着端口的进程号；没起来返回 None。
+
+    如果端口被占但确认不了是本项目的进程，直接报错而不是硬杀。
+    """
     pids = set()
     for host, port in PORTS[name]:
         lines = subprocess.check_output(["ss", "-Hltnp", f"sport = :{port}"], text=True)
@@ -70,12 +89,14 @@ def owner(name):
 
 
 def status(name):
+    """读该服务的健康状态；只读，不触发任何动作。"""
     port, path = {"agent": (PORT, "api/status"), "vla": (8001, "status"), "camera": (8003, "health")}[name]
     with HTTP.open(f"http://127.0.0.1:{port}/{path}", timeout=2) as response:
         return json.load(response)
 
 
 def idle(name):
+    """确认该服务当前空闲；有任务在跑就拒绝停机，避免打断一杯咖啡。"""
     s = status(name)
     if name == "agent":
         ready = s.get("ok") is True and s.get("running") is False and s.get("stopping") is False
@@ -86,6 +107,11 @@ def idle(name):
 
 
 def terminate(name, pid):
+    """停止一个服务进程，并在 4 秒内确认它真的退出了。
+
+    不同服务用的信号不同：Agent 用 SIGUSR1（由订单锁决定能否退出），
+    相机桥接用 SIGINT（让 ROS 前台循环收尾），其余用 SIGTERM。
+    """
     fd = os.pidfd_open(pid)
     try:
         if owner(name) != pid:
@@ -108,6 +134,11 @@ def terminate(name, pid):
 
 
 def ensure(name, cmd):
+    """确保某个服务在跑：没跑就启动，然后等到它真正就绪。
+
+    相机服务额外要求「时间戳在前进」，因为进程起来不等于有画面；
+    其它服务只要求端口监听 + 状态接口返回空闲。
+    """
     pid = owner(name)
     child = None
     log = (CAM_LOG if name == "camera" else LOGS) / f"{name}.log"
@@ -130,7 +161,7 @@ def ensure(name, cmd):
                         break
                     first = stamp
                 else:
-                    if name != "lan":
+                    if name not in PAGE_HOSTS:
                         idle(name)
                     break
         except (OSError, ValueError, RuntimeError):
@@ -144,17 +175,27 @@ def ensure(name, cmd):
 
 
 def camera_command(action):
+    """通过 SSH 到 Orin 上启停相机桥接。
+
+    把本脚本本身作为 stdin 推过去执行，这样 Orin 上不用单独维护一份代码。
+    """
     subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                     "-o", "ConnectTimeout=4", f"astribot@{ORIN}", f"/usr/bin/python3 - camera-{action}"],
                    input=SELF.read_bytes(), check=True, timeout=35)
 
 
-def stop():
-    pids = {name: owner(name) for name in ("agent", "vla", "lan")}
+def idle_workstation_services():
+    """一次性收集各服务进程号，并确认 Agent 和 VLA 都不忙。"""
+    pids = {name: owner(name) for name in ("agent", "vla", *PAGE_HOSTS)}
     for name in ("agent", "vla"):
         if pids[name] is not None:
             idle(name)
-    for name, pid in pids.items():
+    return pids
+
+
+def stop():
+    """停掉工作站上的本项目服务，并让 Orin 停掉相机桥接。"""
+    for name, pid in idle_workstation_services().items():
         if pid is not None:
             if name == "vla":
                 idle(name)
@@ -164,6 +205,10 @@ def stop():
 
 
 def start(check=False):
+    """启动整套遥操环境：相机 → VLA stub → Agent → 局域网页面。
+
+    --check 只跑 Agent 的只读启动检查，不真正起服务。
+    """
     os.environ.update(COFFEE_CAMERA_URL=f"http://{ORIN}:8003", COFFEE_VLA_URL="http://127.0.0.1:8001",
                       PYTHONUNBUFFERED="1")
     python = ROOT / ".venv/bin/python"
@@ -172,18 +217,34 @@ def start(check=False):
     if check:
         subprocess.run([*agent, "--check"], cwd=ROOT, check=True)
         return
-    for name in ("agent", "vla", "lan"):
-        if owner(name) is not None and name != "lan":
-            idle(name)
+    idle_workstation_services()
     camera_command("start")
     ensure("vla", [sys.executable, "-u", str(VLA), "--host", "0.0.0.0", "--port", "8001"])
     ensure("agent", [*agent, "--teleop"])
-    ensure("lan", [sys.executable, str(SELF), "lan"])
-    print(f"下单 http://{LAN}:{PORT}/   相机 http://{LAN}:18763/   指令 http://{LAN}:8001/")
+    start_pages()
+
+
+def start_pages():
+    """在有线/无线网卡上各起一个转发页；网卡没连上就跳过并提示。"""
+    for name, host in PAGE_HOSTS.items():
+        if name == "wifi":
+            try:
+                with socket.socket() as probe:
+                    probe.bind((host, 0))
+            except OSError as exc:
+                if exc.errno != errno.EADDRNOTAVAIL:
+                    raise
+                print(f"无线地址 {host} 未连接，跳过无线入口。")
+                continue
+        ensure(name, [sys.executable, str(SELF), name])
+        label = "无线" if name == "wifi" else "有线"
+        print(f"{label}  下单 http://{host}:{PORT}/   相机 http://{host}:{PREVIEW_PORT}/   指令 http://{host}:8001/")
 
 
 async def relay(host, port, reader, writer):
+    """把一条 TCP 连接双向转发到目标地址，用于给局域网暴露本机服务。"""
     async def copy(source, target):
+        """单向搬运数据；读到结尾就半关闭对端。"""
         while data := await source.read(65536):
             target.write(data)
             await target.drain()
@@ -202,15 +263,20 @@ async def relay(host, port, reader, writer):
             upstream.close()
 
 
-async def lan_pages():
-    async with await asyncio.start_server(partial(relay, "127.0.0.1", PORT), LAN, PORT):
-        async with await asyncio.start_server(partial(relay, ORIN, 8003), LAN, 18763) as preview:
+async def lan_pages(host):
+    """在指定网卡地址上同时转发下单页和相机预览页。"""
+    async with await asyncio.start_server(partial(relay, "127.0.0.1", PORT), host, PORT):
+        async with await asyncio.start_server(partial(relay, ORIN, 8003), host, PREVIEW_PORT) as preview:
             await preview.serve_forever()
 
 
 def main(args):
-    if args == ["lan"]:
-        return asyncio.run(lan_pages())
+    """命令行分发：start / stop / camera-start / camera-stop，或充当某个网卡的转发页。
+
+    用文件锁保证同一时刻只有一个启停命令在执行，避免两个终端互相打断。
+    """
+    if len(args) == 1 and args[0] in PAGE_HOSTS:
+        return asyncio.run(lan_pages(PAGE_HOSTS[args[0]]))
     folder = CAM_LOG if args in (["camera-start"], ["camera-stop"]) else LOGS
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "control.lock").open("a") as lock:

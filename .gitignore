@@ -12,6 +12,10 @@ runs/
 logs/
 .coverage
 .pytest_cache/
+/.ruff_cache/
+
+# Local reference video
+/制作咖啡.mp4
 
 # Local configuration and credentials
 .env

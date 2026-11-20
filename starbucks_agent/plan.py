@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 
 def _find_drink(text: str, drinks: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any]] | None:
+    """在订单文字里找饮品。多个命中时取名称最长的那个，避免「拿铁」被「铁」抢先匹配。"""
     candidates: list[tuple[str, dict[str, Any], str]] = []
     for drink_id, drink in drinks.items():
         names = [str(drink.get("name", drink_id)), *map(str, drink.get("aliases", []))]
@@ -26,6 +27,11 @@ def _find_drink(text: str, drinks: dict[str, dict[str, Any]]) -> tuple[str, dict
 
 
 def _option_from_text(text: str, key: str, drink: dict[str, Any]) -> str | None:
+    """从订单文字里抽取杯型/糖度/冷热，返回选项代码（small、3、hot…）。
+
+    没提到就返回 None，交给饮品 YAML 的 defaults 补默认值。
+    labels 里的中文名反过来就是关键词表，所以新增选项只需改 YAML。
+    """
     labels = drink.get("labels", {}).get(key, {})
     aliases = {str(label): str(value) for value, label in labels.items()}
     extra = {"serving": {"不加冰": "none", "冰": "standard", "冷": "standard"},
@@ -36,6 +42,12 @@ def _option_from_text(text: str, key: str, drink: dict[str, Any]) -> str | None:
 
 
 def _matches_when(condition: dict[str, Any], selected: dict[str, str]) -> bool:
+    """判断某一步的 when 条件是否成立。
+
+    支持两种写法：
+        when: {temperature: iced}           只有冰饮才走这一步
+        when: {sweetness: {not: none}}      只要不是无糖就走这一步
+    """
     for key, expected in condition.items():
         actual = selected.get(key)
         if isinstance(expected, dict) and "not" in expected:
@@ -93,6 +105,11 @@ def _compose_drink_recipe(drink_id: str, drink: dict[str, Any], selected: dict[s
 
 
 def _build_drink_recipe(text: str, drinks: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """只靠订单文字和 YAML 拼配方。
+
+    LLM 不可用、或者跑 mock 时走这条路：识别饮品 → 抽选项 → 算用量 → 过滤步骤。
+    找到饮品返回完整配方，找不到返回 None（上层会中止整单）。
+    """
     found = _find_drink(text, drinks)
     if not found:
         return None
@@ -103,6 +120,10 @@ def _build_drink_recipe(text: str, drinks: dict[str, dict[str, Any]]) -> dict[st
 
 
 def _find_structured_drink(parsed: dict[str, Any], drinks: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any]] | None:
+    """把 LLM 返回的结构化结果对到饮品目录里的某一项。
+
+    先按 drink_id 精确匹配；匹配不上再拿名称走一遍文字匹配（LLM 偶尔返回中文名）。
+    """
     candidate = str(parsed.get("drink_id", parsed.get("drink", "")))
     if candidate in drinks:
         return candidate, drinks[candidate]
@@ -165,6 +186,10 @@ def render_instruction(step: str, cfg: Config, recipe: dict[str, Any], override:
 
 
 def _measurement_status(out: StepOutcome) -> Verdict | None:
+    """先处理「调用失败」和「判不了」两种确定情况。
+
+    返回 None 表示情况不明确，调用方可继续按 measure 里的数值判定。
+    """
     if not out.ok:
         return Verdict.FAIL
     if out.meta.get("uncertain") or "measure" not in out.meta:
@@ -173,7 +198,9 @@ def _measurement_status(out: StepOutcome) -> Verdict | None:
 
 
 def _flag(key: str):
+    """布尔型判据：measure[key] 为真才算通过（如 cup_ready、lid_ok）。"""
     def oracle(out: StepOutcome, ctx: Ctx) -> Verdict:
+        """缺 measure 或服务声明不确定时先返回 UNKNOWN，交给上层决定。"""
         status = _measurement_status(out)
         if status is not None:
             return status
@@ -182,7 +209,9 @@ def _flag(key: str):
 
 
 def _at_least(key: str, minimum: float):
+    """数值型判据：measure[key] 达到阈值才算通过（如糖浆泵数、奶量毫升）。"""
     def oracle(out: StepOutcome, ctx: Ctx) -> Verdict:
+        """阈值判断；measure 里不是数字时按未知处理，不当成失败。"""
         status = _measurement_status(out)
         if status is not None:
             return status
@@ -196,15 +225,25 @@ def _at_least(key: str, minimum: float):
 
 @dataclass(frozen=True)
 class Skill:
+    """一个制作步骤的静态定义：怎么判、判什么、失败了能不能重来。
+
+    注意：这里只描述「一步是什么」，不描述「怎么推进」。
+    真正的派发、等待、视觉验收、取消都在 engine.py。
+    """
+
     name: str
-    measure: str = ""
-    quantity_key: str = ""
-    minimum: float = 0
+    measure: str = ""          # 从响应 measure 里读哪个键
+    quantity_key: str = ""     # 需要按配方动态取阈值时，配方里的字段名
+    minimum: float = 0         # 没有 quantity_key 时的固定阈值
     station: str = ""          # 位置由饮品或单步配置提供
-    irreversible: bool = False
+    irreversible: bool = False # 不可逆步骤：判不了就按失败处理
     fallback: str = "retry"
 
     def execute(self, ctx: Ctx, rt: Runtime) -> StepOutcome:
+        """真正下发这一步。
+
+        accept_order 是纯本地校验；零冰量直接本地跳过；其余都走 VLA。
+        """
         if self.name == "accept_order":
             ok = bool(ctx.recipe.get("name"))
             return StepOutcome(ok=ok, meta={"measure": {"recipe_ok": ok}},
@@ -215,6 +254,11 @@ class Skill:
         return _vla_step(ctx, rt, self.name, instruction)
 
     def oracle(self, out: StepOutcome, ctx: Ctx) -> Verdict:
+        """按 measure 判定这一步成没成。
+
+        注意：远程 VLA 模式下 engine 会跳过这里，直接走视觉验收；
+        这套判据只在 mock 和开启恢复策略时才生效。
+        """
         if self.name == "accept_order":
             return Verdict.PASS if out.ok else Verdict.FAIL
         if self.name == "add_ice" and int(ctx.recipe.get("cubes", self.minimum)) <= 0:
@@ -226,6 +270,12 @@ class Skill:
 
 
 def _vla_step(ctx: Ctx, rt: Runtime, step: str, instruction: str) -> StepOutcome:
+    """把一步指令递给 VLA，并把当前请求登记到 ctx 上。
+
+    这里只负责「递到」和「收下响应」，不判断动作是否完成——
+    完成与否由 engine 的视觉验收决定。
+    active_request_id 用于识别迟到响应：超时取消后回来的结果不能覆盖新步骤。
+    """
     request_id = f"vla-{uuid.uuid4().hex}"
     ctx.current_instruction = instruction
     ctx.active_request_id = request_id

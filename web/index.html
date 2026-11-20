@@ -1,214 +1,314 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Starbucks Agent 调试台</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#183f35">
+  <title>咖啡工作台 · Astribot S1</title>
   <style>
-    :root { font-family: Inter, "Microsoft YaHei", system-ui, sans-serif; color: #24352d; background: #f4f1ea; }
-    * { box-sizing: border-box; }
-    body { margin: 0; }
-    header { background: linear-gradient(115deg, #183f2e, #006241 58%, #0b7a55); color: #fff; padding: 24px max(20px, calc((100vw - 1240px) / 2)); }
-    header h1 { margin: 0 0 5px; font-size: 25px; letter-spacing: .2px; }
-    header p { margin: 0; color: #d9efe2; font-size: 13px; }
-    main { max-width: 1240px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; grid-template-columns: 430px 1fr; }
-    .card { background: #fff; border: 1px solid #e7dfd7; border-radius: 16px; padding: 18px; box-shadow: 0 5px 18px #2b211d0b; }
-    h2 { font-size: 16px; margin: 0 0 14px; }
-    h3 { font-size: 14px; margin: 20px 0 9px; }
-    label { display: block; font-size: 12px; color: #6d625c; margin: 12px 0 6px; font-weight: 700; }
-    input, select, button { font: inherit; }
-    input, select { width: 100%; border: 1px solid #d8cec6; border-radius: 9px; padding: 9px 10px; background: #fff; color: #2b211d; }
-    button { border: 0; border-radius: 9px; padding: 10px 13px; cursor: pointer; font-weight: 700; }
-    button.primary { width: 100%; background: #00754a; color: white; margin-top: 15px; box-shadow: 0 8px 18px #00754a2b; }
-    button.danger { background: #fbe8e3; color: #a32f20; }
-    button:disabled { opacity: .55; cursor: wait; }
-    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .menu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 14px; }
-    .menu-card { min-height: 60px; color: #176b3d; background: #f0f6f2; border: 1px solid #d7e5dc; font-size: 16px; }
-    .menu-card.selected { outline: 3px solid #00754a; outline-offset: 2px; }
-    .order-summary { margin: 12px 0 0; padding: 11px 12px; border-radius: 10px; background: #edf6f0; color: #176b3d; font-size: 13px; font-weight: 700; }
-    .hint { color: #82766d; font-size: 12px; line-height: 1.5; }
-    .flow { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 3px; margin-bottom: 14px; }
-    .flow-step { white-space: nowrap; padding: 7px 10px; border-radius: 999px; background: #f0ece7; color: #81766e; font-size: 11px; }
-    .flow-step.active { background: #dcefe5; color: #176b3d; font-weight: 700; }
-    .flow-step.failed { background: #fbe5df; color: #9d2c1e; font-weight: 700; }
-    .flow-step.unknown { background: #fff1cf; color: #996000; font-weight: 700; }
-    .summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-    .pill { border-radius: 999px; padding: 7px 10px; background: #f0ece7; font-size: 12px; }
-    .pill.ok { background: #e0f2e6; color: #176b3d; }
-    .pill.fail { background: #fbe5df; color: #9d2c1e; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 760px; }
-    #tables { overflow-x: auto; }
-    th, td { padding: 9px 7px; border-bottom: 1px solid #eee8e3; text-align: left; }
-    th { color: #81766e; font-weight: 700; }
-    td.pass { color: #17733d; font-weight: 700; } td.unknown { color: #996000; font-weight: 700; } td.fail { color: #b02a1c; font-weight: 700; }
-    pre { white-space: pre-wrap; max-height: 270px; overflow: auto; padding: 12px; border-radius: 10px; background: #241d1a; color: #f7f1eb; font: 11px Consolas, monospace; }
-    .empty { color: #8a7d74; font-size: 13px; padding: 30px 0; text-align: center; }
-    @media (max-width: 850px) { main { grid-template-columns: 1fr; } }
+    :root{color-scheme:light;font-family:Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:#292d28;background:#f5f2e9;--green:#183f35;--muted:#59635a;--line:#dadcd0;--paper:#fffef9;--gold:#e8bf7e}
+    *{box-sizing:border-box}body{margin:0;min-height:100vh}button,input,select{font:inherit}button,select{cursor:pointer}
+    :focus-visible{outline:3px solid #a26727;outline-offset:3px}[hidden]{display:none!important}
+    .topbar{background:var(--green);color:#fffdf5}.bar,.layout{max-width:1296px;margin:auto;padding-inline:clamp(18px,3.8vw,54px)}
+    .bar{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:20px}.brand,.bar-right,.title-row,.qty,.tags{display:flex;align-items:center;gap:10px}
+    .mark{position:relative;display:block;flex:none;width:39px;height:39px;background:#ead3a6;border-radius:12px}
+    .mark:before,.mark:after{content:"";position:absolute;border:2px solid var(--green)}
+    .mark:before{left:8px;top:12px;width:17px;height:12px;border-radius:2px 2px 8px 8px}
+    .mark:after{left:27px;top:14px;width:4px;height:5px;border-radius:0 6px 6px 0;border-left:0}
+    .brand-name{font-size:18px;letter-spacing:.035em;font-weight:750}.device{padding-left:14px;border-left:1px solid #60796d;color:#e1e7db;font-size:13px}
+    .net{display:inline-flex;align-items:center;gap:7px;color:#dbdfcb;font-size:13px}.net:before{content:"";width:8px;height:8px;border-radius:50%;background:#e1bd75}.net[data-state=ok]:before{background:#a7d2a5}.net[data-state=error]:before{background:#f0a18c}
+    .layout{padding-block:clamp(22px,4vw,48px) 48px;display:grid;grid-template-columns:minmax(302px, .86fr) minmax(0,1.46fr);align-items:start;gap:clamp(16px,2.2vw,30px)}
+    .panel{background:var(--paper);border:1px solid var(--line);border-radius:20px;min-width:0;box-shadow:0 5px 20px #273a2907}
+    .pad{padding:clamp(18px,2.25vw,30px)}h1,h2,h3,p{margin:0}h1,h2{font-size:clamp(21px,2.4vw,29px);line-height:1.3;letter-spacing:-.03em}h3{font-size:16px}.title-row{justify-content:space-between;gap:12px;margin-bottom:24px}
+    .subtle,.scene,.hint{font-size:13px;color:var(--muted);line-height:1.65}.scene{font-size:12px;color:#d7e3d7;padding-right:15px;border-right:1px solid #60796d}
+    .mode-switch{display:inline-flex;gap:3px;background:#f0f0e7;border:1px solid #e1e1d6;border-radius:9px;padding:3px}
+    .mode-switch button{border:0;border-radius:6px;background:transparent;padding:6px 9px;color:#505c53;font-size:12px;font-weight:650}.mode-switch button[aria-pressed=true]{background:var(--paper);color:var(--green);box-shadow:0 1px 4px #243b2824}
+    .menu-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:18px}
+    .menu-card{display:flex;align-items:center;gap:12px;min-height:78px;padding:12px;background:#f6f2e8;color:#493b2f;border:1px solid #dedace;border-radius:12px;font-weight:750;text-align:left;overflow-wrap:anywhere}
+    .menu-card:hover,.menu-card[aria-pressed=true]{border-color:#51735a}.menu-card[aria-pressed=true]{background:#e7eedf;box-shadow:inset 0 0 0 1px #51735a;color:var(--green)}
+    .drink-icon{position:relative;display:inline-block;flex:none;margin:3px 2px;width:35px;height:35px;border:4px solid #faf6e6;border-radius:50%;background:radial-gradient(ellipse at 64% 39%,#9c623a 0%,#72442b 45%,#42291d 81%);box-shadow:0 0 0 1px #ad9c7d,1px 3px 3px #55452832}
+    .drink-icon:before{content:"";position:absolute;right:-10px;top:9px;width:5px;height:6px;border:2px solid #ad9c7d;border-left:0;border-radius:0 5px 5px 0}
+    .drink-icon.latte{background:radial-gradient(ellipse at 50% 44%,#fff1d0 0 15%,#c29160 17% 21%,#f6dda9 23% 34%,#c29160 36% 42%,#ead09d 44% 51%,#a87143 59%)}
+    label{display:block;font-size:13px;color:#4b554d;font-weight:650;margin-bottom:7px}.fields{display:grid;grid-template-columns:1fr 1fr;gap:14px 12px}
+    input,select{width:100%;min-width:0;background:#fffefb;color:#29372b;border:1px solid #cdd2c5;border-radius:9px;padding:9px 10px;min-height:42px}
+    .qty{gap:0;min-height:42px;border:1px solid #cdd2c5;border-radius:9px;overflow:hidden;background:#fffefb}.qty button{padding:0;width:33px;align-self:stretch;flex:none;background:transparent;color:var(--green);font-size:19px;border:0}.qty button:hover{background:#e9eddf}
+    .qty input{border:0;border-radius:0;min-height:38px;text-align:center;padding:4px;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}.qty :focus-visible{outline-offset:-3px}
+    #customFields{margin:0 0 16px}.checkout{border-top:1px solid var(--line);padding-top:17px;margin-top:22px}.checkout small{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}.checkout strong{font-size:15px;overflow-wrap:anywhere}
+    button.primary,button.danger{border-radius:9px;border:0;font-weight:700}.primary{display:flex;align-items:center;justify-content:space-between;width:100%;padding:12px 16px;background:var(--green);color:#fffef6;margin-top:14px}.primary:hover:enabled{background:#245747}.primary span:last-child{font-size:18px;line-height:1}
+    button:disabled{cursor:default}.primary:disabled,.danger:disabled{opacity:.48}.status-line{font-size:12px;line-height:1.55;color:var(--muted);margin-top:8px;overflow-wrap:anywhere}
+    .board{display:flex;justify-content:space-between;align-items:center;gap:20px;color:#f8f8eb;background:var(--green);padding:clamp(18px,2.6vw,32px);border-radius:15px}
+    .board-text{min-width:0}.board-kicker{font-size:12px;color:#e5c791;font-weight:650}.board h3{font-size:clamp(21px,2.4vw,30px);margin:6px 0;line-height:1.35;overflow-wrap:anywhere}.board p{font-size:13px;line-height:1.65;color:#e1eadd;overflow-wrap:anywhere}
+    .meter{--progress:0%;flex:none;width:76px;aspect-ratio:1;border-radius:50%;background:conic-gradient(var(--gold) var(--progress),#426357 0);padding:4px}.meter-inner{height:100%;border-radius:50%;background:var(--green);display:grid;place-content:center;text-align:center}.meter strong{font:650 19px/1.15 Arial,sans-serif;color:#fff7df}.meter small{font-size:10px;color:#ccdacd;margin-top:3px}
+    .tags{flex-wrap:wrap;gap:7px;margin-top:13px}.tags:empty{display:none}.pill{display:inline-flex;align-items:center;border-radius:5px;background:#eeeee5;color:#53604f;font-size:12px;padding:5px 8px;font-weight:600}.pill.ok{background:#e2edde;color:#305e40}.pill.fail{background:#fae9df;color:#934427}
+    .list-area{margin-top:20px}.empty{font-size:13px;color:var(--muted);line-height:1.65}.live-steps{list-style:none;padding:0;margin:10px 0 0}.live-steps li{display:grid;grid-template-columns:27px 1fr auto;align-items:baseline;gap:10px;padding:10px 3px;border-top:1px solid #e4e5db;font-size:14px;line-height:1.6}.live-steps .n{font:600 12px/24px Arial,sans-serif;color:#596259;text-align:center;background:#f0f0e8;border-radius:50%;width:24px;height:24px}.live-steps li[aria-current=step] .n{background:var(--green);color:#f3f1df}.live-steps .step-status{font-size:12px;color:var(--muted)}.live-steps li[aria-current=step]{color:var(--green);font-weight:700}
+    details{border-top:1px solid var(--line);margin-top:18px;padding-top:12px}summary{cursor:pointer;font-size:13px;font-weight:650;color:#48594b;padding:3px 0}.cup-result{margin-top:12px}.table-wrap{overflow:auto;max-width:100%;margin-top:8px}table{border-collapse:collapse;width:100%;min-width:690px;font-size:12px;line-height:1.55}
+    th,td{text-align:left;padding:8px;border-bottom:1px solid #e1e2d8;vertical-align:top}th{color:#566051;background:#f3f2e9;font-weight:600}td.pass{color:#346144}td.fail,td.unknown{color:#98432c}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;background:#26382e;color:#edf1e4;padding:14px;border-radius:8px;font:12px/1.6 Consolas,monospace}
+    .stop-bar{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:20px;padding-top:15px;border-top:1px solid var(--line)}.danger{flex:none;color:#8c3a27;background:#f7e9df;padding:10px 12px;font-size:13px}.danger:enabled:hover{background:#f1d9c8}.stop-bar .hint{font-size:12px}
+    #connection{margin-top:12px;background:#faf0d8;color:#784e13;padding:8px 10px;border-radius:8px}.raw-panel{margin:0;padding:12px clamp(18px,2.25vw,30px);background:#faf9f3;border-radius:0 0 20px 20px}
+    @media(max-width:880px){.layout{grid-template-columns:minmax(270px,.83fr) minmax(0,1.12fr)}.title-row{align-items:flex-start;flex-wrap:wrap}.meter{width:62px}.menu-card{gap:8px}.bar{min-height:64px}}
+    @media(max-width:700px){.layout{grid-template-columns:minmax(0,1fr);padding-block:16px 28px}.menu-card{min-height:62px}.title-row{margin-bottom:15px}.brand-name{font-size:16px}.bar-right{gap:6px}.scene{display:none}.device{font-size:12px;padding-left:9px}.stop-bar{gap:8px}.layout[data-running=true] .monitor{grid-row:1}}
+    @media(max-width:400px){.layout,.bar{padding-inline:12px}.pad{padding:15px}.device{display:none}.meter{width:56px}.board{padding:16px;gap:9px}}
   </style>
 </head>
 <body>
-  <header>
-    <h1>咖啡制作测试台</h1>
-    <p>星尘智能机器人 Astribot-S1 · 选择饮品，生成订单并验证完整制作流程</p>
-  </header>
-  <main>
-    <section class="card">
-      <h2>选择饮品</h2>
-      <div class="menu-grid" id="menuGrid"></div>
-      <label for="orderPreset">订单类型</label>
-      <select id="orderPreset"></select>
-      <label for="customOrder">自定义订单</label>
-      <input id="customOrder" placeholder="选择自定义后填写，例如：大杯少冰拿铁" />
-      <label for="cups">杯数</label><input id="cups" type="number" min="1" max="20" value="1" />
-      <p class="hint">每步先等待饮品配置中的预留时间，再连续识图，成功后进入下一步。可随时停止流程。</p>
-      <p class="hint" id="sceneMode"></p>
-      <div class="grid2">
-        <div><label for="size">杯型</label><select id="size"></select></div>
-        <div><label for="serving">冷热 / 冰量</label><select id="serving"></select></div>
-        <div><label for="sweetness">甜度</label><select id="sweetness"></select></div>
+  <header class="topbar"><div class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><h1 class="brand-name">咖啡工作台</h1><span class="device">Astribot S1</span></div>
+    <div class="bar-right"><span id="sceneMode" class="scene" hidden></span><span class="net" id="network" role="status">正在连接 Agent</span></div>
+  </div></header>
+  <main class="layout" id="layout">
+    <section class="panel pad" aria-labelledby="orderTitle">
+      <div class="title-row"><h2 id="orderTitle">下单</h2>
+        <div class="mode-switch" role="group" aria-label="下单方式"><button id="menuMode" type="button" aria-pressed="true">选饮品</button><button id="textMode" type="button" aria-pressed="false">自定义</button></div>
       </div>
-      <div class="order-summary" id="orderSummary">请选择饮品和规格</div>
-      <button class="primary" id="run" disabled>运行流程</button>
-      <button class="danger" id="stop" disabled style="width:100%;margin-top:10px">停止 Agent 流程</button>
-      <p class="hint">停止仅结束 Agent 流程和当前指令会话；遥操机器人的停止请在机器人侧操作。停止后不能从原步骤续作。</p>
-      <div class="hint" id="status" style="margin-top:10px">等待运行</div>
+      <form id="orderForm">
+        <div class="menu-grid" id="menuGrid" role="group" aria-label="饮品"></div>
+        <div id="customFields" hidden><label for="customOrder">订单内容</label><input id="customOrder" placeholder="例如：大杯少冰拿铁" disabled></div>
+        <div class="fields">
+          <div class="spec"><label for="size">杯型</label><select id="size"></select></div>
+          <div class="spec"><label for="serving">冷热 / 冰量</label><select id="serving"></select></div>
+          <div class="spec"><label for="sweetness">甜度</label><select id="sweetness"></select></div>
+          <div><label for="cups">杯数</label><div class="qty"><button type="button" id="minusCup" aria-label="减少一杯">−</button><input id="cups" type="number" min="1" max="20" step="1" value="1" required><button type="button" id="plusCup" aria-label="增加一杯">+</button></div></div>
+        </div>
+        <div class="checkout"><small>订单预览</small><strong id="orderSummary">正在读取饮品菜单…</strong></div>
+        <button class="primary" id="run" type="submit" disabled><span>提交制作</span><span aria-hidden="true">→</span></button>
+      </form>
+      <div class="status-line" id="status">等待连接</div>
     </section>
-
-    <section class="card">
-      <h2>流程结果</h2>
-      <div id="flow" class="flow"></div>
-      <div id="summary" class="summary"><span class="pill">尚无结果</span></div>
-      <div id="tables" class="empty">运行后显示每杯的步骤结果</div>
-      <h3>原始 JSON</h3>
-      <pre id="raw">尚无结果</pre>
+    <section class="panel monitor" aria-labelledby="monitorTitle">
+      <div class="pad"><div class="title-row"><h2 id="monitorTitle">制作进度</h2></div>
+        <div class="board" role="status"><div class="board-text"><span class="board-kicker" id="boardKicker">当前任务</span><h3 id="boardTitle">等待订单</h3><p id="boardDetail">提交饮品后，这里会显示机器人当前的制作步骤。</p></div>
+          <div class="meter" id="meter" aria-hidden="true"><div class="meter-inner"><strong id="meterValue">—</strong><small id="meterUnit">步骤</small></div></div>
+        </div>
+        <div id="summary" class="tags"></div><p id="connection" class="hint" hidden></p>
+        <div id="tables" class="list-area"></div>
+        <div class="stop-bar" id="stopBar" hidden><p class="hint">停止后需重新下单。遥操急停请在机器人侧操作。</p><button class="danger" id="stop" type="button" disabled>停止 Agent 流程</button></div>
+      </div>
+      <details class="raw-panel"><summary>原始 JSON</summary><pre id="raw">等待订单</pre></details>
     </section>
   </main>
 <script>
   const $ = id => document.getElementById(id);
-  let drinks = [];
-  let selectedDrink = null;
-  let navigationEnabled = true;
-  let requestPending = false;
-  let menuReady = false;
-  let serverRunning = false;
-  let statusPolling = false;
-  const optionKeys = ['size', 'serving', 'sweetness'];
-  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-  function labelFor(key, value) {
-    return String(selectedDrink?.labels?.[key]?.[value] ?? value);
-  }
+  const options = ['size', 'serving', 'sweetness'];
+  const phases = {receiving:'已接单', planning:'生成制作步骤', navigating:'正在导航', executing:'执行动作',
+    waiting:'等待动作完成', waiting_frame:'读取相机画面', verifying:'视觉验收中', recovering:'正在恢复', done:'本杯完成', aborted:'本杯已中止'};
+  const verdicts = {pass:'已完成', fail:'失败', unknown:'待确认'};
+  const observations = {completed:'已识别完成', incomplete:'尚未识别完成', camera_unavailable:'相机帧不可用', verifier_error:'识别请求异常'};
+  const stepNames = {accept_order:'接单',prepare_cup:'取杯贴标',brew:'接浓缩',add_syrup:'加糖浆',add_water:'加水',add_milk:'倒奶',add_ice:'加冰',pour_coffee:'倒入浓缩',seal_lid:'压盖',package:'打包',deliver:'交付'};
+  let drinks = [], selectedDrink = null, custom = false, navigationEnabled = true;
+  let menuReady = false, connected = false, serverRunning = false, stopping = false, liveStatus = false;
+  let requestPending = false, statusPolling = false, generation = 0;
+  let lastRunId = null, knownResult = null, runBeforeSubmit = null, lastProgress = '';
+  function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function stepName(s) { return stepNames[s] || s || '—'; }
   function orderParts() {
-    return [...optionKeys.map(key => labelFor(key, $(key).value)), selectedDrink?.name || $('orderPreset').value];
+    return [...options.map(k => selectedDrink?.labels?.[k]?.[$(k).value] ?? $(k).value), selectedDrink?.name].filter(Boolean);
   }
-  function updateOrderSummary() {
-    $('orderSummary').textContent = $('orderPreset').value === '__custom__'
-      ? ($('customOrder').value.trim() || '请输入订单') : orderParts().join(' · ');
+  function preview() {
+    $('orderSummary').textContent = custom ? ($('customOrder').value.trim() || '请输入订单内容') : orderParts().join(' · ');
+    if ($('cups').validity.valid && Number($('cups').value) > 1) $('orderSummary').textContent += ' × ' + $('cups').value;
+    $('minusCup').disabled = Number($('cups').value) <= 1;
+    $('plusCup').disabled = Number($('cups').value) >= 20;
   }
-  function applyDrink(drinkId) {
-    selectedDrink = drinks.find(drink => drink.id === drinkId) || drinks[0] || null;
+  function applyDrink(id) {
+    selectedDrink = drinks.find(d => d.id === id) || drinks[0];
     if (!selectedDrink) return;
-    $('orderPreset').value = selectedDrink.id;
-    $('customOrder').disabled = true;
-    for (const key of optionKeys) {
+    for (const key of options) {
       const values = selectedDrink.options?.[key] || [];
-      $(key).disabled = !values.length;
-      $(key).replaceChildren(...values.map(v => new Option(labelFor(key, v), v)));
+      $(key).replaceChildren(...values.map(v => new Option(selectedDrink.labels?.[key]?.[v] ?? v, v)));
+      $(key).disabled = !values.length || custom;
       if (selectedDrink.defaults?.[key] != null) $(key).value = String(selectedDrink.defaults[key]);
     }
-    document.querySelectorAll('.menu-card').forEach(card => card.classList.toggle('selected', card.dataset.id === selectedDrink.id));
-    updateOrderSummary();
+    document.querySelectorAll('.menu-card').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.id === selectedDrink.id)));
+    preview();
   }
-  $('customOrder').oninput = updateOrderSummary;
-  optionKeys.forEach(id => $(id).onchange = updateOrderSummary);
-  $('orderPreset').onchange = () => {
-    const value = $('orderPreset').value;
-    $('customOrder').disabled = value !== '__custom__';
-    if (value !== '__custom__') applyDrink(value);
+  function mode(useText) {
+    custom = useText;
+    $('customFields').hidden = !custom;
+    $('customOrder').disabled = !custom;
+    $('customOrder').required = custom;
+    $('menuGrid').hidden = custom;
+    document.querySelectorAll('.spec').forEach(field => field.hidden = custom);
+    $('menuMode').setAttribute('aria-pressed', String(!custom));
+    $('textMode').setAttribute('aria-pressed', String(custom));
+    options.forEach(k => { $(k).disabled = custom || !selectedDrink?.options?.[k]?.length; });
+    preview();
+    if (custom) $('customOrder').focus();
+  }
+  $('menuMode').onclick = () => mode(false);
+  $('textMode').onclick = () => mode(true);
+  $('cups').oninput = $('customOrder').oninput = preview;
+  $('minusCup').onclick = () => { $('cups').stepDown(); preview(); };
+  $('plusCup').onclick = () => { $('cups').stepUp(); preview(); };
+  options.forEach(id => $(id).onchange = preview);
+  function controls() {
+    $('run').disabled = !menuReady || !connected || requestPending || serverRunning;
+    $('stop').disabled = !serverRunning || stopping;
+    $('stopBar').hidden = !serverRunning;
+    $('layout').dataset.running = String(serverRunning);
+  }
+  function showBoard(kicker, title, detail, done=0, total=0, unit='步骤') {
+    $('boardKicker').textContent = kicker;
+    $('boardTitle').textContent = title;
+    $('boardDetail').textContent = detail;
+    $('meterValue').textContent = total ? done + '/' + total : '—';
+    $('meterUnit').textContent = unit;
+    $('meter').style.setProperty('--progress', (total ? 100 * done / total : 0) + '%');
+  }
+  function network(state) {
+    connected = state;
+    $('network').textContent = state ? 'Agent 已连接' : 'Agent 连接中断';
+    $('network').dataset.state = state ? 'ok' : 'error';
+    $('connection').hidden = state;
+    $('connection').textContent = state ? '' : '进度暂未更新，正在重新连接 Agent。';
+  }
+  function message(title, detail, raw=null) {
+    lastProgress = '';
+    showBoard('当前任务', title, detail);
+    for (const id of ['summary','tables']) $(id).replaceChildren();
+    $('raw').textContent = raw ? JSON.stringify(raw,null,2) : '等待订单';
+  }
+  function progress(data) {
+    const key = JSON.stringify([data.run_id, data.stopping, data.progress]);
+    if (key === lastProgress) return;
+    const p = data.progress;
+    if (!p) message(data.stopping ? '正在停止' : '已接单', '等待 Agent 返回制作步骤。');
     else {
-      optionKeys.forEach(key => { $(key).disabled = true; });
-      document.querySelectorAll('.menu-card.selected').forEach(card => card.classList.remove('selected'));
-      updateOrderSummary();
+      const steps = p.steps || [], index = p.step_index, current = steps[index];
+      const phase = data.stopping ? '正在停止' : phases[p.phase] || '制作中';
+      const count = steps.filter(s => s.verdict === 'pass').length;
+      showBoard(p.order || '当前订单', phase, current ? current.instruction || stepName(current.id) : '', count, steps.length);
+      const tags = [];
+      if (p.cup_number && p.cups) tags.push('第 ' + p.cup_number + ' / ' + p.cups + ' 杯');
+      if (Number.isInteger(index) && current) tags.push('第 ' + (index + 1) + ' / ' + steps.length + ' 步');
+      if (p.polls > 0) tags.push('视觉验收 ' + p.polls + ' 次');
+      if (observations[p.last_poll]) tags.push(observations[p.last_poll]);
+      $('summary').innerHTML = tags.map(t => '<span class="pill">' + esc(t) + '</span>').join('');
+      $('tables').innerHTML = steps.length ? '<h3>制作步骤</h3><ol class="live-steps">' + steps.map((s,i) => {
+        const active = index === i && !s.verdict;
+        return `<li${active ? ' aria-current="step"' : ''}><span class="n">${i+1}</span><span>${esc(s.instruction || stepName(s.id))}</span><span class="step-status">${esc(verdicts[s.verdict] || (active ? '执行中' : '待执行'))}</span></li>`;
+      }).join('') + '</ol>' : '';
+      $('raw').textContent = JSON.stringify(p,null,2);
     }
-  };
+    lastProgress = key;
+  }
+  function finished(data) {
+    lastProgress = '';
+    if (data.error) {
+      message('流程出错', data.error, data);
+      $('status').textContent = '请查看运行结果。';
+      return;
+    }
+    const cups = data.summaries || [];
+    const limit = cups.flatMap(c => c.steps || []).find(s => s.error === 'visual_poll_limit_reached');
+    const title = limit ? '待人工确认' : data.stopped ? '已手动停止' : data.ok ? '制作完成' : '制作异常';
+    const count = cups.filter(c => c.ok).length;
+    const total = Math.max(cups.length, Object.keys(data.queue?.orders || {}).length);
+    const detail = limit ? '「' + (limit.instruction || stepName(limit.step)) + '」已验收 ' + limit.completion_polls + ' 轮，仍待确认。请核查现场。'
+      : (cups[0]?.order || '当前订单') + ' · 已完成 ' + count + ' / ' + total + ' 杯';
+    showBoard('订单结果', title, detail, count, total, '杯');
+    $('status').textContent = title;
+    $('summary').replaceChildren();
+    const timings = a => a?.length ? a.map(x => Number(x).toFixed(0)).join(', ') + ' ms' : '—';
+    $('tables').innerHTML = cups.map((cup,i) => `<details class="cup-result"${cups.length === 1 || !cup.ok ? ' open' : ''}><summary>第 ${i+1} 杯 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap" role="region" aria-label="本杯步骤明细" tabindex="0"><table><thead><tr><th>步骤</th><th>动作指令</th><th>判定</th><th>尝试</th><th>视觉轮数</th><th>总耗时</th><th>验收 / 取帧和验收</th><th>预留 / 导航上限</th><th>操作位置</th><th>降级</th></tr></thead><tbody>${(cup.steps || []).map(s =>
+      `<tr><td>${esc(stepName(s.step))}</td><td>${esc(s.instruction || '—')}</td><td class="${esc(s.verdict)}">${esc(verdicts[s.verdict] || s.verdict)}</td><td>${esc(s.attempts)}</td><td>${esc(s.completion_polls || 0)}</td><td>${Number(s.elapsed_s || 0).toFixed(1)} s</td><td>${esc(timings(s.completion_latency_ms))}<br>${esc(timings(s.vision_cycle_latency_ms))}</td><td>${Number(s.timeout_s || 0)} s / ${navigationEnabled ? Number(s.nav_timeout_s || 0) + ' s' : '关闭'}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
+    $('raw').textContent = JSON.stringify(data,null,2);
+  }
   function applyRunState(data) {
     const wasRunning = serverRunning;
     serverRunning = Boolean(data.running);
-    $('run').disabled = !menuReady || requestPending || serverRunning;
-    $('stop').disabled = !serverRunning || Boolean(data.stopping);
+    stopping = Boolean(data.stopping);
+    liveStatus = 'run_id' in data;
+    controls();
+    lastRunId = data.run_id ?? null;
     if (serverRunning) {
-      $('status').textContent = data.stopping ? '正在停止，等待当前请求结束…' : '运行中：等待步骤完成，可手动停止。';
-    } else if (wasRunning && !requestPending) {
-      $('status').textContent = 'Agent 当前已空闲。';
+      progress(data);
+      $('status').textContent = stopping ? '正在停止，等待当前请求结束…' : '当前订单正在制作。';
+    } else if (requestPending && lastRunId === runBeforeSubmit) {
+      return;
+    } else if (data.result && knownResult !== lastRunId) {
+      finished(data.result);
+      knownResult = lastRunId;
+    } else if (!liveStatus && wasRunning && lastProgress && !requestPending) {
+      message('流程已结束','可在提交这笔订单的页面查看结果。');
+      $('status').textContent = '可以下单';
+    } else if (liveStatus && !data.run_id && (lastProgress || knownResult)) {
+      knownResult = null;
+      message('等待订单','提交饮品后，这里会显示机器人当前的制作步骤。');
+      $('status').textContent = '可以下单';
+    } else if (!requestPending && !data.run_id && $('status').textContent === '等待连接') {
+      $('status').textContent = '可以下单';
     }
   }
   async function refreshRunState() {
     if (statusPolling) return;
     statusPolling = true;
+    const version = generation;
     try {
-      const res = await fetch('/api/status', {cache: 'no-store'});
+      const query = knownResult ? '?known_result=' + encodeURIComponent(knownResult) : '';
+      const res = await fetch('/api/status' + query, {cache:'no-store', signal:AbortSignal.timeout(5000)});
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '状态查询失败');
+      if (version !== generation) return;
+      network(true);
       applyRunState(data);
-    } catch (e) {
-      $('run').disabled = true;
-      $('status').textContent = `无法确认 Agent 状态：${e.message}，正在重试查询。`;
+    } catch {
+      if (version !== generation) return;
+      network(false);
+      controls();
     } finally { statusPolling = false; }
   }
   $('stop').onclick = async () => {
+    ++generation;
     $('stop').disabled = true;
     try {
-      const res = await fetch('/api/stop', {method: 'POST'});
+      const res = await fetch('/api/stop', {method:'POST'});
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '停止请求失败');
-      applyRunState(data);
+      ++generation;
+      serverRunning = Boolean(data.running);
+      stopping = Boolean(data.stopping);
+      controls();
+      if (stopping) $('status').textContent = '正在停止，等待当前请求结束…';
     } catch (e) {
-      $('status').textContent = `停止请求失败：${e.message}，请确认 Agent 连接。`;
-      await refreshRunState();
-    }
+      $('status').textContent = '停止请求失败：' + e.message;
+    } finally { await refreshRunState(); }
   };
-  refreshRunState();
-  setInterval(refreshRunState, 1000);
-  function render(data) {
-    const allSteps = data.summaries[0]?.steps || [];
-    const timings = values => values?.length ? values.map(v => Number(v).toFixed(0)).join(', ') + ' ms' : '—';
-    $('flow').innerHTML = allSteps.map(s => `<span class="flow-step ${s.verdict === 'pass' ? 'active' : s.verdict === 'fail' ? 'failed' : s.verdict === 'unknown' ? 'unknown' : ''}">${esc(s.step)}</span>`).join('');
-    const passed = data.summaries.filter(x => x.ok).length;
-    $('summary').innerHTML = `<span class="pill ${data.ok ? 'ok' : 'fail'}">${data.stopped ? '已手动停止' : data.ok ? '全部完成' : '存在失败'}</span><span class="pill">${passed}/${data.summaries.length} 杯</span>`;
-    $('tables').className = '';
-    $('tables').innerHTML = data.summaries.map(s => `<h3>${esc(s.cup)} · ${esc(s.order)}</h3><table><thead><tr><th>步骤</th><th>操作位置</th><th>instruction</th><th>判定</th><th>尝试</th><th>视觉轮询</th><th>验收 / 取帧+验收</th><th>总耗时</th><th>等待 / 导航上限</th><th>降级</th></tr></thead><tbody>${s.steps.map(x => `<tr><td>${esc(x.step)}</td><td>${esc(x.station)}</td><td title="${esc(x.instruction || '')}">${esc(x.instruction || '-')}</td><td class="${x.verdict}">${esc(x.verdict)}</td><td>${x.attempts}</td><td>${x.completion_polls || 0}</td><td>${timings(x.completion_latency_ms)}<br>${timings(x.vision_cycle_latency_ms)}</td><td>${(x.elapsed_s * 1000).toFixed(0)} ms</td><td>${(x.timeout_s * 1000).toFixed(0)} / ${navigationEnabled ? ((x.nav_timeout_s || 0) * 1000).toFixed(0) + ' ms' : '不启用'}</td><td>${esc((x.degraded || []).join(', ') || '-')}</td></tr>`).join('')}</tbody></table>`).join('');
-    $('raw').textContent = JSON.stringify(data, null, 2);
-  }
-  $('run').onclick = async () => {
-    const custom = $('orderPreset').value === '__custom__';
+  $('orderForm').onsubmit = async event => {
+    event.preventDefault();
+    if ($('run').disabled || !$('orderForm').reportValidity()) return;
     const order = custom ? $('customOrder').value.trim() : orderParts().join('');
     if (!order) { $('customOrder').focus(); return; }
+    ++generation;
+    runBeforeSubmit = lastRunId;
     requestPending = true;
-    $('run').disabled = true;
+    controls();
     $('status').textContent = '正在提交…';
+    message('正在提交', order);
     try {
-      const res = await fetch('/api/run', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ order, cups: Number($('cups').value) }) });
-      const data = await res.json(); if (!res.ok) throw new Error(data.error || 'request failed');
-      render(data); $('status').textContent = data.stopped ? '已手动停止 Agent 流程' : data.ok ? '运行完成' : '流程已结束，请查看结果';
-    } catch (e) { $('status').textContent = `错误：${e.message}。连接异常不代表机器人已停止，请确认服务状态后再提交。`; }
-    finally { requestPending = false; await refreshRunState(); }
+      const res = await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order,cups:Number($('cups').value)})});
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '下单请求失败');
+      if (!liveStatus) finished(data);
+    } catch (e) {
+      $('status').textContent = '下单请求异常：' + e.message;
+      if (!serverRunning) message('下单请求异常',e.message);
+    } finally { ++generation; requestPending = false; await refreshRunState(); }
   };
-  fetch('/api/meta').then(r => r.json()).then(meta => {
+  refreshRunState();
+  setInterval(refreshRunState,1000);
+  fetch('/api/meta').then(async r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(meta => {
     navigationEnabled = meta.runtime?.navigation_enabled !== false;
-    $('sceneMode').textContent = navigationEnabled ? '按步骤目标站点判断是否导航。' : '单桌面模式：机器人保持原位，全程不查询或调用导航。';
-    drinks = meta.drinks || [];
-    if (!drinks.length && !meta.orders?.length) throw new Error('没有饮品配置');
-    const menu = drinks.length ? drinks : meta.orders.map(name => ({id:name, name}));
-    drinks = menu;
-    $('orderPreset').replaceChildren(...menu.map(d => new Option(d.name, d.id)), new Option('自定义订单', '__custom__'));
-    $('menuGrid').innerHTML = menu.map(d => `<button type="button" class="menu-card" data-id="${esc(d.id)}">${esc(d.name)}</button>`).join('');
-    document.querySelectorAll('.menu-card').forEach(card => card.onclick = () => applyDrink(card.dataset.id));
-    applyDrink(menu[0].id);
+    $('sceneMode').hidden = false;
+    $('sceneMode').textContent = navigationEnabled ? '多点位导航' : '单桌制作';
+    drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name,name}));
+    if (!drinks.length) throw new Error('没有饮品配置');
+    $('menuGrid').innerHTML = drinks.map(d => `<button type="button" class="menu-card" data-id="${esc(d.id)}" aria-pressed="false"><span class="drink-icon${d.id === 'latte' ? ' latte' : ''}" aria-hidden="true"></span><span>${esc(d.name)}</span></button>`).join('');
+    document.querySelectorAll('.menu-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
+    applyDrink(drinks[0].id);
     menuReady = true;
-    refreshRunState();
-  }).catch(e => {
-    $('sceneMode').textContent = `菜单加载失败，请刷新页面：${e.message}`;
-  });
+    controls();
+  }).catch(e => { $('orderSummary').textContent = '菜单加载失败，请刷新页面。' + e.message; });
 </script>
 </body>
 </html>

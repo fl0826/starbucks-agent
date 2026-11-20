@@ -7,11 +7,14 @@ import threading
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Protocol, TYPE_CHECKING
+from typing import Any, Callable, Protocol, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .config import Config
     from .mock import MockPlant
+
+
+MAX_AUXILIARY_FRAMES = 4
 
 
 class Verdict(str, Enum):
@@ -61,6 +64,12 @@ class Observation:
 
 @dataclass
 class VlaRequest:
+    """给 VLA 的一次子任务请求。
+
+    只带指令文本，不带图像——图像由 VLA 服务端自己去取，
+    Agent 侧不参与动作层的感知。
+    """
+
     step: str
     instruction: str = ""
     request_id: str = ""
@@ -69,6 +78,11 @@ class VlaRequest:
 
 @dataclass
 class VlaResult:
+    """VLA 的应答。
+
+    ok 只表示「请求被受理」，不代表动作完成。动作是否完成由视觉验收判断。
+    """
+
     ok: bool
     request_id: str = ""
     latency_ms: float = 0.0
@@ -77,21 +91,33 @@ class VlaResult:
 
 
 class VlaPort(Protocol):
-    def status(self, timeout_s: float | None = None) -> RobotStatus: ...
+    """VLA/遥操服务的接口约定。"""
 
-    def infer(self, req: VlaRequest) -> VlaResult: ...
+    def status(self, timeout_s: float | None = None) -> RobotStatus:
+        """查询服务是否空闲；忙碌时不应重复下发指令。"""
+        ...
 
-    def cancel(self, request_id: str, cancel_token: str = "") -> bool: ...
+    def infer(self, req: VlaRequest) -> VlaResult:
+        """下发一条子任务指令。"""
+        ...
+
+    def cancel(self, request_id: str, cancel_token: str = "") -> bool:
+        """结束当前子任务会话（视觉确认完成后调用）。"""
+        ...
 
 
 class CameraPort(Protocol):
     """只读相机帧；不参与 VLA 动作输入。"""
 
-    def frame(self, step: str = "", timeout_s: float | None = None) -> Observation: ...
+    def frame(self, step: str = "", timeout_s: float | None = None) -> Observation:
+        """取一帧当前画面；取不到时返回 source="unavailable"。"""
+        ...
 
 
 @dataclass
 class NavGoal:
+    """一次导航请求：去哪个站点、预算多久。"""
+
     step: str
     station: str
     timeout_s: float = 30.0
@@ -103,6 +129,8 @@ class NavGoal:
 
 @dataclass
 class NavResult:
+    """导航结果；station 必须是**实际到达**的站点，不能回显目标站点。"""
+
     ok: bool
     request_id: str = ""
     station: str = ""
@@ -113,64 +141,89 @@ class NavResult:
 
 
 class NavPort(Protocol):
-    def status(self, timeout_s: float | None = None) -> RobotStatus: ...
+    """导航服务接口约定；单桌模式默认不启用。"""
 
-    def current_location(self, timeout_s: float | None = None) -> NavResult: ...
+    def status(self, timeout_s: float | None = None) -> RobotStatus:
+        """查询底盘是否空闲。"""
+        ...
 
-    def go_to(self, goal: NavGoal) -> NavResult: ...
+    def current_location(self, timeout_s: float | None = None) -> NavResult:
+        """读取当前位置，用于判断要不要移动。"""
+        ...
 
-    def cancel(self, request_id: str, cancel_token: str = "") -> bool: ...
+    def go_to(self, goal: NavGoal) -> NavResult:
+        """导航到目标站点。"""
+        ...
+
+    def cancel(self, request_id: str, cancel_token: str = "") -> bool:
+        """取消一次进行中的导航。"""
+        ...
 
 
 class LlmPort(Protocol):
-    def parse_recipe(self, text: str) -> dict[str, Any] | None: ...
+    """多模态模型接口约定：解析订单、诊断异常、视觉验收。"""
 
-    def diagnose(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+    def parse_recipe(self, text: str) -> dict[str, Any] | None:
+        """把订单文字解析成结构化选项；失败返回 None，由本地规则兜底。"""
+        ...
 
-    def verify_completion(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+    def diagnose(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """异常诊断：只能从 allowed_actions 里选一个动作。"""
+        ...
+
+    def verify_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """视觉验收：看当前帧判断这一步动作是否已经结束。"""
+        ...
 
 
 @dataclass
 class Ports:
+    """四个端口的实例集合；engine 只通过它访问外部服务。"""
+
     vla: VlaPort
     nav: NavPort
     camera: CameraPort
     llm: LlmPort
-    plant: MockPlant | None = None
+    plant: MockPlant | None = None   # 只在 mock 模式下存在，用来模拟"咖啡台状态"
 
     def reset(self) -> None:
+        """每杯开始时重置 mock 被控对象；真机状态由设备端自己管。"""
         if self.plant is not None:
             self.plant.reset()
 
 
 @dataclass
 class StepOutcome:
-    ok: bool
-    meta: dict[str, Any] = field(default_factory=dict)
+    """一步执行完之后的原始结果，还没经过判定。"""
+
+    ok: bool                                     # 请求是否被受理（不等于动作完成）
+    meta: dict[str, Any] = field(default_factory=dict)  # 服务返回的扩展信息，含 measure / failure_case
     error: str | None = None
-    observation: Observation | None = None
+    observation: Observation | None = None        # 这一步结束时的观测（用于诊断和记账）
     request_id: str = ""
 
 
 @dataclass
 class StepRecord:
+    """一步的账本条目，最终会写进 runs/<cup>.json。"""
+
     step: str
     station: str
-    verdict: str
-    instruction: str = ""
-    timeout_s: float = 0.0
+    verdict: str                    # pass / fail / unknown
+    instruction: str = ""           # 当时下发给遥操员的原话
+    timeout_s: float = 0.0          # 开始验收前的预留时间
     nav_timeout_s: float = 0.0
-    completion_polls: int = 0
-    completion_latency_ms: list[float] = field(default_factory=list)
-    frame_latency_ms: list[float] = field(default_factory=list)
-    vision_cycle_latency_ms: list[float] = field(default_factory=list)
+    completion_polls: int = 0       # 一共问了几轮视觉模型
+    completion_latency_ms: list[float] = field(default_factory=list)  # 每轮视觉调用耗时
+    frame_latency_ms: list[float] = field(default_factory=list)       # 每轮取帧耗时
+    vision_cycle_latency_ms: list[float] = field(default_factory=list)  # 每轮"取帧+验收"总耗时
     attempts: int = 1
-    degraded: list[str] = field(default_factory=list)
+    degraded: list[str] = field(default_factory=list)   # 降级原因，如 timeout / retry#1
     elapsed_s: float = 0.0
     error: str | None = None
-    state: str = ""
+    state: str = ""                 # 记录时所在的 TaskState
     diagnosis: dict[str, Any] = field(default_factory=dict)
-    attempt_verdicts: list[str] = field(default_factory=list)
+    attempt_verdicts: list[str] = field(default_factory=list)  # 每次尝试各自的判定
 
 
 @dataclass
@@ -197,11 +250,27 @@ class Ctx:
     step_timeout_s: float = 0.0
     active_request_id: str = ""
     active_port: str = ""
+    step_index: int | None = None
+    on_progress: Callable[[dict], None] | None = None
+
+    def report(self, phase: str, polls: int = 0, last_poll: str | None = None) -> None:
+        """给下单页发布当前杯次的轻量快照。"""
+        if self.on_progress:
+            self.on_progress({
+                "cup": self.cup_id, "phase": phase, "step_index": self.step_index,
+                "steps": [{"id": step.get("id"), "instruction": step.get("instruction", ""),
+                           "verdict": self.records[i].verdict if i < len(self.records) else None}
+                          for i, step in enumerate(self.plan)],
+                "polls": polls, "last_poll": last_poll,
+            })
 
     def record(self, rec: StepRecord) -> None:
+        """追加一条步骤账本，并顺手把进度推给网页。"""
         self.records.append(rec)
+        self.report(self.state.value, rec.completion_polls)
 
     def transition(self, state: TaskState, *, reason: str = "", step: str = "") -> None:
+        """切换执行状态并留痕；transitions 会原样进 summary，方便复盘卡在哪一步。"""
         self.state = state
         if step:
             self.current_step = step
@@ -210,29 +279,35 @@ class Ctx:
             "step": self.current_step,
             "reason": reason,
         })
+        self.report(state.value)
 
 class Memory:
     """保存各步骤的成功、失败和未知次数。"""
 
     def __init__(self, path: str | Path | None = None) -> None:
+        """path 为空表示只做内存统计，不落盘。"""
         self.path = Path(path) if path else None
         self.data: dict[str, dict[str, int]] = {}
         if self.path and self.path.exists():
             self.data = json.loads(self.path.read_text(encoding="utf-8"))
 
     def bump(self, step: str, verdict: str) -> None:
+        """记一次结果，用于跨杯统计成功率。"""
         bucket = self.data.setdefault(step, {"pass": 0, "fail": 0, "unknown": 0})
         bucket[verdict] = bucket.get(verdict, 0) + 1
 
     def stats(self, step: str) -> dict[str, int]:
+        """取某一步的历史计数。"""
         return self.data.get(step, {"pass": 0, "fail": 0, "unknown": 0})
 
     def success_rate(self, step: str) -> float:
+        """某一步的历史通过率；没有样本时返回 0。"""
         stats = self.stats(step)
         total = sum(stats.values())
         return round(stats.get("pass", 0) / total, 4) if total else 0.0
 
     def save(self) -> None:
+        """把统计写回磁盘；没配路径时什么都不做。"""
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(
@@ -242,6 +317,8 @@ class Memory:
 
 @dataclass
 class Runtime:
+    """一次运行所需的全部依赖：配置、端口、跨杯统计和停止信号。"""
+
     cfg: Config
     ports: Ports
     memory: Memory
@@ -249,18 +326,22 @@ class Runtime:
 
     @property
     def vla(self):
+        """当前生效的 VLA/遥操端口（mock 或 remote）。"""
         return self.ports.vla
 
     @property
     def nav(self):
+        """当前生效的导航端口。"""
         return self.ports.nav
 
     @property
     def camera(self):
+        """当前生效的相机端口。"""
         return self.ports.camera
 
     @property
     def llm(self):
+        """当前生效的多模态模型端口。"""
         return self.ports.llm
 
     def reset_episode(self) -> None:

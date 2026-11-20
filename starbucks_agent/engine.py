@@ -2,23 +2,61 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import queue
 import threading
 import time
 import uuid
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from dataclasses import asdict, replace
 from typing import Any, Callable
 
-from .state import Ctx, Runtime, StepOutcome, StepRecord, NavGoal, NavResult, TaskState, Verdict
+from .state import (
+    Ctx, NavGoal, NavResult, Observation, Runtime, StepOutcome, StepRecord, TaskState, Verdict,
+)
 from .plan import SKILLS, Skill, resolve_recipe, render_instruction
 
 
+_VISION_LOG = logging.getLogger("starbucks_agent.vision")
+_VISION_RESULTS = {"completed": "完成", "incomplete": "未完成",
+                   "camera_unavailable": "相机无图", "verifier_error": "识别异常"}
+
+
+def configure_vision_log(path: Path = Path("runs/services/vision.log")) -> None:
+    """每轮验收写一行，保留当前文件及三份轮转日志。"""
+    if _VISION_LOG.handlers:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    except OSError as exc:
+        logging.getLogger(__name__).warning("无法写入视觉日志 %s：%s", path, exc)
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S%z"))
+    _VISION_LOG.addHandler(handler)
+    _VISION_LOG.setLevel(logging.INFO)
+    _VISION_LOG.propagate = False
+
+
 class Orchestrator:
-    def __init__(self, rt: Runtime) -> None:
+    """把一份「步骤计划」推进成一整杯咖啡。
+
+    它只依赖 state.py 里的端口接口（VLA / 相机 / 导航 / LLM），
+    不知道对端是 mock 还是真服务——具体装配在 app.py 里完成。
+    所以从遥操 stub 切到真 VLA 时，这个文件不需要改。
+    """
+
+    def __init__(self, rt: Runtime, on_progress: Callable[[dict], None] | None = None,
+                 *, run_id: str | None = None) -> None:
+        """rt 是运行期依赖集合；on_progress 用来把进度推给网页；run_id 用于日志串联。"""
         self.rt = rt
+        self.on_progress = on_progress
+        self.run_id = run_id or uuid.uuid4().hex
 
     def _cancel_request(self, port: str, request_id: str) -> bool:
+        """尽力取消远端会话；服务不可用或没实现取消时返回 False，由调用方决定下一步。"""
         if not request_id:
             return False
         try:
@@ -27,6 +65,10 @@ class Orchestrator:
             return False
 
     def _cancel_active(self, ctx: Ctx) -> None:
+        """取消 ctx 上登记的那个活动请求，并立即清空登记。
+
+        先清空再取消是刻意的：即使取消失败，也不会让迟到响应被误认成当前步骤。
+        """
         self._cancel_request(ctx.active_port, ctx.active_request_id)
         ctx.active_request_id = ""
         ctx.active_port = ""
@@ -36,6 +78,7 @@ class Orchestrator:
         results: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
 
         def worker() -> None:
+            """在后台线程里执行这次调用，结果或异常都塞进队列。"""
             try:
                 results.put(("result", call()))
             except BaseException as exc:
@@ -53,11 +96,28 @@ class Orchestrator:
             thread.join(timeout=min(0.05, remaining))
         return results.get_nowait()
 
+    def _visual_frame(self, skill: Skill, after_ms: int = 0) -> Observation:
+        """在一次取帧预算内等时间戳更新，冻结的画面按无图处理。"""
+        deadline = time.monotonic() + self.rt.cfg.timeout_s
+        while not self.rt.stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                frame = self.rt.camera.frame(skill.name, timeout_s=remaining)
+            except Exception:
+                break
+            if (not after_ms or not frame.timestamp_ms or frame.timestamp_ms > after_ms
+                    or not any(frame.images.values())):
+                return frame
+            self.rt.stop_event.wait(min(0.1, max(0, deadline - time.monotonic())))
+        return Observation(step=skill.name, source="unavailable")
+
     def _execute_skill_with_watchdog(self, skill: Skill, ctx: Ctx) -> StepOutcome:
         """限时等待 VLA 接收指令，超时取消当前请求。"""
         before = None
         if ctx.visual_history and self.rt.cfg.impl_for("vla") == "remote":
-            before = self.rt.camera.frame(skill.name, timeout_s=self.rt.cfg.timeout_s)
+            before = self._visual_frame(skill)
         started = time.perf_counter()
         kind, value = self._wait_for_call(lambda: skill.execute(ctx, self.rt), self.rt.cfg.timeout_s)
         if kind == "result" and isinstance(value, StepOutcome):
@@ -92,6 +152,7 @@ class Orchestrator:
 
     @staticmethod
     def _nav_failure_case(result: NavResult) -> str:
+        """把导航失败归成几类，供恢复策略按 case 查候选动作。"""
         explicit = result.meta.get("failure_case")
         if explicit:
             return str(explicit)
@@ -116,7 +177,6 @@ class Orchestrator:
         if fresh.source != "unavailable":
             ctx.observation = fresh
             outcome.observation = fresh
-            outcome.meta["diagnostic_observation"] = True
 
     def _needs_visual_monitor(self, skill: Skill, outcome: StepOutcome, verdict: Verdict) -> bool:
         """VLA 只负责执行、没有完成信号时，转入持续视觉验收。"""
@@ -131,63 +191,86 @@ class Orchestrator:
         return verdict is Verdict.UNKNOWN or "measure" not in outcome.meta
 
     def _stop_step(self, ctx: Ctx, outcome: StepOutcome) -> Verdict:
+        """人工停止的统一出口：取消会话、记账、让整杯中止。"""
         self._cancel_active(ctx)
         outcome.error = "manual_stop"
         self._abort(ctx, "manual_stop")
         return Verdict.UNKNOWN
 
-    def _finish_vla_session(self, ctx: Ctx, outcome: StepOutcome) -> Verdict:
-        """视觉通过后结束当前指令会话；取消暂时失败只重试取消，不重做动作。"""
+    def _finish_vla_session(self, ctx: Ctx, outcome: StepOutcome) -> bool:
+        """结束当前指令会话，取消暂时失败时重试，人工停止时返回 False。"""
         # 自定义计划中的零冰量步骤可能本地跳过，并未创建 VLA 会话。
-        if not outcome.request_id and not ctx.active_request_id:
-            return Verdict.PASS
+        request_id = outcome.request_id or ctx.active_request_id
+        if not request_id:
+            return True
         while not self.rt.stop_event.is_set():
-            if self._cancel_request("vla", outcome.request_id):
+            if self._cancel_request("vla", request_id):
                 ctx.active_request_id = ""
                 ctx.active_port = ""
-                outcome.meta["cancel_confirmed"] = True
-                return Verdict.PASS
+                return True
             self.rt.stop_event.wait(0.2)  # 仅取消失败时退避，避免重复请求压垮服务。
-        return self._stop_step(ctx, outcome)
+        return False
 
     def _monitor_visual_completion(self, skill: Skill, ctx: Ctx,
                                    outcome: StepOutcome) -> Verdict:
-        """预留时间结束后持续视觉识别，直到成功或人工停止。"""
+        """预留时间结束后持续验收，直到完成、用尽轮数或人工停止。"""
         elapsed = float(outcome.meta.get("elapsed_s", 0.0) or 0.0)
         grace = max(0.0, ctx.step_timeout_s - elapsed)
         deadline = time.monotonic() + grace
-        history = []
+        ctx.report("waiting")
+        # 固定锚点：BEFORE(0) + 50% + 75%。这三个在整步期间只增不减，
+        # 保证「动作发生过」的早期证据不会被后来的轮询帧挤掉。
+        anchors: list[tuple[str, str]] = []
         before = outcome.meta.get("_before")
         last_stamp = before.timestamp_ms if before else 0
+        base_stamp = last_stamp          # 标签的 0 秒基准：第一张被记录下来的帧
+
+        def label_for(stamp: int) -> str:
+            """用帧自身的时间戳算相对秒数，不依赖本机时钟，也便于测试。"""
+            if not base_stamp:
+                return "PAST 0s"
+            return f"PAST {max(0, round((stamp - base_stamp) / 1000))}s"
+
         if before:
-            history.append(("BEFORE", before.images["head"]))
+            anchors.append(("PAST 0s", before.images["head"]))
         if ctx.visual_history:
-            # 预留时间内只在本地缓存三个时刻，不提前请求视觉 API。
-            for fraction in (0.25, 0.5, 0.75):
+            # 预留时间内只在本地缓存锚点，不提前请求视觉 API。
+            for fraction in (0.5, 0.75):
                 if self.rt.stop_event.wait(max(0, deadline - grace * (1 - fraction) - time.monotonic())):
                     return self._stop_step(ctx, outcome)
                 if time.monotonic() >= deadline:
                     break
-                sample = self.rt.camera.frame(skill.name, timeout_s=self.rt.cfg.timeout_s)
+                sample = self._visual_frame(skill)
                 if sample.images.get("head") and sample.timestamp_ms > last_stamp:
-                    history.append((f"DURING {len(history) + 1}", sample.images["head"]))
+                    if not base_stamp:
+                        base_stamp = sample.timestamp_ms
+                    anchors.append((label_for(sample.timestamp_ms), sample.images["head"]))
                     last_stamp = sample.timestamp_ms
         if self.rt.stop_event.wait(max(0, deadline - time.monotonic())):
             return self._stop_step(ctx, outcome)
 
         poll_index = 0
-        recent = []
+        max_polls = self.rt.cfg.max_visual_polls_per_step
+        last_poll = None
+        # 第 4 格：最近一次轮询帧。每轮替换而不是追加，
+        # 否则历史会一路滑动，最后退化成「最近几秒 + 丢掉开头」。
+        latest: tuple[str, str] | None = None
         while not self.rt.stop_event.is_set():
             cycle_started = time.perf_counter()
-            frame = self.rt.camera.frame(
-                skill.name,
-                timeout_s=self.rt.cfg.timeout_s,
-            )
-            if frame.timestamp_ms and frame.timestamp_ms <= last_stamp:
-                self.rt.stop_event.wait(0.1)  # 桥接仍是同一帧，避免重复付费。
+            ctx.report("waiting_frame", poll_index, last_poll)
+            frame = self._visual_frame(skill, after_ms=last_stamp)
+            head = frame.images.get("head")
+            has_image = bool(head) if ctx.visual_history else any(frame.images.values())
+            if has_image and frame.timestamp_ms:
+                last_stamp = frame.timestamp_ms
+            if ctx.visual_history and head and not anchors:
+                # 相机晚于预留期就绪时，先保留一张对照帧，等下一张新帧再拼图。
+                if not base_stamp:
+                    base_stamp = frame.timestamp_ms
+                anchors.append((label_for(frame.timestamp_ms), head))
                 continue
-            last_stamp = frame.timestamp_ms or last_stamp
             poll_index += 1
+            ctx.report("verifying", poll_index, last_poll)
             outcome.meta.setdefault("frame_latency_ms", []).append(
                 round((time.perf_counter() - cycle_started) * 1000.0, 3)
             )
@@ -196,6 +279,9 @@ class Orchestrator:
                 outcome.observation = frame
             if self.rt.stop_event.is_set():
                 break
+            observation = asdict(frame)
+            if ctx.visual_history:
+                observation["images"] = {"head": head} if head else {}
             payload = {
                 "mode": "completion_check",
                 "cup": ctx.cup_id,
@@ -203,15 +289,19 @@ class Orchestrator:
                 "instruction": ctx.current_instruction or skill.name,
                 "completion_check": ctx.completion_check,
                 "poll_index": poll_index,
-                "observation": asdict(frame),
-                "history": history + recent,
+                "observation": observation,
+                # 示例图要占一格时，让出"上一轮验收帧"，保证三个锚点（含 0s）不被挤掉。
+                "history": anchors + ([latest] if latest and not ctx.success_example else []),
                 "success_example": ctx.success_example,
             }
             verify_started = time.perf_counter()
-            try:
-                result = dict(self.rt.llm.verify_completion(payload) or {})
-            except Exception as exc:  # 识别失败时继续轮询，不把“未识别”当成动作失败
-                result = {"completed": False, "reason": f"verifier_error:{type(exc).__name__}"}
+            if has_image:
+                try:
+                    result = dict(self.rt.llm.verify_completion(payload) or {})
+                except Exception as exc:
+                    result = {"completed": False, "reason": f"verifier_error:{type(exc).__name__}"}
+            else:
+                result = {"completed": False, "reason": "camera_image_unavailable"}
             outcome.meta.setdefault("completion_latency_ms", []).append(
                 round((time.perf_counter() - verify_started) * 1000.0, 3)
             )
@@ -219,23 +309,55 @@ class Orchestrator:
                 round((time.perf_counter() - cycle_started) * 1000.0, 3)
             )
             outcome.meta["completion_polls"] = poll_index
-            outcome.meta["completion_last"] = result
+            # 只接受 JSON 布尔 true 作为完成判定。
+            if result.get("completed") is True:
+                last_poll = "completed"
+            elif result.get("reason") == "camera_image_unavailable":
+                last_poll = "camera_unavailable"
+            elif (result.get("completed") is False and result.get("reason") != "llm_unavailable"
+                  and not str(result.get("reason", "")).startswith("verifier_error:")):
+                last_poll = "incomplete"
+            else:
+                last_poll = "verifier_error"
+            _VISION_LOG.info("订单=%s 杯=%s 步骤=%s 轮次=%d 结果=%s 取帧=%.0fms 验收=%.0fms 指令=%s",
+                             self.run_id, ctx.cup_id, skill.name, poll_index, _VISION_RESULTS[last_poll],
+                             outcome.meta["frame_latency_ms"][-1], outcome.meta["completion_latency_ms"][-1],
+                             json.dumps(payload["instruction"], ensure_ascii=False))
+            ctx.report("verifying", poll_index, last_poll)
             if self.rt.stop_event.is_set():
                 break
-            # 只接受 JSON 布尔 true；字符串 "false"/"true" 都不是可靠的完成判定。
-            if result.get("completed") is True:
-                outcome.meta["visual_completed"] = True
-                outcome.meta["task_status"] = "completed"
-                return self._finish_vla_session(ctx, outcome)
-            if ctx.visual_history and frame.images.get("head"):
-                recent = (recent + [(f"POLL {poll_index}", frame.images["head"])])[-2:]
+            limit_reached = max_polls > 0 and poll_index >= max_polls
+            if last_poll == "completed" or limit_reached:
+                if not self._finish_vla_session(ctx, outcome) or self.rt.stop_event.is_set():
+                    break
+                if last_poll == "completed":
+                    return Verdict.PASS
+                outcome.error = "visual_poll_limit_reached"
+                self._abort(ctx, f"{outcome.error}:{skill.name}")
+                return Verdict.UNKNOWN
+            if ctx.visual_history and head:
+                latest = (label_for(frame.timestamp_ms), head)
+            if last_poll == "camera_unavailable":
+                self.rt.stop_event.wait(0.1)
 
         return self._stop_step(ctx, outcome)
 
     def run_cup(self, order_text: str, cup_id: str) -> dict[str, Any]:
+        """做一杯咖啡：解析订单 → 生成计划 → 逐步派发并验收 → 返回账本。
+
+        六个阶段：
+            1. 解析订单，拿到配方和 plan_steps
+            2. 预检所有步骤的指令和示例图（任何一步有问题，整单不下发）
+            3. 逐步骤：导航（可选）→ 下发指令 → 视觉验收
+            4. 验收通过就取消会话进入下一步；失败/停止则中止
+            5. 收尾：把状态置为 DONE 或 ABORTED
+            6. 汇总步骤账本、跨杯统计和调用次数
+
+        返回的 summary 会落成 runs/<cup>.json，网页和 CLI 都读它。
+        """
         cfg = self.rt.cfg
         self.rt.reset_episode()
-        ctx = Ctx(cup_id=cup_id)
+        ctx = Ctx(cup_id=cup_id, on_progress=self.on_progress)
         ctx.started = time.perf_counter()
         ctx.transition(TaskState.RECEIVING, reason="order_received")
         parsed_recipe = self.rt.llm.parse_recipe(order_text) or {}
@@ -251,6 +373,8 @@ class Orchestrator:
             if not plan:
                 self._abort(ctx, "plan_missing")
         ctx.plan = [dict(step) if isinstance(step, dict) else {"id": str(step)} for step in plan]
+        # 派发任何动作之前，先把所有步骤的指令和示例图校验一遍。
+        # 这样「做到第三步才发现图片路径写错」会提前变成整单不启动。
         try:
             for step in ctx.plan:
                 name = step["id"]
@@ -258,7 +382,7 @@ class Orchestrator:
                     raise ValueError(f"unknown_skill:{name}")
                 step["instruction"] = render_instruction(name, cfg, ctx.recipe, step.get("instruction", ""))
                 if step.get("success_example"):
-                    # 在派发任何动作前验证示例，避免因图片路径写错而无限轮询。
+                    # 在派发动作前验证示例图片。
                     from PIL import Image
                     try:
                         with Image.open(Path(step["success_example"])) as image:
@@ -271,7 +395,7 @@ class Orchestrator:
         summary["plan"] = list(ctx.plan)
         summary["plan_source"] = "drink_yaml" if ctx.recipe.get("drink_id") else "configured_workflow"
 
-        for step_cfg in ctx.plan:
+        for index, step_cfg in enumerate(ctx.plan):
             if ctx.abort:
                 break
             if self.rt.stop_event.is_set():
@@ -279,13 +403,13 @@ class Orchestrator:
                 break
 
             name = str(step_cfg["id"])
+            ctx.step_index = index
             skill = SKILLS[name]
             recovery = step_cfg.get("recovery", {})
             policy = str(recovery.get("policy", skill.fallback))
             skill = replace(
                 skill,
                 station="" if name == "accept_order" else str(step_cfg.get("station") or ""),
-                fallback="retry" if policy == "retry" else "none",
                 irreversible=bool(step_cfg.get("irreversible", skill.irreversible)),
             )
             max_retries = int(recovery.get("max_retries", cfg.degrade_retries))
@@ -301,7 +425,9 @@ class Orchestrator:
             ctx.step_timeout_s = max(0.001, step_timeout_s)
 
             nav_degraded = []
+            # 单桌模式 navigation_enabled=false，且各步 station 相同，所以这里通常不触发。
             if cfg.navigation_enabled and skill.station:
+                ctx.report("navigating")
                 nav_degraded = self._ensure_station(skill, ctx, nav_timeout_s)
                 if ctx.abort:
                     break
@@ -327,7 +453,7 @@ class Orchestrator:
                 diagnosis=dict(outcome.meta.get("diagnosis", {})),
                 attempt_verdicts=attempt_verdicts,
             ))
-            for attempt_verdict in attempt_verdicts or [verdict.value]:
+            for attempt_verdict in attempt_verdicts:
                 self.rt.memory.bump(name, attempt_verdict)
 
             if ctx.abort:
@@ -336,7 +462,6 @@ class Orchestrator:
                 self._cancel_active(ctx)
                 if policy == "manual" or outcome.meta.get("requires_manual"):
                     degraded.append("manual_intervention_required")
-                    ctx.records[-1].degraded = degraded
                     self._abort(ctx, f"manual_intervention_required:{name}")
                 else:
                     self._abort(ctx, f"step_{verdict.value}:{name}")
@@ -345,10 +470,7 @@ class Orchestrator:
         if self.rt.stop_event.is_set() and not ctx.abort:
             self._cancel_active(ctx)
             self._abort(ctx, "manual_stop")
-        if ctx.abort:
-            if ctx.state is not TaskState.ABORTED:
-                ctx.transition(TaskState.ABORTED, reason=ctx.abort_reason or "aborted")
-        else:
+        if not ctx.abort:
             ctx.transition(TaskState.DONE, reason="all_steps_passed")
 
         summary.update(
@@ -379,24 +501,21 @@ class Orchestrator:
             attempt_verdicts.append(verdict.value)
             return verdict
         # 真正执行路径不读取 VLA 的完成测量；接收成功后只等视觉 API。
+        # 也就是：stub/VLA 说什么都不算数，只有视觉验收说完成才算完成。
         remote_step = skill.name != "accept_order" and self.rt.cfg.impl_for("vla") == "remote"
         verdict = Verdict.UNKNOWN if remote_step and outcome.ok else self._judge(skill, outcome, ctx, degraded)
         if outcome.meta.get("failure_case") == "timeout" or "timeout" in str(outcome.error or ""):
             degraded.append("timeout")
         if self._needs_visual_monitor(skill, outcome, verdict):
             verdict = self._monitor_visual_completion(skill, ctx, outcome)
-            if verdict is not Verdict.PASS:
-                outcome.meta["requires_manual"] = True
-                outcome.meta["recovery_exhausted"] = True
         elif verdict is Verdict.PASS:
             ctx.active_request_id = ""
             ctx.active_port = ""
         attempt_verdicts.append(verdict.value)
         return verdict
 
-    def _run_with_degrade(self, skill: Skill, ctx: Ctx, *, max_retries: int | None = None):
+    def _run_with_degrade(self, skill: Skill, ctx: Ctx, *, max_retries: int):
         """执行、验收并按恢复策略处理调用失败，返回结果与尝试记录。"""
-        max_retries = self.rt.cfg.degrade_retries if max_retries is None else max_retries
         degraded: list[str] = []
         attempt_verdicts: list[str] = []
 
@@ -405,21 +524,16 @@ class Orchestrator:
         attempts = 0
         if outcome is not None:
             degraded.append("vla_not_ready")
-        if outcome is None:
+        else:
             outcome = self._execute_skill_with_watchdog(skill, ctx)
             attempts = 1
         ctx.transition(TaskState.VERIFYING, reason="measure_check", step=skill.name)
         verdict = self._verify_attempt(skill, ctx, outcome, degraded, attempt_verdicts)
 
-        while True:
-            if verdict is Verdict.PASS:
-                break
-            if ctx.abort or self.rt.stop_event.is_set():
-                break
-            if not self.rt.cfg.recovery_enabled:
-                break
-
+        while (verdict is not Verdict.PASS and not ctx.abort and not self.rt.stop_event.is_set()
+               and self.rt.cfg.recovery_enabled):
             # FAIL 和 UNKNOWN 统一交给 GPT；GPT 只能从 recovery.yaml 的候选动作中选择。
+            # 注意这个循环默认不执行：recovery_enabled 默认 false，遥操阶段不需要它。
             self._refresh_diagnostic_observation(skill, ctx, outcome)
             diagnosis = self._diagnose(skill, ctx, outcome, verdict)
             outcome.meta["diagnosis"] = diagnosis
@@ -429,7 +543,6 @@ class Orchestrator:
             allowed_retries = min(max_retries, case_retries)
 
             if action in {"pass", "accept", "success"}:
-                outcome.meta["gpt_override"] = True
                 verdict = Verdict.PASS
                 attempt_verdicts.append(Verdict.PASS.value)
                 break
@@ -464,13 +577,13 @@ class Orchestrator:
             # 没有剩余恢复预算，或者 GPT 选择人工/终止；保留原始三态结果给上层。
             if action in {"manual", "abort", "stop"} or attempts > allowed_retries:
                 outcome.meta["requires_manual"] = action == "manual" or attempts > allowed_retries
-                outcome.meta["recovery_exhausted"] = attempts > allowed_retries
             break
 
         return outcome, verdict, attempts, degraded, attempt_verdicts
 
     @staticmethod
     def _failure_case(outcome, verdict: Verdict) -> str:
+        """把这一步的失败归成一类，用来在 recovery.yaml 里查候选动作。"""
         if outcome.meta.get("failure_case"):
             return str(outcome.meta["failure_case"])
         error = str(outcome.error or "").lower()
@@ -654,6 +767,11 @@ class Orchestrator:
 
     @staticmethod
     def _judge(skill: Skill, outcome, ctx: Ctx, degraded: list[str]) -> Verdict:
+        """按 measure 判一步的成/败/未知，并记录判定理由。
+
+        服务自报 task_status 优先于 measure；measure 解析失败也归为未知。
+        不可逆步骤判不了时会额外记一条 unknown_on_irreversible。
+        """
         service_status = str(
             outcome.meta.get("task_status", outcome.meta.get("vla_status", ""))
         ).lower()
@@ -674,6 +792,7 @@ class Orchestrator:
         return verdict
 
     def _abort(self, ctx: Ctx, reason: str) -> None:
+        """中止整杯，并把原因写进状态机和账本。"""
         ctx.abort = True
         ctx.abort_reason = reason
         ctx.transition(TaskState.ABORTED, reason=reason)

@@ -11,6 +11,7 @@ import yaml
 
 
 def default_config_path() -> Path:
+    """默认配置位置：项目目录下的 config/default.yaml。"""
     return Path(__file__).resolve().parent.parent / "config" / "default.yaml"
 
 
@@ -31,6 +32,8 @@ def load_drinks(directory: str | Path) -> dict[str, dict[str, Any]]:
         data = load_settings(file)
         if data:
             for step in data.get("steps", []):
+                if step.get("id") != "accept_order":
+                    step.setdefault("visual_history", True)
                 if step.get("success_example"):
                     example = (file.parent / step["success_example"]).resolve()
                     if not example.is_relative_to(file.parent.resolve()) or example.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
@@ -45,6 +48,8 @@ VALID_IMPLS = frozenset({"mock", "remote"})
 
 @dataclass(frozen=True)
 class Endpoints:
+    """四个服务的根地址；每一项都可以被同名环境变量单独覆盖。"""
+
     vla: str = "http://127.0.0.1:8001"
     nav: str = "http://127.0.0.1:8002"
     camera: str = "http://127.0.0.1:8003"
@@ -52,6 +57,7 @@ class Endpoints:
 
     @classmethod
     def from_env(cls, services: dict[str, Any] | None = None) -> "Endpoints":
+        """优先级：环境变量 > YAML services 段 > 代码默认值。"""
         d = cls()
         services = services or {}
         return cls(
@@ -64,6 +70,8 @@ class Endpoints:
 
 @dataclass(frozen=True)
 class Config:
+    """一次运行所需的全部配置；冻结是为了防止运行中被意外改写。"""
+
     impl: str = "mock"                       # mock | remote
     impl_overrides: dict[str, str] = field(default_factory=dict)
     request_impl_overrides: dict[str, str] = field(default_factory=dict)
@@ -92,8 +100,10 @@ class Config:
     llm_api_key: str = ""
     llm_api_key_env: str = "OPENAI_API_KEY"
     instructions: dict[str, str] = field(default_factory=dict)
+    max_visual_polls_per_step: int = 0
 
     def __post_init__(self) -> None:
+        """构造时就校验实现名，避免拼错后在运行中间才暴露成"连了真机"。"""
         invalid = [
             self.impl,
             *self.impl_overrides.values(),
@@ -102,9 +112,15 @@ class Config:
         bad = [value for value in invalid if value not in VALID_IMPLS]
         if bad:
             raise ValueError(f"invalid implementation {bad[0]!r}; expected mock or remote")
+        if type(self.max_visual_polls_per_step) is not int or self.max_visual_polls_per_step < 0:
+            raise ValueError("max_visual_polls_per_step must be a non-negative integer")
 
     @classmethod
     def from_env(cls, config_path: str | None = None) -> "Config":
+        """读配置：默认 YAML → 环境变量覆盖 → 合并 scene 和 drinks 目录。
+
+        每次下单都会重新走一遍，所以改 YAML 不用重启进程。
+        """
         selected_path = Path(config_path or os.environ.get("COFFEE_CONFIG") or default_config_path())
         settings = load_settings(selected_path)
         runtime = settings.get("runtime", {})
@@ -112,6 +128,7 @@ class Config:
         llm = settings.get("services", {}).get("llm", {})
         impl_overrides = runtime.get("impl_overrides", {}) or {}
         def config_file(key: str, default: str) -> Path:
+            """解析子配置文件路径；相对路径以主配置文件所在目录为基准。"""
             path = Path(settings.get(key, default))
             return path if path.is_absolute() else selected_path.parent / path
 
@@ -132,6 +149,9 @@ class Config:
             navigation_enabled=bool(scene.get("scene", {}).get("navigation_enabled", True)),
             timeout_s=float(os.environ.get("COFFEE_TIMEOUT_S", runtime.get("timeout_s", 5.0))),
             step_timeout_s=float(os.environ.get("COFFEE_STEP_TIMEOUT_S", runtime.get("step_timeout_s", 30.0))),
+            max_visual_polls_per_step=int(os.environ.get(
+                "COFFEE_MAX_VISUAL_POLLS_PER_STEP", str(runtime.get("max_visual_polls_per_step", 0))
+            )),
             nav_timeout_s=float(os.environ.get("COFFEE_NAV_TIMEOUT_S", runtime.get("nav_timeout_s", 30.0))),
             step_timeouts={str(k): float(v) for k, v in (runtime.get("step_timeouts", {}) or {}).items()},
             nav_timeouts={str(k): float(v) for k, v in (runtime.get("nav_timeouts", {}) or {}).items()},

@@ -20,7 +20,7 @@ from .plan import SKILLS, Skill, resolve_recipe, render_instruction
 
 
 _VISION_LOG = logging.getLogger("starbucks_agent.vision")
-_VISION_RESULTS = {"completed": "完成", "incomplete": "未完成",
+_VISION_RESULTS = {"completed": "完成", "candidate": "候选完成", "incomplete": "未完成",
                    "camera_unavailable": "相机无图", "verifier_error": "识别异常"}
 
 
@@ -260,6 +260,8 @@ class Orchestrator:
         poll_index = 0
         max_polls = self.rt.cfg.max_visual_polls_per_step
         last_poll = None
+        completed_streak = 0
+        last_completed_stamp = 0
         # 第 4 格：最近一次轮询帧。每轮替换而不是追加，
         # 否则历史会一路滑动，最后退化成「最近几秒 + 丢掉开头」。
         latest: tuple[str, str] | None = None
@@ -319,13 +321,25 @@ class Orchestrator:
             outcome.meta["completion_polls"] = poll_index
             # 只接受 JSON 布尔 true 作为完成判定。
             if result.get("completed") is True:
-                last_poll = "completed"
+                if ctx.completion_confirmations <= 1:
+                    last_poll = "completed"
+                else:
+                    if frame.timestamp_ms and frame.timestamp_ms != last_completed_stamp:
+                        completed_streak += 1
+                        last_completed_stamp = frame.timestamp_ms
+                    if completed_streak >= ctx.completion_confirmations:
+                        last_poll = "completed"
+                    else:
+                        last_poll = "candidate"
             elif result.get("reason") == "camera_image_unavailable":
+                completed_streak = 0
                 last_poll = "camera_unavailable"
             elif (result.get("completed") is False and result.get("reason") != "llm_unavailable"
                   and not str(result.get("reason", "")).startswith("verifier_error:")):
+                completed_streak = 0
                 last_poll = "incomplete"
             else:
+                completed_streak = 0
                 last_poll = "verifier_error"
             _VISION_LOG.info("订单=%s 杯=%s 步骤=%s 轮次=%d 结果=%s 取帧=%.0fms 验收=%.0fms 指令=%s",
                              self.run_id, ctx.cup_id, skill.name, poll_index, _VISION_RESULTS[last_poll],
@@ -431,6 +445,7 @@ class Orchestrator:
             ctx.success_example = str(step_cfg.get("success_example", ""))
             ctx.instruction_override = str(step_cfg.get("instruction", ""))
             ctx.step_timeout_s = max(0.001, step_timeout_s)
+            ctx.completion_confirmations = max(1, int(step_cfg.get("completion_confirmations", 1)))
 
             nav_degraded = []
             # 单桌模式 navigation_enabled=false，且各步 station 相同，所以这里通常不触发。

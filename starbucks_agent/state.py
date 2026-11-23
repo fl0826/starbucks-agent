@@ -249,6 +249,7 @@ class Ctx:
     success_example: str = ""
     instruction_override: str = ""
     step_timeout_s: float = 0.0
+    completion_confirmations: int = 1
     active_request_id: str = ""
     active_port: str = ""
     step_index: int | None = None

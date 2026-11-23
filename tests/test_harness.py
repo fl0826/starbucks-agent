@@ -119,6 +119,9 @@ def make_visual_runtime(*, wait_s: float = 0.001) -> Runtime:
 
     rt = make_dynamic_runtime(step_timeout_s=wait_s)
     rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][:3]
+    # 视觉循环夹具默认只测一次确认，敏感步骤的双确认由专门测试显式打开。
+    for step in rt.cfg.drinks["latte"]["steps"]:
+        step["completion_confirmations"] = 1
     rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
 
     def running_infer(req):
@@ -184,6 +187,8 @@ class TestFlow(unittest.TestCase):
     def test_anchors_stay_fixed_and_latest_slot_rolls(self):
         rt = make_visual_runtime(wait_s=20)
         steps = rt.cfg.drinks["latte"]["steps"]
+        # 该测试只验证拼图锚点，关闭 brew 的双确认以保持原轮次断言。
+        steps[-1]["completion_confirmations"] = 1
         steps[:] = [steps[-1], {"id": "deliver", "timeout_s": 20, "visual_history": True}]
         log, sent = [], []
         # 按真实的 20 秒窗口推进：0s 下发前一张，50%(10s)、75%(15s) 两个锚点，
@@ -1416,6 +1421,8 @@ class TestPortContract(unittest.TestCase):
                         "seal_lid": 40.0,
                     }[step["id"]]
                     self.assertEqual(step["timeout_s"], expected_timeout)
+                    expected_confirmations = 2 if step["id"] in {"brew", "add_milk"} else 1
+                    self.assertEqual(step.get("completion_confirmations", 1), expected_confirmations)
                     self.assertIs(step["visual_history"], True)
                     self.assertTrue(step["completion_check"].strip())
         rt.cfg = replace(rt.cfg, step_timeout_s=99.0, nav_timeout_s=88.0)
@@ -1424,6 +1431,32 @@ class TestPortContract(unittest.TestCase):
         pick = next(step for step in summary["steps"] if step["step"] == "prepare_cup")
         self.assertEqual(pick["timeout_s"], 30.0)
         self.assertEqual(pick["nav_timeout_s"], 88.0)
+
+    def test_sensitive_steps_require_two_new_visual_confirmations(self) -> None:
+        rt = make_visual_runtime()
+        rt.cfg.drinks["latte"]["steps"][2]["completion_confirmations"] = 2
+        polls = {}
+
+        def verify(payload):
+            step = payload["step"]
+            polls[step] = polls.get(step, 0) + 1
+            required = 2 if step in {"brew", "add_milk"} else 1
+            return {"completed": polls[step] >= required}
+
+        rt.ports.llm.inner.verify_completion = verify
+        summary = Orchestrator(rt).run_cup("热拿铁", "confirmation-guard")
+        self.assertTrue(summary["ok"])
+        brew = next(item for item in summary["steps"] if item["step"] == "brew")
+        self.assertGreaterEqual(brew["completion_polls"], 2)
+
+        rt = make_visual_runtime()
+        rt.cfg.drinks["latte"]["steps"] = deepcopy(rt.cfg.drinks["americano"]["steps"])
+        polls = {}
+        rt.ports.llm.inner.verify_completion = verify
+        summary = Orchestrator(rt).run_cup("热拿铁", "confirmation-milk")
+        self.assertTrue(summary["ok"])
+        milk = next(item for item in summary["steps"] if item["step"] == "add_milk")
+        self.assertGreaterEqual(milk["completion_polls"], 2)
 
     def test_llm_selection_is_completed_by_yaml_defaults(self) -> None:
         from starbucks_agent.plan import resolve_recipe
@@ -1486,6 +1519,9 @@ class TestPortContract(unittest.TestCase):
         self.assertLess(names.index("add_milk"), names.index("pour_coffee"))
         self.assertLess(names.index("pour_coffee"), names.index("add_ice"))
         self.assertEqual(names[-1], "seal_lid")
+        brew = next(step for step in summary["plan"] if step["id"] == "brew")
+        self.assertIn("按下萃取按钮", brew["instruction"])
+        self.assertNotIn("等出液停止", brew["instruction"])
 
     def test_dynamic_hot_sugar_free_americano_plan(self) -> None:
         rt = make_dynamic_runtime()
@@ -1496,6 +1532,10 @@ class TestPortContract(unittest.TestCase):
         milk, coffee = summary["plan"][3:5]
         self.assertRegex(milk["instruction"], r"拿起.*打开.*牛奶.*倒入.*盖好.*奶盒.*放回.*右侧.*原位置")
         self.assertIn("奶盒", milk["completion_check"])
+        self.assertIn("双手都已经离开", milk["completion_check"])
+        brew = summary["plan"][2]
+        self.assertIn("按下萃取按钮", brew["instruction"])
+        self.assertNotIn("等出液停止", brew["instruction"])
         self.assertRegex(coffee["instruction"], r"小杯.*浓缩.*倒入.*小杯.*正前方.*指定位置")
         self.assertIn("小杯", coffee["completion_check"])
         self.assertNotIn("add_water", names)
@@ -1524,7 +1564,9 @@ class TestPortContract(unittest.TestCase):
                 expected = tabletop_actions(syrup=bool(sweetness))
                 self.assertEqual([p["step"] for p in sent], expected)
                 verified = [c.args[0]["step"] for c in rt.ports.llm.inner.verify_completion.call_args_list]
-                self.assertEqual(verified, expected)
+                expected_verified = [step for step in expected
+                                     for _ in range(2 if step in {"brew", "add_milk"} else 1)]
+                self.assertEqual(verified, expected_verified)
                 self.assertEqual([(p["step"], p["instruction"]) for p in sent],
                                  [(s["id"], s["instruction"]) for s in summary["plan"] if s["id"] != "accept_order"])
                 for payload in sent:

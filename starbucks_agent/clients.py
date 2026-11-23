@@ -425,7 +425,7 @@ class LlmRemote:
         if not self._image_content(payload.get("observation", {})):
             return {"completed": False, "reason": "camera_image_unavailable"}
         try:
-            return self._chat_json(
+            result = self._chat_json(
                 system=("上方大图 NOW 是本轮拍到的最后一帧，代表现在。以这张图和 completion_check 判断动作现在是否已结束。"
                         "下方 PAST 小图全部拍在 NOW 之前，从左到右由早到晚，仅辅助确认目标和做过的动作。"
                         "每张小图上方的 PAST Ns 表示它拍摄于本步开始后的第 N 秒；"
@@ -434,7 +434,8 @@ class LlmRemote:
                         "如有 EXAMPLE，它是参考示例。若只有单图，按当前画面判断。"
                         "看目标位置、容器姿态和手部动作即可，无需看清文字、液流或精确用量。"
                         "NOW 已显示本步结果，或历史显示做过本步动作且 NOW 显示动作已结束，返回 {\"completed\":true}。"
-                        "动作仍在进行、看错对象，或画面无法区分已做和未做，返回 {\"completed\":false}。只输出 JSON。"),
+                        "动作仍在进行、看错对象，或画面无法区分已做和未做，返回 {\"completed\":false}。"
+                        "字段名必须是 completed，值必须是 JSON 布尔 true 或 false，不要使用 done、success 或中文字段。只输出 JSON。"),
                 text=json.dumps({
                     "instruction": payload.get("instruction"),
                     "completion_check": payload.get("completion_check", ""),
@@ -442,6 +443,17 @@ class LlmRemote:
                 observation=self._evidence_view(payload),
                 max_tokens=32,
             )
+            if not isinstance(result, dict):
+                return {"completed": False, "reason": "invalid_completion_schema"}
+            if isinstance(result.get("completed"), bool):
+                return result
+            for key in ("done", "success", "完成"):
+                if isinstance(result.get(key), bool):
+                    normalized = {"completed": result[key]}
+                    if isinstance(result.get("reason"), str):
+                        normalized["reason"] = result["reason"]
+                    return normalized
+            return {"completed": False, "reason": "invalid_completion_schema"}
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             return {"completed": False, "reason": "llm_unavailable"}
 

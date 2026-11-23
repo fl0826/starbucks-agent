@@ -1286,6 +1286,27 @@ class TestPortContract(unittest.TestCase):
                     self.assertNotIn("thinking", payload)
                 llm.close()
 
+    def test_visual_api_normalizes_provider_completion_aliases(self) -> None:
+        llm = LlmRemote("http://unused", 1.0)
+        llm.http.close()
+        llm.http = Mock()
+        payload = {
+            "instruction": "压盖并落位",
+            "completion_check": "杯盖压紧且成品杯已落位",
+            "observation": {"images": {"head": "data:image/jpeg;base64,AA=="}},
+        }
+        cases = [
+            ('{"done":true}', {"completed": True}),
+            ('{"success":false}', {"completed": False}),
+            ('{"完成":true}', {"completed": True}),
+            ('{"ok":true}', {"completed": False, "reason": "invalid_completion_schema"}),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                llm.http.post.return_value = {"choices": [{"message": {"content": raw}}]}
+                self.assertEqual(llm.verify_completion(payload), expected)
+        llm.close()
+
     def test_per_port_impl_override(self) -> None:
         cfg = Config(impl="remote", impl_overrides={"llm": "mock"})
         self.assertEqual(cfg.impl_for("llm"), "mock")
@@ -1385,14 +1406,23 @@ class TestPortContract(unittest.TestCase):
                     if step["id"] == "accept_order":
                         self.assertFalse(step.get("visual_history"))
                         continue
-                    self.assertEqual(step["timeout_s"], 20)
+                    expected_timeout = {
+                        "prepare_cup": 30.0,
+                        "brew": 20.0,
+                        "add_syrup": 20.0,
+                        "add_milk": 55.0,
+                        "pour_coffee": 35.0,
+                        "add_ice": 20.0,
+                        "seal_lid": 40.0,
+                    }[step["id"]]
+                    self.assertEqual(step["timeout_s"], expected_timeout)
                     self.assertIs(step["visual_history"], True)
                     self.assertTrue(step["completion_check"].strip())
         rt.cfg = replace(rt.cfg, step_timeout_s=99.0, nav_timeout_s=88.0)
         summary = Orchestrator(rt).run_cup("大杯热拿铁", "drink-budgets")
         self.assertTrue(summary["ok"])
         pick = next(step for step in summary["steps"] if step["step"] == "prepare_cup")
-        self.assertEqual(pick["timeout_s"], 20.0)
+        self.assertEqual(pick["timeout_s"], 30.0)
         self.assertEqual(pick["nav_timeout_s"], 88.0)
 
     def test_llm_selection_is_completed_by_yaml_defaults(self) -> None:
@@ -1464,9 +1494,9 @@ class TestPortContract(unittest.TestCase):
         names = [step["step"] for step in summary["steps"]]
         self.assertEqual(names[3:5], ["add_milk", "pour_coffee"])
         milk, coffee = summary["plan"][3:5]
-        self.assertRegex(milk["instruction"], r"拿起.*打开.*牛奶.*倒入.*盖好.*放回原位")
+        self.assertRegex(milk["instruction"], r"拿起.*打开.*牛奶.*倒入.*盖好.*奶盒.*放回.*右侧.*原位置")
         self.assertIn("奶盒", milk["completion_check"])
-        self.assertRegex(coffee["instruction"], r"小杯.*浓缩.*倒入.*小杯.*放回原位")
+        self.assertRegex(coffee["instruction"], r"小杯.*浓缩.*倒入.*小杯.*正前方.*指定位置")
         self.assertIn("小杯", coffee["completion_check"])
         self.assertNotIn("add_water", names)
         self.assertNotIn("add_ice", names)

@@ -218,6 +218,10 @@ class Orchestrator:
         grace = max(0.0, ctx.step_timeout_s - elapsed)
         deadline = time.monotonic() + grace
         ctx.report("waiting")
+        _VISION_LOG.info(
+            "订单=%s 杯=%s 步骤=%s 预留开始=%.1fs VLA耗时=%.3fs 首次验收将在预留结束后发起",
+            self.run_id, ctx.cup_id, skill.name, grace, elapsed,
+        )
         # 固定锚点：BEFORE(0) + 50% + 75%。这三个在整步期间只增不减，
         # 保证「动作发生过」的早期证据不会被后来的轮询帧挤掉。
         anchors: list[tuple[str, str]] = []
@@ -249,6 +253,10 @@ class Orchestrator:
         if self.rt.stop_event.wait(max(0, deadline - time.monotonic())):
             return self._stop_step(ctx, outcome)
 
+        _VISION_LOG.info(
+            "订单=%s 杯=%s 步骤=%s 预留结束 开始首次验收",
+            self.run_id, ctx.cup_id, skill.name,
+        )
         poll_index = 0
         max_polls = self.rt.cfg.max_visual_polls_per_step
         last_poll = None

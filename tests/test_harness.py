@@ -74,7 +74,8 @@ def make_runtime(injects: list[str] | None = None, **overrides) -> Runtime:
     cfg = Config(
         impl="mock", mock_latency_ms=0.0, recovery_enabled=True,
         stations=deepcopy(TEST_STATIONS), recipes=deepcopy(TEST_RECIPES),
-        instructions={**Config.from_env().instructions, "add_water": "将水加入饮用杯"},
+        instructions={**Config.from_env().instructions, "add_water": "将水加入饮用杯",
+                      "package": "把咖啡放进袋子", "deliver": "把咖啡放到交付区"},
     )
     cfg = replace(cfg, **overrides)
     ports = build_ports(cfg, faults=FaultPlan(injects or []))
@@ -96,7 +97,8 @@ def make_dynamic_runtime(injects: list[str] | None = None, *, step_timeout_s: fl
         recipes=base.recipes,
         scene=base.scene,
         navigation_enabled=base.navigation_enabled,
-        instructions=base.instructions,
+        # 仅供旧的多点位/视觉夹具使用，现场默认菜单不再包含这两个步骤。
+        instructions={**base.instructions, "package": "把咖啡放进袋子", "deliver": "把咖啡放到交付区"},
         drinks=drinks,
     )
     rt = Runtime(cfg=cfg, ports=build_ports(cfg, faults=FaultPlan(injects or [])), memory=Memory(None))
@@ -135,7 +137,7 @@ def tabletop_actions(*, syrup: bool, ice: bool = False) -> list[str]:
     steps.extend(["add_milk", "pour_coffee"])
     if ice:
         steps.append("add_ice")
-    return steps + ["seal_lid", "package", "deliver"]
+    return steps + ["seal_lid"]
 
 
 class TestStub(unittest.TestCase):
@@ -755,7 +757,10 @@ class TestFlow(unittest.TestCase):
                 configure_vision_log(path)
                 configure_vision_log(path)
                 result = Orchestrator(rt, run_id="test-run").run_cup("拿铁", "cup001")
-                lines = path.read_text(encoding="utf-8").splitlines()
+                lines = [
+                    line for line in path.read_text(encoding="utf-8").splitlines()
+                    if "轮次=" in line
+                ]
             finally:
                 for handler in logger.handlers:
                     handler.close()
@@ -827,7 +832,7 @@ class TestFlow(unittest.TestCase):
             summary = Orchestrator(rt).run_cup("拿铁", "budget-exceeded")
         self.assertTrue(summary["ok"])
         self.assertGreater(summary["elapsed_s"], 300)
-        self.assertEqual(summary["steps"][-1]["step"], "deliver")
+        self.assertEqual(summary["steps"][-1]["step"], "seal_lid")
 
     def test_visual_false_keeps_same_request_even_after_300_seconds(self) -> None:
         rt = make_visual_runtime()
@@ -1450,7 +1455,7 @@ class TestPortContract(unittest.TestCase):
         self.assertEqual(summary["calls"]["nav"], 0)
         self.assertLess(names.index("add_milk"), names.index("pour_coffee"))
         self.assertLess(names.index("pour_coffee"), names.index("add_ice"))
-        self.assertLess(names.index("package"), names.index("deliver"))
+        self.assertEqual(names[-1], "seal_lid")
 
     def test_dynamic_hot_sugar_free_americano_plan(self) -> None:
         rt = make_dynamic_runtime()
@@ -1509,7 +1514,7 @@ class TestPortContract(unittest.TestCase):
             impl="mock",
             mock_latency_ms=0.0,
             workflow=("accept_order", "prepare_cup", "deliver"),
-            instructions=Config.from_env().instructions,
+            instructions={**Config.from_env().instructions, "deliver": "把咖啡放到交付区"},
             recipes={"拿铁": {"name": "拿铁", "pumps": 2, "milk_ml": 30, "cubes": 0, "grams": 18.0}},
         )
         with patch("starbucks_agent.app.Config.from_env", return_value=cfg):

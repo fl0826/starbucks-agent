@@ -1408,7 +1408,7 @@ class TestPortContract(unittest.TestCase):
                         continue
                     expected_timeout = {
                         "prepare_cup": 30.0,
-                        "brew": 20.0,
+                        "brew": 10.0,
                         "add_syrup": 20.0,
                         "add_milk": 55.0,
                         "pour_coffee": 35.0,

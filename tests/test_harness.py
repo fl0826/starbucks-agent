@@ -1425,6 +1425,10 @@ class TestPortContract(unittest.TestCase):
                     self.assertEqual(step.get("completion_confirmations", 1), expected_confirmations)
                     self.assertIs(step["visual_history"], True)
                     self.assertTrue(step["completion_check"].strip())
+                    if step["id"] == "brew":
+                        self.assertIn("历史帧", step["completion_check"])
+                        self.assertIn("撤回到一半", step["completion_check"])
+                        self.assertIn("小杯放在出液口下方、没有按键", step["completion_check"])
         rt.cfg = replace(rt.cfg, step_timeout_s=99.0, nav_timeout_s=88.0)
         summary = Orchestrator(rt).run_cup("大杯热拿铁", "drink-budgets")
         self.assertTrue(summary["ok"])

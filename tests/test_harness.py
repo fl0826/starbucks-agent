@@ -1818,10 +1818,16 @@ class TeleopStartupTest(unittest.TestCase):
         from services import workstation
         idle_agent = {"ok": True, "running": False, "stopping": False}
         idle_vla = {"state": "idle", "task_status": "idle"}
-        for agent, vla in (({**idle_agent, "running": True}, idle_vla), ({}, idle_vla),
-                           (idle_agent, {"state": "inferencing"}), (idle_agent, {})):
-            with self.subTest(agent=agent, vla=vla), patch.object(workstation, "owner", return_value=123), \
-                    patch.object(workstation, "status", side_effect={"agent": agent, "vla": vla}.__getitem__), \
+        idle_nav = {"state": "ready"}
+        for agent, vla, nav in (
+            ({**idle_agent, "running": True}, idle_vla, idle_nav),
+            ({}, idle_vla, idle_nav),
+            (idle_agent, {"state": "inferencing"}, idle_nav),
+            (idle_agent, {}, idle_nav),
+            (idle_agent, idle_vla, {"state": "navigating"}),
+        ):
+            with self.subTest(agent=agent, vla=vla, nav=nav), patch.object(workstation, "owner", return_value=123), \
+                    patch.object(workstation, "status", side_effect={"agent": agent, "vla": vla, "nav": nav}.__getitem__), \
                     patch.object(workstation, "terminate") as terminate, patch.object(workstation, "camera_command") as camera:
                 with self.assertRaises(RuntimeError):
                     workstation.stop()

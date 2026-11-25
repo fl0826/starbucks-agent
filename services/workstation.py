@@ -23,13 +23,15 @@ LAN = os.environ.get("COFFEE_LAN_IP", "192.168.0.3")
 WIFI = os.environ.get("COFFEE_WIFI_IP", "172.16.16.216")
 PORT = int(os.environ.get("COFFEE_AGENT_PORT", "18765"))
 PREVIEW_PORT = 18763
+NAV_PORT = int(os.environ.get("COFFEE_NAV_PORT", "8002"))
 PAGE_HOSTS = {"lan": LAN}
 if WIFI and WIFI != LAN:
     PAGE_HOSTS["wifi"] = WIFI
 PORTS = {"agent": [("127.0.0.1", PORT)],
          **{name: [(host, PORT), (host, PREVIEW_PORT)] for name, host in PAGE_HOSTS.items()},
-         "vla": [("0.0.0.0", 8001)], "camera": [("0.0.0.0", 8003)]}
+         "vla": [("0.0.0.0", 8001)], "nav": [("127.0.0.1", NAV_PORT)], "camera": [("0.0.0.0", 8003)]}
 VLA = ROOT / "services/vla_stub/vla_stub.py"
+NAV = ROOT / "astribot_navigation/tools/astribot_navigation.py"
 CAMERA = Path("/home/astribot/camera_bridge.py")
 TOPIC = "head=/astribot_camera/head_rgbd/color_compress/compressed"
 LOGS = ROOT / "runs/services"
@@ -60,6 +62,8 @@ def matches(name, pid):
             return (script == SELF and args[1:] == [name]) or (name == "lan" and script == ROOT / "services/lan_pages.py")
         if name == "vla":
             return script in (VLA, ROOT.parent / "starbucks-vla-stub/vla_stub.py")
+        if name == "nav":
+            return script == NAV and "server" in args and str(NAV_PORT) in args
         return False
     except (IndexError, OSError, UnicodeError):
         return False
@@ -90,20 +94,27 @@ def owner(name):
 
 def status(name):
     """读该服务的健康状态；只读，不触发任何动作。"""
-    port, path = {"agent": (PORT, "api/status"), "vla": (8001, "status"), "camera": (8003, "health")}[name]
+    port, path = {
+        "agent": (PORT, "api/status"),
+        "vla": (8001, "status"),
+        "nav": (NAV_PORT, "status"),
+        "camera": (8003, "health"),
+    }[name]
     with HTTP.open(f"http://127.0.0.1:{port}/{path}", timeout=2) as response:
         return json.load(response)
 
 
 def idle(name):
-    """确认该服务当前空闲；有任务在跑就拒绝停机，避免打断一杯咖啡。"""
+    """确认该服务当前空闲；有任务在跑就拒绝停机，避免打断一杯咖啡或底盘移动。"""
     s = status(name)
     if name == "agent":
         ready = s.get("ok") is True and s.get("running") is False and s.get("stopping") is False
+    elif name == "nav":
+        ready = s.get("state") in ("ready", "idle")
     else:
         ready = s.get("state") == "idle" and s.get("task_status") == "idle"
     if not ready:
-        raise RuntimeError(f"{name} 有任务或状态不明，等订单结束后重试。")
+        raise RuntimeError(f"{name} 有任务或状态不明，等当前动作结束后重试。")
 
 
 def terminate(name, pid):
@@ -185,9 +196,9 @@ def camera_command(action):
 
 
 def idle_workstation_services():
-    """一次性收集各服务进程号，并确认 Agent 和 VLA 都不忙。"""
-    pids = {name: owner(name) for name in ("agent", "vla", *PAGE_HOSTS)}
-    for name in ("agent", "vla"):
+    """一次性收集各服务进程号，并确认 Agent、VLA 和底盘导航都不忙。"""
+    pids = {name: owner(name) for name in ("agent", "vla", "nav", *PAGE_HOSTS)}
+    for name in ("agent", "vla", "nav"):
         if pids[name] is not None:
             idle(name)
     return pids
@@ -197,7 +208,7 @@ def stop():
     """停掉工作站上的本项目服务，并让 Orin 停掉相机桥接。"""
     for name, pid in idle_workstation_services().items():
         if pid is not None:
-            if name == "vla":
+            if name in ("vla", "nav"):
                 idle(name)
             terminate(name, pid)
     print("工作站项目服务已停止。", flush=True)
@@ -205,14 +216,19 @@ def stop():
 
 
 def start(check=False):
-    """启动整套遥操环境：相机 → VLA stub → Agent → 局域网页面。
+    """启动整套环境：相机 → VLA stub → 底盘导航(8002) → Agent → 局域网页面。
 
     --check 只跑 Agent 的只读启动检查，不真正起服务。
     """
-    os.environ.update(COFFEE_CAMERA_URL=f"http://{ORIN}:8003", COFFEE_VLA_URL="http://127.0.0.1:8001",
-                      PYTHONUNBUFFERED="1")
+    os.environ.update(
+        COFFEE_CAMERA_URL=f"http://{ORIN}:8003",
+        COFFEE_VLA_URL="http://127.0.0.1:8001",
+        COFFEE_NAV_URL=f"http://127.0.0.1:{NAV_PORT}",
+        PYTHONUNBUFFERED="1",
+    )
     python = ROOT / ".venv/bin/python"
-    agent = [str(python) if python.is_file() else "python3", "-m", "starbucks_agent.app",
+    py = str(python) if python.is_file() else "python3"
+    agent = [py, "-m", "starbucks_agent.app",
              "--config", "config/default.yaml", "--port", str(PORT)]
     if check:
         subprocess.run([*agent, "--check"], cwd=ROOT, check=True)
@@ -220,6 +236,12 @@ def start(check=False):
     idle_workstation_services()
     camera_command("start")
     ensure("vla", [sys.executable, "-u", str(VLA), "--host", "0.0.0.0", "--port", "8001"])
+    nav_backend = os.environ.get("COFFEE_NAV_BACKEND", "ros2-ssh").strip() or "ros2-ssh"
+    nav_cmd = [py, "-u", str(NAV), "--backend", nav_backend, "--orin-host", ORIN]
+    if nav_backend != "dry-run":
+        nav_cmd.extend(["--enable-motion", "--confirm-motion", "MOVE"])
+    nav_cmd.extend(["server", "--host", "127.0.0.1", "--port", str(NAV_PORT)])
+    ensure("nav", nav_cmd)
     ensure("agent", [*agent, "--teleop"])
     start_pages()
 

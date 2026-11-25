@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -405,13 +406,20 @@ def run_server(args) -> int:
         navigator, mapping, places, exploration, localization, navigation_api
     )
     server = ThreadingHTTPServer((args.host, args.port), handler_cls)
-    print(f"navigation server listening on http://{args.host}:{args.port}")
+    prev_term = None
+    if hasattr(signal, "SIGTERM"):
+        def _on_term(_signum, _frame):
+            raise SystemExit(0)
+        prev_term = signal.signal(signal.SIGTERM, _on_term)
+    print(f"navigation server listening on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
-        return 130
+    except (KeyboardInterrupt, SystemExit):
+        return 0
     finally:
-        server.shutdown()
+        if prev_term is not None:
+            signal.signal(signal.SIGTERM, prev_term)
+        server.server_close()
         mapping.close()
         navigator.cancel()
         navigator.close()

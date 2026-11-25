@@ -3,163 +3,318 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#183f35">
+  <meta name="theme-color" content="#0d2f24">
   <title>咖啡工作台 · Astribot S1</title>
   <style>
-    :root{color-scheme:light;font-family:Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:#292d28;background:#f5f2e9;--green:#183f35;--muted:#59635a;--line:#dadcd0;--paper:#fffef9;--gold:#e8bf7e}
-    *{box-sizing:border-box}body{margin:0;min-height:100vh}button,input,select{font:inherit}button,select{cursor:pointer}
-    :focus-visible{outline:3px solid #a26727;outline-offset:3px}[hidden]{display:none!important}
-    .topbar{background:var(--green);color:#fffdf5}.bar,.layout{max-width:1296px;margin:auto;padding-inline:clamp(18px,3.8vw,54px)}
-    .bar{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:20px}.brand,.bar-right,.title-row,.qty,.tags{display:flex;align-items:center;gap:10px}
-    .mark{position:relative;display:block;flex:none;width:39px;height:39px;background:#ead3a6;border-radius:12px}
-    .mark:before,.mark:after{content:"";position:absolute;border:2px solid var(--green)}
-    .mark:before{left:8px;top:12px;width:17px;height:12px;border-radius:2px 2px 8px 8px}
-    .mark:after{left:27px;top:14px;width:4px;height:5px;border-radius:0 6px 6px 0;border-left:0}
-    .brand-name{font-size:18px;letter-spacing:.035em;font-weight:750}.device{padding-left:14px;border-left:1px solid #60796d;color:#e1e7db;font-size:13px}
-    .net{display:inline-flex;align-items:center;gap:7px;color:#dbdfcb;font-size:13px}.net:before{content:"";width:8px;height:8px;border-radius:50%;background:#e1bd75}.net[data-state=ok]:before{background:#a7d2a5}.net[data-state=error]:before{background:#f0a18c}
-    .layout{padding-block:clamp(22px,4vw,48px) 48px;display:grid;grid-template-columns:minmax(302px, .86fr) minmax(0,1.46fr);align-items:start;gap:clamp(16px,2.2vw,30px)}
-    .panel{background:var(--paper);border:1px solid var(--line);border-radius:20px;min-width:0;box-shadow:0 5px 20px #273a2907}
-    .pad{padding:clamp(18px,2.25vw,30px)}h1,h2,h3,p{margin:0}h1,h2{font-size:clamp(21px,2.4vw,29px);line-height:1.3;letter-spacing:-.03em}h3{font-size:16px}.title-row{justify-content:space-between;gap:12px;margin-bottom:24px}
-    .subtle,.scene,.hint{font-size:13px;color:var(--muted);line-height:1.65}.scene{font-size:12px;color:#d7e3d7;padding-right:15px;border-right:1px solid #60796d}
-    .mode-switch{display:inline-flex;gap:3px;background:#f0f0e7;border:1px solid #e1e1d6;border-radius:9px;padding:3px}
-    .mode-switch button{border:0;border-radius:6px;background:transparent;padding:6px 9px;color:#505c53;font-size:12px;font-weight:650}.mode-switch button[aria-pressed=true]{background:var(--paper);color:var(--green);box-shadow:0 1px 4px #243b2824}
-    .menu-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:18px}
-    .menu-card{display:flex;align-items:center;gap:12px;min-height:78px;padding:12px;background:#f6f2e8;color:#493b2f;border:1px solid #dedace;border-radius:12px;font-weight:750;text-align:left;overflow-wrap:anywhere}
-    .menu-card:hover,.menu-card[aria-pressed=true]{border-color:#51735a}.menu-card[aria-pressed=true]{background:#e7eedf;box-shadow:inset 0 0 0 1px #51735a;color:var(--green)}
-    .drink-icon{position:relative;display:inline-block;flex:none;margin:3px 2px;width:35px;height:35px;border:4px solid #faf6e6;border-radius:50%;background:radial-gradient(ellipse at 64% 39%,#9c623a 0%,#72442b 45%,#42291d 81%);box-shadow:0 0 0 1px #ad9c7d,1px 3px 3px #55452832}
-    .drink-icon:before{content:"";position:absolute;right:-10px;top:9px;width:5px;height:6px;border:2px solid #ad9c7d;border-left:0;border-radius:0 5px 5px 0}
-    .drink-icon.latte{background:radial-gradient(ellipse at 50% 44%,#fff1d0 0 15%,#c29160 17% 21%,#f6dda9 23% 34%,#c29160 36% 42%,#ead09d 44% 51%,#a87143 59%)}
-    label{display:block;font-size:13px;color:#4b554d;font-weight:650;margin-bottom:7px}.fields{display:grid;grid-template-columns:1fr 1fr;gap:14px 12px}
-    input,select{width:100%;min-width:0;background:#fffefb;color:#29372b;border:1px solid #cdd2c5;border-radius:9px;padding:9px 10px;min-height:42px}
-    .qty{gap:0;min-height:42px;border:1px solid #cdd2c5;border-radius:9px;overflow:hidden;background:#fffefb}.qty button{padding:0;width:33px;align-self:stretch;flex:none;background:transparent;color:var(--green);font-size:19px;border:0}.qty button:hover{background:#e9eddf}
-    .qty input{border:0;border-radius:0;min-height:38px;text-align:center;padding:4px;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}.qty :focus-visible{outline-offset:-3px}
-    #customFields{margin:0 0 16px}.checkout{border-top:1px solid var(--line);padding-top:17px;margin-top:22px}.checkout small{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}.checkout strong{font-size:15px;overflow-wrap:anywhere}
-    button.primary,button.danger{border-radius:9px;border:0;font-weight:700}.primary{display:flex;align-items:center;justify-content:space-between;width:100%;padding:12px 16px;background:var(--green);color:#fffef6;margin-top:14px}.primary:hover:enabled{background:#245747}.primary span:last-child{font-size:18px;line-height:1}
-    button:disabled{cursor:default}.primary:disabled,.danger:disabled{opacity:.48}.status-line{font-size:12px;line-height:1.55;color:var(--muted);margin-top:8px;overflow-wrap:anywhere}
-    .board{display:flex;justify-content:space-between;align-items:center;gap:20px;color:#f8f8eb;background:var(--green);padding:clamp(18px,2.6vw,32px);border-radius:15px}
-    .board-text{min-width:0}.board-kicker{font-size:12px;color:#e5c791;font-weight:650}.board h3{font-size:clamp(21px,2.4vw,30px);margin:6px 0;line-height:1.35;overflow-wrap:anywhere}.board p{font-size:13px;line-height:1.65;color:#e1eadd;overflow-wrap:anywhere}
-    .meter{--progress:0%;flex:none;width:76px;aspect-ratio:1;border-radius:50%;background:conic-gradient(var(--gold) var(--progress),#426357 0);padding:4px}.meter-inner{height:100%;border-radius:50%;background:var(--green);display:grid;place-content:center;text-align:center}.meter strong{font:650 19px/1.15 Arial,sans-serif;color:#fff7df}.meter small{font-size:10px;color:#ccdacd;margin-top:3px}
-    .tags{flex-wrap:wrap;gap:7px;margin-top:13px}.tags:empty{display:none}.pill{display:inline-flex;align-items:center;border-radius:5px;background:#eeeee5;color:#53604f;font-size:12px;padding:5px 8px;font-weight:600}.pill.ok{background:#e2edde;color:#305e40}.pill.fail{background:#fae9df;color:#934427}
-    .list-area{margin-top:20px}.empty{font-size:13px;color:var(--muted);line-height:1.65}.live-steps{list-style:none;padding:0;margin:10px 0 0}.live-steps li{display:grid;grid-template-columns:27px 1fr auto;align-items:baseline;gap:10px;padding:10px 3px;border-top:1px solid #e4e5db;font-size:14px;line-height:1.6}.live-steps .n{font:600 12px/24px Arial,sans-serif;color:#596259;text-align:center;background:#f0f0e8;border-radius:50%;width:24px;height:24px}.live-steps li[aria-current=step] .n{background:var(--green);color:#f3f1df}.live-steps .step-status{font-size:12px;color:var(--muted)}.live-steps li[aria-current=step]{color:var(--green);font-weight:700}
-    details{border-top:1px solid var(--line);margin-top:18px;padding-top:12px}summary{cursor:pointer;font-size:13px;font-weight:650;color:#48594b;padding:3px 0}.cup-result{margin-top:12px}.table-wrap{overflow:auto;max-width:100%;margin-top:8px}table{border-collapse:collapse;width:100%;min-width:690px;font-size:12px;line-height:1.55}
-    th,td{text-align:left;padding:8px;border-bottom:1px solid #e1e2d8;vertical-align:top}th{color:#566051;background:#f3f2e9;font-weight:600}td.pass{color:#346144}td.fail,td.unknown{color:#98432c}
-    pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;background:#26382e;color:#edf1e4;padding:14px;border-radius:8px;font:12px/1.6 Consolas,monospace}
-    .stop-bar{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:20px;padding-top:15px;border-top:1px solid var(--line)}.danger{flex:none;color:#8c3a27;background:#f7e9df;padding:10px 12px;font-size:13px}.danger:enabled:hover{background:#f1d9c8}.stop-bar .hint{font-size:12px}
-    #connection{margin-top:12px;background:#faf0d8;color:#784e13;padding:8px 10px;border-radius:8px}.raw-panel{margin:0;padding:12px clamp(18px,2.25vw,30px);background:#faf9f3;border-radius:0 0 20px 20px}
-    .nav-tabs{display:inline-flex;gap:4px;background:#123129;padding:4px;border-radius:11px;border:1px solid #2d594c}
-    .nav-tabs button{border:0;border-radius:8px;background:transparent;color:#cfe0d4;padding:7px 14px;font-size:13px;font-weight:650}.nav-tabs button[aria-selected=true]{background:#ead3a6;color:var(--green)}
-    .warn-box{background:#fdf3e3;border:1px solid #ecd3a6;color:#7c4d14;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.6;margin-bottom:16px}
-    .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.chip{border:1px solid #cdd2c5;background:#fffefb;color:#3d493f;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:650}.chip[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#fffef6}
-    .dpad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:18px 0}
-    .dpad button{min-height:66px;border-radius:12px;border:1px solid #cdd2c5;background:#f6f2e8;color:var(--green);font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:8px 6px}
-    .dpad button small{font-size:11px;font-weight:600;color:var(--muted)}.dpad button:hover:enabled{background:#e7eedf;border-color:#51735a}.dpad button:disabled{opacity:.45}
-    .dpad .estop{background:#b83b28;border-color:#9e2f1e;color:#fff}.dpad .estop small{color:#fde2dc}.dpad .estop:hover:enabled{background:#9e2f1e}
-    .combo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.ghost{border:1px solid #cdd2c5;background:#fffefb;color:var(--green);border-radius:8px;padding:6px 11px;font-size:12px;font-weight:650}.ghost:hover:enabled{background:#edf2e6}
-    .pose-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}.pose-box{background:#f6f2e8;border:1px solid #e1e2d8;border-radius:10px;padding:10px 12px}.pose-box small{display:block;font-size:11px;color:var(--muted)}.pose-box strong{font:700 17px/1.4 Consolas,monospace;color:var(--green)}
-    .nav-log-table{min-width:460px}
-    @media(max-width:880px){.layout{grid-template-columns:minmax(270px,.83fr) minmax(0,1.12fr)}.title-row{align-items:flex-start;flex-wrap:wrap}.meter{width:62px}.menu-card{gap:8px}.bar{min-height:64px;flex-wrap:wrap;padding-block:10px}}
-    @media(max-width:700px){.layout{grid-template-columns:minmax(0,1fr);padding-block:16px 28px}.menu-card{min-height:62px}.title-row{margin-bottom:15px}.brand-name{font-size:16px}.bar-right{gap:6px}.scene{display:none}.device{font-size:12px;padding-left:9px}.stop-bar{gap:8px}.layout[data-running=true] .monitor{grid-row:1}}
-    @media(max-width:400px){.layout,.bar{padding-inline:12px}.pad{padding:15px}.device{display:none}.meter{width:56px}.board{padding:16px;gap:9px}}
+    :root{
+      color-scheme:light;
+      font-family:"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",Inter,system-ui,-apple-system,sans-serif;
+      --bg:#f2f5f3;--surface:#ffffff;--surface-2:#f7f9f7;--ink:#14231d;--muted:#617169;
+      --line:rgba(15,45,34,.09);--line-strong:rgba(15,45,34,.16);
+      --brand:#0f3d2e;--brand-2:#195944;--brand-soft:#eaf3ee;--gold:#d4a359;--gold-soft:#fbf3e4;
+      --red:#c93b2b;--red-soft:#fdeceb;--ok:#1f7a4d;--ok-soft:#e6f4ec;
+      --shadow:0 1px 2px rgba(13,43,33,.04),0 10px 30px rgba(13,43,33,.06);
+      --radius:18px;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;color:var(--ink);background:radial-gradient(920px 360px at 50% -120px,#ddeae2 0%,transparent 70%),var(--bg);-webkit-font-smoothing:antialiased}
+    button,input,select{font:inherit}button,select{cursor:pointer}
+    :focus-visible{outline:2px solid var(--gold);outline-offset:2px}[hidden]{display:none!important}
+    .num{font-variant-numeric:tabular-nums}
+
+    /* 顶部栏 */
+    .topbar{position:sticky;top:0;z-index:20;background:rgba(13,47,36,.92);backdrop-filter:blur(14px);color:#f7faf8;border-bottom:1px solid rgba(255,255,255,.08)}
+    .bar,.shell{max-width:1240px;margin:auto;padding-inline:clamp(16px,3.2vw,40px)}
+    .bar{min-height:66px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+    .brand,.bar-right,.row{display:flex;align-items:center;gap:10px}
+    .logo{width:36px;height:36px;border-radius:11px;background:linear-gradient(135deg,#ebd2a0,#c79248);display:grid;place-items:center;color:var(--brand);box-shadow:0 4px 12px rgba(0,0,0,.22);flex:none}
+    .brand-title{display:flex;align-items:baseline;gap:8px}.brand-title h1{margin:0;font-size:17px;font-weight:750;letter-spacing:.02em}
+    .badge-model{font-size:11px;font-weight:650;padding:3px 8px;border-radius:999px;background:rgba(255,255,255,.11);color:#d7e7df;letter-spacing:.03em}
+    .tabs{display:inline-flex;gap:4px;padding:4px;border-radius:12px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.08)}
+    .tabs button{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:9px;padding:7px 14px;background:transparent;color:#c7dbd0;font-size:13px;font-weight:650;transition:all .16s ease}
+    .tabs button:hover{color:#fff}
+    .tabs button[aria-selected=true]{background:#fff;color:var(--brand);box-shadow:0 2px 8px rgba(0,0,0,.18)}
+    .scene-pill{font-size:12px;color:#cde0d6;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.09)}
+    .net{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:#dcebe3;padding:5px 11px;border-radius:999px;background:rgba(255,255,255,.09)}
+    .net:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--gold)}
+    .net[data-state=ok]:before{background:#5be39d;box-shadow:0 0 0 3px rgba(91,227,157,.22)}
+    .net[data-state=error]:before{background:#ff7a6b;box-shadow:0 0 0 3px rgba(255,122,107,.22)}
+
+    /* 主布局与卡片 */
+    .shell{padding-block:24px 44px;display:grid;grid-template-columns:minmax(330px,.92fr) minmax(0,1.38fr);align-items:start;gap:22px}
+    .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);min-width:0;overflow:hidden}
+    .pad{padding:24px}
+    h2{margin:0;font-size:19px;font-weight:750;letter-spacing:-.01em}
+    h3{margin:0;font-size:15px;font-weight:700}p{margin:0}
+    .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
+    .seg{display:inline-flex;gap:3px;padding:3px;border-radius:10px;background:var(--surface-2);border:1px solid var(--line)}
+    .seg button{border:0;border-radius:7px;padding:5px 11px;background:transparent;color:var(--muted);font-size:12px;font-weight:650;transition:.15s}
+    .seg button[aria-pressed=true]{background:#fff;color:var(--brand);box-shadow:0 1px 4px rgba(15,45,34,.12)}
+
+    /* 点单区 */
+    .menu-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:18px}
+    .menu-card{position:relative;display:flex;align-items:center;gap:12px;padding:14px;border-radius:14px;background:var(--surface-2);border:1.5px solid var(--line);color:var(--ink);text-align:left;transition:all .16s ease}
+    .menu-card:hover{border-color:rgba(15,61,46,.35);transform:translateY(-1px)}
+    .menu-card[aria-pressed=true]{background:var(--brand-soft);border-color:var(--brand);box-shadow:0 4px 14px rgba(15,61,46,.1)}
+    .menu-card strong{display:block;font-size:15px;font-weight:750;color:var(--ink)}.menu-card span.sub{display:block;font-size:11px;color:var(--muted);margin-top:2px}
+    .cup-art{width:42px;height:42px;border-radius:12px;background:#fff;border:1px solid var(--line);display:grid;place-items:center;flex:none}
+    .fields{display:grid;grid-template-columns:1fr 1fr;gap:14px 12px}
+    label{display:block;font-size:12px;font-weight:650;color:var(--muted);margin-bottom:6px}
+    input,select{width:100%;min-width:0;min-height:42px;padding:9px 11px;border-radius:11px;border:1px solid var(--line-strong);background:#fff;color:var(--ink);transition:border-color .15s,box-shadow .15s}
+    input:focus,select:focus{border-color:var(--brand-2);box-shadow:0 0 0 3px rgba(25,89,68,.12);outline:none}
+    #customFields{margin-bottom:16px}
+    .qty{display:flex;align-items:center;min-height:42px;border:1px solid var(--line-strong);border-radius:11px;background:#fff;overflow:hidden}
+    .qty button{width:38px;align-self:stretch;border:0;background:transparent;color:var(--brand);font-size:18px;font-weight:600}.qty button:hover:enabled{background:var(--brand-soft)}
+    .qty input{border:0;min-height:38px;text-align:center;padding:4px;font-weight:700;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}.qty input:focus{box-shadow:none}
+    .ticket{margin-top:20px;padding:14px 16px;border-radius:13px;background:var(--surface-2);border:1px dashed var(--line-strong)}
+    .ticket small{display:block;font-size:11px;color:var(--muted);margin-bottom:4px;letter-spacing:.03em}.ticket strong{font-size:15px;color:var(--brand);overflow-wrap:anywhere}
+    .btn-primary{width:100%;margin-top:14px;padding:13px 18px;border:0;border-radius:12px;background:linear-gradient(135deg,var(--brand),var(--brand-2));color:#fff;font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:space-between;box-shadow:0 6px 18px rgba(15,61,46,.22);transition:transform .12s,box-shadow .15s,opacity .15s}
+    .btn-primary:hover:enabled{box-shadow:0 8px 22px rgba(15,61,46,.3);transform:translateY(-1px)}.btn-primary:active:enabled{transform:translateY(0)}
+    .btn-primary:disabled,.btn-danger:disabled,.btn-ghost:disabled{opacity:.45;cursor:not-allowed;transform:none}
+    .btn-danger{border:0;border-radius:10px;padding:9px 14px;background:var(--red-soft);color:var(--red);font-size:13px;font-weight:700;transition:.15s}.btn-danger:hover:enabled{background:#fbd9d6}
+    .btn-ghost{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong);border-radius:9px;padding:6px 11px;background:#fff;color:var(--brand);font-size:12px;font-weight:650;transition:.15s}.btn-ghost:hover:enabled{background:var(--brand-soft);border-color:rgba(15,61,46,.3)}
+    .status-line{margin-top:10px;font-size:12px;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
+
+    /* 进度与遥测 Hero 卡 */
+    .hero{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:22px 24px;border-radius:15px;background:linear-gradient(135deg,#0e3529 0%,#174c3b 62%,#1e5c47 100%);color:#f6faf8;position:relative;overflow:hidden}
+    .hero:after{content:"";position:absolute;right:-40px;top:-40px;width:180px;height:180px;border-radius:50%;background:radial-gradient(circle,rgba(212,163,89,.22),transparent 70%);pointer-events:none}
+    .hero-text{min-width:0;position:relative;z-index:1}
+    .kicker{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.04em;color:#ecc888;text-transform:uppercase}
+    .hero h3{margin:6px 0;font-size:clamp(20px,2.2vw,26px);line-height:1.3;font-weight:750;overflow-wrap:anywhere}
+    .hero p{font-size:13px;line-height:1.6;color:#d6e7df;overflow-wrap:anywhere}
+    .ring-wrap{position:relative;width:78px;height:78px;flex:none;z-index:1}
+    .ring-wrap svg{width:78px;height:78px;transform:rotate(-90deg)}
+    .ring-bg{fill:none;stroke:rgba(255,255,255,.16);stroke-width:6}
+    .ring-fg{fill:none;stroke:var(--gold);stroke-width:6;stroke-linecap:round;transition:stroke-dashoffset .35s ease}
+    .ring-label{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
+    .ring-label strong{font-size:17px;line-height:1.1;color:#fff}.ring-label small{font-size:10px;color:#c7ddd3;margin-top:2px}
+
+    /* 标签、步骤时间线、表格 */
+    .tags{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}.tags:empty{display:none}
+    .pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:650;background:var(--surface-2);border:1px solid var(--line);color:var(--muted)}
+    .pill.brand{background:var(--brand-soft);border-color:transparent;color:var(--brand)}
+    .pill.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+    .pill.warn{background:var(--gold-soft);border-color:transparent;color:#946218}
+    .pill.fail{background:var(--red-soft);border-color:transparent;color:var(--red)}
+    .section-gap{margin-top:20px}
+    .steps-list{list-style:none;padding:0;margin:12px 0 0;display:flex;flex-direction:column;gap:8px}
+    .steps-list li{display:grid;grid-template-columns:28px 1fr auto;align-items:center;gap:12px;padding:11px 13px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line);font-size:13px;line-height:1.5;transition:.15s}
+    .steps-list .idx{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;background:#fff;border:1px solid var(--line-strong);color:var(--muted)}
+    .steps-list li[aria-current=step]{background:var(--brand-soft);border-color:rgba(15,61,46,.3);font-weight:650;color:var(--brand)}
+    .steps-list li[aria-current=step] .idx{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 0 0 4px rgba(15,61,46,.14)}
+    .steps-list li[data-verdict=pass] .idx{background:var(--ok);border-color:var(--ok);color:#fff}
+    .steps-list li[data-verdict=fail] .idx{background:var(--red);border-color:var(--red);color:#fff}
+    .step-badge{font-size:11px;font-weight:650;padding:3px 8px;border-radius:999px;background:#fff;color:var(--muted);border:1px solid var(--line)}
+    .steps-list li[aria-current=step] .step-badge{background:var(--brand);color:#fff;border-color:transparent}
+    .steps-list li[data-verdict=pass] .step-badge{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+    .steps-list li[data-verdict=fail] .step-badge{background:var(--red-soft);color:var(--red);border-color:transparent}
+
+    .table-wrap{overflow:auto;max-width:100%;margin-top:10px;border:1px solid var(--line);border-radius:12px}
+    table{border-collapse:collapse;width:100%;min-width:560px;font-size:12px;line-height:1.55}
+    th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line);vertical-align:top}
+    tr:last-child td{border-bottom:0}
+    th{background:var(--surface-2);color:var(--muted);font-weight:650;white-space:nowrap}
+    td.pass{color:var(--ok);font-weight:700}td.fail,td.unknown{color:var(--red);font-weight:700}
+    .empty{font-size:13px;color:var(--muted);text-align:center;padding:18px 10px}
+    details{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+    summary{cursor:pointer;font-size:13px;font-weight:650;color:var(--brand);user-select:none}
+    .raw-panel{margin:0;padding:14px 24px;background:var(--surface-2);border-top:1px solid var(--line)}
+    pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;background:#10221c;color:#dbece4;padding:14px;border-radius:10px;font:12px/1.6 Consolas,ui-monospace,monospace}
+    .stop-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:18px;padding:12px 14px;border-radius:12px;background:var(--red-soft);border:1px solid rgba(201,59,43,.16)}
+    .stop-bar p{font-size:12px;color:#8e2a1e}
+    #connection{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--gold-soft);color:#855411;font-size:12px;font-weight:600}
+
+    /* 底盘微调面板 */
+    .safety-banner{display:flex;align-items:flex-start;gap:9px;padding:11px 13px;border-radius:12px;background:var(--gold-soft);border-left:4px solid var(--gold);color:#754a10;font-size:12px;line-height:1.55;margin-bottom:18px}
+    .chip-group{display:flex;flex-wrap:wrap;gap:6px}
+    .chip{border:1px solid var(--line-strong);background:#fff;color:var(--ink);border-radius:9px;padding:6px 10px;font-size:12px;font-weight:650;transition:.14s}
+    .chip:hover{border-color:var(--brand-2)}.chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 3px 10px rgba(15,61,46,.18)}
+    .dpad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:20px 0}
+    .dpad button{min-height:74px;border-radius:14px;border:1px solid var(--line-strong);background:var(--surface-2);color:var(--brand);font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:10px 6px;transition:all .14s ease}
+    .dpad button small{font-size:11px;font-weight:650;color:var(--muted)}
+    .dpad button:hover:enabled{background:#fff;border-color:var(--brand);box-shadow:0 6px 16px rgba(15,61,46,.1);transform:translateY(-1px)}
+    .dpad button:active:enabled{transform:translateY(0)}
+    .dpad button:disabled{opacity:.42;cursor:not-allowed}
+    .dpad .estop{background:linear-gradient(145deg,#d94432,#ae2a1b);border:0;color:#fff;box-shadow:0 8px 20px rgba(201,59,43,.32)}
+    .dpad .estop small{color:#ffd8d3}.dpad .estop:hover:enabled{background:linear-gradient(145deg,#e24d3b,#9c2214);box-shadow:0 10px 24px rgba(201,59,43,.42)}
+    .combo-box{padding-top:16px;border-top:1px solid var(--line)}
+    .combo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}
+    .telemetry-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:16px}
+    .metric{padding:14px;border-radius:13px;background:var(--surface-2);border:1px solid var(--line)}
+    .metric small{display:block;font-size:11px;font-weight:650;color:var(--muted);margin-bottom:5px}
+    .metric strong{font-size:21px;font-weight:750;color:var(--brand);font-family:Consolas,ui-monospace,monospace}
+    .compass{width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.1);border:1.5px solid rgba(255,255,255,.22);display:grid;place-items:center;flex:none;position:relative;z-index:1}
+    .compass svg{transition:transform .28s ease}
+    .nav-log-table{min-width:440px}
+
+    @media(max-width:920px){.shell{grid-template-columns:1fr}.bar{flex-wrap:wrap;padding-block:10px}.shell[data-running=true] .monitor{order:-1}}
+    @media(max-width:540px){.pad{padding:18px}.badge-model,.scene-pill{display:none}.hero{padding:18px}.telemetry-grid{grid-template-columns:1fr 1fr 1fr;gap:8px}.metric{padding:10px}.metric strong{font-size:17px}}
   </style>
 </head>
 <body>
   <header class="topbar"><div class="bar">
-    <div class="brand"><span class="mark" aria-hidden="true"></span><h1 class="brand-name">咖啡工作台</h1><span class="device">Astribot S1</span></div>
-    <nav class="nav-tabs" role="tablist" aria-label="功能切换"><button id="tabOrder" type="button" role="tab" aria-selected="true">点单制作</button><button id="tabNav" type="button" role="tab" aria-selected="false">底盘微调</button></nav>
-    <div class="bar-right"><span id="sceneMode" class="scene" hidden></span><span class="net" id="network" role="status">正在连接 Agent</span></div>
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></svg></span>
+      <div class="brand-title"><h1>咖啡工作台</h1><span class="badge-model">Astribot S1</span></div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="功能切换">
+      <button id="tabOrder" type="button" role="tab" aria-selected="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/></svg>点单制作</button>
+      <button id="tabNav" type="button" role="tab" aria-selected="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>底盘微调</button>
+    </nav>
+    <div class="bar-right">
+      <span id="sceneMode" class="scene-pill" hidden></span>
+      <span class="net" id="network" role="status">正在连接</span>
+    </div>
   </div></header>
-  <main class="layout" id="layout">
-    <section class="panel pad" aria-labelledby="orderTitle">
-      <div class="title-row"><h2 id="orderTitle">下单</h2>
-        <div class="mode-switch" role="group" aria-label="下单方式"><button id="menuMode" type="button" aria-pressed="true">选饮品</button><button id="textMode" type="button" aria-pressed="false">自定义</button></div>
+
+  <!-- 标签 1：点单制作 -->
+  <main class="shell" id="layout">
+    <section class="card pad" aria-labelledby="orderTitle">
+      <div class="card-head">
+        <h2 id="orderTitle">点单制作</h2>
+        <div class="seg" role="group" aria-label="下单方式"><button id="menuMode" type="button" aria-pressed="true">选饮品</button><button id="textMode" type="button" aria-pressed="false">自定义</button></div>
       </div>
       <form id="orderForm">
         <div class="menu-grid" id="menuGrid" role="group" aria-label="饮品"></div>
-        <div id="customFields" hidden><label for="customOrder">订单内容</label><input id="customOrder" placeholder="例如：大杯少冰拿铁" disabled></div>
+        <div id="customFields" hidden><label for="customOrder">自定义订单文本</label><input id="customOrder" placeholder="例如：大杯少冰七分糖拿铁" disabled></div>
         <div class="fields">
           <div class="spec"><label for="size">杯型</label><select id="size"></select></div>
           <div class="spec"><label for="serving">冷热 / 冰量</label><select id="serving"></select></div>
           <div class="spec"><label for="sweetness">额外加糖</label><select id="sweetness"></select></div>
-          <div><label for="cups">杯数</label><div class="qty"><button type="button" id="minusCup" aria-label="减少一杯">−</button><input id="cups" type="number" min="1" max="20" step="1" value="1" required><button type="button" id="plusCup" aria-label="增加一杯">+</button></div></div>
+          <div><label for="cups">杯数</label><div class="qty"><button type="button" id="minusCup" aria-label="减少一杯">−</button><input id="cups" class="num" type="number" min="1" max="20" step="1" value="1" required><button type="button" id="plusCup" aria-label="增加一杯">+</button></div></div>
         </div>
-        <div class="checkout"><small>订单预览</small><strong id="orderSummary">正在读取饮品菜单…</strong></div>
-        <button class="primary" id="run" type="submit" disabled><span>提交制作</span><span aria-hidden="true">→</span></button>
+        <div class="ticket"><small>当前订单预览</small><strong id="orderSummary">正在读取饮品菜单…</strong></div>
+        <button class="btn-primary" id="run" type="submit" disabled><span>提交制作</span><span aria-hidden="true">→</span></button>
       </form>
       <div class="status-line" id="status">等待连接</div>
     </section>
-    <section class="panel monitor" aria-labelledby="monitorTitle">
-      <div class="pad"><div class="title-row"><h2 id="monitorTitle">制作进度</h2></div>
-        <div class="board" role="status"><div class="board-text"><span class="board-kicker" id="boardKicker">当前任务</span><h3 id="boardTitle">等待订单</h3><p id="boardDetail">提交饮品后，这里会显示机器人当前的制作步骤。</p></div>
-          <div class="meter" id="meter" aria-hidden="true"><div class="meter-inner"><strong id="meterValue">—</strong><small id="meterUnit">步骤</small></div></div>
+
+    <section class="card monitor" aria-labelledby="monitorTitle">
+      <div class="pad">
+        <div class="card-head"><h2 id="monitorTitle">实时进度</h2><span class="pill brand" id="runPhaseTag">待命</span></div>
+        <div class="hero" role="status">
+          <div class="hero-text"><span class="kicker" id="boardKicker">当前任务</span><h3 id="boardTitle">等待订单</h3><p id="boardDetail">提交饮品后，这里会实时展示机器人当前的执行步骤与视觉验收状态。</p></div>
+          <div class="ring-wrap" aria-hidden="true">
+            <svg viewBox="0 0 80 80"><circle class="ring-bg" cx="40" cy="40" r="34"/><circle class="ring-fg" id="ringFg" cx="40" cy="40" r="34" stroke-dasharray="213.6" stroke-dashoffset="213.6"/></svg>
+            <div class="ring-label"><strong id="meterValue" class="num">—</strong><small id="meterUnit">步骤</small></div>
+          </div>
         </div>
-        <div id="summary" class="tags"></div><p id="connection" class="hint" hidden></p>
-        <div id="tables" class="list-area"></div>
-        <div class="stop-bar" id="stopBar" hidden><p class="hint">停止后需重新下单。遥操急停请在机器人侧操作。</p><button class="danger" id="stop" type="button" disabled>停止 Agent 流程</button></div>
+        <div id="summary" class="tags"></div>
+        <p id="connection" hidden></p>
+        <div id="tables" class="section-gap"></div>
+        <div class="stop-bar" id="stopBar" hidden><p>停止后需重新下单；物理急停请在机器人侧操作。</p><button class="btn-danger" id="stop" type="button" disabled>停止 Agent 流程</button></div>
       </div>
-      <details class="raw-panel"><summary>原始 JSON</summary><pre id="raw">等待订单</pre></details>
+      <details class="raw-panel"><summary>原始运行 JSON</summary><pre id="raw">等待订单</pre></details>
     </section>
   </main>
-  <main class="layout" id="navLayout" hidden>
-    <section class="panel pad" aria-labelledby="navControlTitle">
-      <div class="title-row"><h2 id="navControlTitle">底盘微调</h2><span class="pill" id="navEndpoint">8002</span></div>
-      <div class="warn-box">无激光避障（直线插值），移动前请确认周围通道清空 · 单次硬限幅 ±0.50m / ±45°</div>
+
+  <!-- 标签 2：底盘微调 -->
+  <main class="shell" id="navLayout" hidden>
+    <section class="card pad" aria-labelledby="navControlTitle">
+      <div class="card-head">
+        <h2 id="navControlTitle">底盘相对微调</h2>
+        <span class="pill num" id="navEndpoint">127.0.0.1:8002</span>
+      </div>
+      <div class="safety-banner">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex:none;margin-top:2px"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <div><strong>安全提醒：</strong>当前底盘为直线插值、<strong>无激光避障</strong>。移动前务必清空周围通道；单次硬限幅 ±0.50m / ±45°，可顺序连续点按。</div>
+      </div>
       <div class="fields">
-        <div><label>平移步幅（米）</label><div class="chips" id="stepDistChips" role="group" aria-label="平移步幅"><button type="button" class="chip" data-v="0.05" aria-pressed="true">0.05m</button><button type="button" class="chip" data-v="0.1" aria-pressed="false">0.10m</button><button type="button" class="chip" data-v="0.2" aria-pressed="false">0.20m</button><button type="button" class="chip" data-v="0.3" aria-pressed="false">0.30m</button><button type="button" class="chip" data-v="0.5" aria-pressed="false">0.50m</button></div></div>
-        <div><label>转向步幅（度）</label><div class="chips" id="stepTurnChips" role="group" aria-label="转向步幅"><button type="button" class="chip" data-v="5" aria-pressed="true">5°</button><button type="button" class="chip" data-v="15" aria-pressed="false">15°</button><button type="button" class="chip" data-v="30" aria-pressed="false">30°</button><button type="button" class="chip" data-v="45" aria-pressed="false">45°</button></div></div>
-      </div>
-      <div class="dpad" aria-label="方向微调">
-        <button type="button" class="nav-move" data-dir="turnL"><span>↶ 左转</span><small id="lblTurnL">+5°</small></button>
-        <button type="button" class="nav-move" data-dir="fwd"><span>↑ 前进</span><small id="lblFwd">+0.05m</small></button>
-        <button type="button" class="nav-move" data-dir="turnR"><span>↷ 右转</span><small id="lblTurnR">-5°</small></button>
-        <button type="button" class="nav-move" data-dir="left"><span>← 左移</span><small id="lblLeft">+0.05m</small></button>
-        <button type="button" class="estop" id="navCancel"><span>■ 急停</span><small>POST /cancel</small></button>
-        <button type="button" class="nav-move" data-dir="right"><span>→ 右移</span><small id="lblRight">-0.05m</small></button>
-        <div></div>
-        <button type="button" class="nav-move" data-dir="back"><span>↓ 后退</span><small id="lblBack">-0.05m</small></button>
-        <div></div>
-      </div>
-      <form id="navComboForm" class="checkout">
-        <small>自定义组合微调（可连续顺序调用）</small>
-        <div class="combo-grid" style="margin-top:8px">
-          <div><label for="navFwd">前进 (m)</label><input id="navFwd" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
-          <div><label for="navLeft">左移 (m)</label><input id="navLeft" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
-          <div><label for="navTurn">左转 (°)</label><input id="navTurn" type="number" step="1" min="-45" max="45" value="0"></div>
+        <div>
+          <label>平移步幅（米）</label>
+          <div class="chip-group" id="stepDistChips" role="group" aria-label="平移步幅">
+            <button type="button" class="chip num" data-v="0.05" aria-pressed="true">0.05m</button>
+            <button type="button" class="chip num" data-v="0.1" aria-pressed="false">0.10m</button>
+            <button type="button" class="chip num" data-v="0.2" aria-pressed="false">0.20m</button>
+            <button type="button" class="chip num" data-v="0.3" aria-pressed="false">0.30m</button>
+            <button type="button" class="chip num" data-v="0.5" aria-pressed="false">0.50m</button>
+          </div>
         </div>
-        <button class="primary" id="navComboRun" type="submit"><span>执行组合微调</span><span aria-hidden="true">→</span></button>
+        <div>
+          <label>转向步幅（度）</label>
+          <div class="chip-group" id="stepTurnChips" role="group" aria-label="转向步幅">
+            <button type="button" class="chip num" data-v="5" aria-pressed="true">5°</button>
+            <button type="button" class="chip num" data-v="15" aria-pressed="false">15°</button>
+            <button type="button" class="chip num" data-v="30" aria-pressed="false">30°</button>
+            <button type="button" class="chip num" data-v="45" aria-pressed="false">45°</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dpad" aria-label="方向微调">
+        <button type="button" class="nav-move" data-dir="turnL"><span>↶ 左转</span><small class="num" id="lblTurnL">+5°</small></button>
+        <button type="button" class="nav-move" data-dir="fwd"><span>↑ 前进</span><small class="num" id="lblFwd">+0.05m</small></button>
+        <button type="button" class="nav-move" data-dir="turnR"><span>↷ 右转</span><small class="num" id="lblTurnR">-5°</small></button>
+        <button type="button" class="nav-move" data-dir="left"><span>← 左移</span><small class="num" id="lblLeft">+0.05m</small></button>
+        <button type="button" class="estop" id="navCancel"><span>■ 急停</span><small>CANCEL</small></button>
+        <button type="button" class="nav-move" data-dir="right"><span>→ 右移</span><small class="num" id="lblRight">-0.05m</small></button>
+        <div></div>
+        <button type="button" class="nav-move" data-dir="back"><span>↓ 后退</span><small class="num" id="lblBack">-0.05m</small></button>
+        <div></div>
+      </div>
+
+      <form id="navComboForm" class="combo-box">
+        <label>自定义组合微调（机体系 REP-103：+前 / +左 / +左转）</label>
+        <div class="combo-grid">
+          <div><label for="navFwd">前进 (m)</label><input id="navFwd" class="num" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
+          <div><label for="navLeft">左移 (m)</label><input id="navLeft" class="num" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
+          <div><label for="navTurn">左转 (°)</label><input id="navTurn" class="num" type="number" step="1" min="-45" max="45" value="0"></div>
+        </div>
+        <button class="btn-primary" id="navComboRun" type="submit"><span>执行组合微调</span><span aria-hidden="true">→</span></button>
       </form>
-      <div class="status-line" id="navMsg">点击方向键或输入数值直接下发 POST /move_relative</div>
+      <div class="status-line" id="navMsg">点击方向盘或输入数值下发 POST /move_relative</div>
     </section>
-    <section class="panel pad" aria-labelledby="navStatusTitle">
-      <div class="title-row"><h2 id="navStatusTitle">底盘实时状态</h2><button type="button" class="ghost" id="navRefresh">刷新状态</button></div>
-      <div class="board" role="status">
-        <div class="board-text"><span class="board-kicker" id="navKicker">导航服务</span><h3 id="navStateTitle">等待读取</h3><p id="navStateDetail">切换到本页后会自动读取 8002 导航状态与实时坐标。</p></div>
-        <div class="pill" id="navModeTag" hidden>dry-run</div>
+
+    <section class="card pad" aria-labelledby="navStatusTitle">
+      <div class="card-head">
+        <h2 id="navStatusTitle">底盘实时遥测</h2>
+        <div class="row"><span class="pill warn" id="navModeTag" hidden>dry-run 模拟</span><button type="button" class="btn-ghost" id="navRefresh">刷新状态</button></div>
       </div>
-      <div class="pose-grid">
-        <div class="pose-box"><small>X (m)</small><strong id="poseX">—</strong></div>
-        <div class="pose-box"><small>Y (m)</small><strong id="poseY">—</strong></div>
-        <div class="pose-box"><small>朝向 (°)</small><strong id="poseYaw">—</strong></div>
+      <div class="hero" role="status">
+        <div class="hero-text">
+          <span class="kicker" id="navKicker">8002 导航状态</span>
+          <h3 id="navStateTitle">等待读取</h3>
+          <p id="navStateDetail">切换到本页后自动读取底盘实时状态与坐标。</p>
+        </div>
+        <div class="compass" title="当前车头朝向">
+          <svg id="compassArrow" width="32" height="32" viewBox="0 0 24 24" fill="none"><polygon points="12 2 18 20 12 16 6 20 12 2" fill="#ecc888"/></svg>
+        </div>
       </div>
-      <div class="list-area">
+      <div class="telemetry-grid">
+        <div class="metric"><small>X 坐标 (m)</small><strong id="poseX" class="num">—</strong></div>
+        <div class="metric"><small>Y 坐标 (m)</small><strong id="poseY" class="num">—</strong></div>
+        <div class="metric"><small>车头朝向 (°)</small><strong id="poseYaw" class="num">—</strong></div>
+      </div>
+      <div class="section-gap">
         <h3>最近微调记录</h3>
-        <div class="table-wrap"><table class="nav-log-table"><thead><tr><th>时间</th><th>指令</th><th>结果</th><th>到达坐标</th><th>耗时 / 说明</th></tr></thead><tbody id="navLogBody"><tr><td colspan="5" class="empty">暂无操作记录</td></tr></tbody></table></div>
+        <div class="table-wrap"><table class="nav-log-table"><thead><tr><th>时间</th><th>动作</th><th>结果</th><th>到达坐标 (x, y, °)</th><th>耗时 / 说明</th></tr></thead><tbody id="navLogBody"><tr><td colspan="5" class="empty">暂无微调记录</td></tr></tbody></table></div>
       </div>
     </section>
   </main>
+
 <script>
   const $ = id => document.getElementById(id);
   const options = ['size', 'serving', 'sweetness'];
-  const phases = {receiving:'已接单', planning:'生成制作步骤', navigating:'正在导航', executing:'执行动作',
-    waiting:'等待动作完成', waiting_frame:'读取相机画面', verifying:'视觉验收中', finishing:'正在结束当前指令', recovering:'正在恢复', done:'本杯完成', aborted:'本杯已中止'};
+  const phases = {receiving:'已接单', planning:'生成步骤', navigating:'底盘导航中', executing:'执行动作',
+    waiting:'动作执行中', waiting_frame:'读取相机', verifying:'视觉验收中', finishing:'结束当前指令', recovering:'恢复中', done:'本杯完成', aborted:'已中止'};
   const verdicts = {pass:'已完成', fail:'失败', unknown:'待确认'};
-  const observations = {completed:'已识别完成', candidate:'候选完成（二次确认中）', incomplete:'尚未识别完成', camera_unavailable:'相机帧不可用', verifier_error:'识别请求异常'};
+  const observations = {completed:'视觉确认完成', candidate:'二次确认中', incomplete:'动作进行中', camera_unavailable:'相机无图', verifier_error:'识别异常'};
   const stepNames = {accept_order:'接单',prepare_cup:'取杯贴标',brew:'接浓缩',add_syrup:'加糖浆',add_milk:'倒奶',add_ice:'加冰',pour_coffee:'倒入浓缩',seal_lid:'压盖'};
-  let drinks = [], selectedDrink = null, custom = false, navigationEnabled = true;
+  const ringCircumference = 2 * Math.PI * 34;
+
+  let drinks = [], selectedDrink = null, custom = false, navigationEnabled = false;
   let menuReady = false, connected = false, serverRunning = false, stopping = false, liveStatus = false;
   let requestPending = false, statusPolling = false, generation = 0;
   let lastRunId = null, knownResult = null, runBeforeSubmit = null, lastProgress = '';
+  let activeTab = 'order', navStepDist = 0.05, navStepTurn = 5, navBusy = false, navPolling = false;
+  const navLogs = [], navStates = {ready:'空闲 · 可移动', idle:'空闲 · 可移动', navigating:'底盘移动中', stopping:'急停执行中', error:'未连接 / 异常'};
+
   function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function stepName(s) { return stepNames[s] || s || '—'; }
+  function drinkSvg(id) {
+    if (id === 'latte') return '<svg width="26" height="26" viewBox="0 0 28 28"><circle cx="14" cy="14" r="11" fill="#b47b49"/><circle cx="14" cy="14" r="8.5" fill="#ebd0a5"/><path d="M14 8c2.2 2.4 3.4 4.2 3.4 6.2a3.4 3.4 0 1 1-6.8 0C10.6 12.2 11.8 10.4 14 8Z" fill="#fff8ea"/></svg>';
+    return '<svg width="26" height="26" viewBox="0 0 28 28"><circle cx="14" cy="14" r="11" fill="#3a2318"/><circle cx="14" cy="14" r="8.2" fill="#6f4128"/><ellipse cx="11.5" cy="11" rx="3.2" ry="1.8" transform="rotate(-25 11.5 11)" fill="#b87e4f" opacity=".65"/></svg>';
+  }
   function orderParts() {
     return [...options.map(k => selectedDrink?.labels?.[k]?.[$(k).value] ?? $(k).value), selectedDrink?.name].filter(Boolean);
   }
@@ -187,7 +342,7 @@
     $('customOrder').disabled = !custom;
     $('customOrder').required = custom;
     $('menuGrid').hidden = custom;
-    document.querySelectorAll('.spec').forEach(field => field.hidden = custom);
+    document.querySelectorAll('.spec').forEach(f => f.hidden = custom);
     $('menuMode').setAttribute('aria-pressed', String(!custom));
     $('textMode').setAttribute('aria-pressed', String(custom));
     options.forEach(k => { $(k).disabled = custom || !selectedDrink?.options?.[k]?.length; });
@@ -200,6 +355,13 @@
   $('minusCup').onclick = () => { $('cups').stepDown(); preview(); };
   $('plusCup').onclick = () => { $('cups').stepUp(); preview(); };
   options.forEach(id => $(id).onchange = preview);
+
+  function navControls() {
+    const blocked = navBusy || serverRunning;
+    document.querySelectorAll('.nav-move').forEach(b => { b.disabled = blocked; });
+    $('navComboRun').disabled = blocked;
+    if (serverRunning && activeTab === 'nav') $('navMsg').textContent = '订单制作中，已锁定底盘微调（急停随时可用）。';
+  }
   function controls() {
     $('run').disabled = !menuReady || !connected || requestPending || serverRunning;
     $('stop').disabled = !serverRunning || stopping;
@@ -207,24 +369,28 @@
     $('layout').dataset.running = String(serverRunning);
     navControls();
   }
-  function showBoard(kicker, title, detail, done=0, total=0, unit='步骤') {
+  function showBoard(kicker, title, detail, done=0, total=0, unit='步骤', badge='待命', badgeCls='brand') {
     $('boardKicker').textContent = kicker;
     $('boardTitle').textContent = title;
     $('boardDetail').textContent = detail;
-    $('meterValue').textContent = total ? done + '/' + total : '—';
+    $('meterValue').textContent = total ? `${done}/${total}` : '—';
     $('meterUnit').textContent = unit;
-    $('meter').style.setProperty('--progress', (total ? 100 * done / total : 0) + '%');
+    const ratio = total ? Math.max(0, Math.min(1, done / total)) : 0;
+    $('ringFg').style.strokeDashoffset = String(ringCircumference * (1 - ratio));
+    const tag = $('runPhaseTag');
+    tag.textContent = badge;
+    tag.className = 'pill ' + badgeCls;
   }
   function network(state) {
     connected = state;
-    $('network').textContent = state ? 'Agent 已连接' : 'Agent 连接中断';
+    $('network').textContent = state ? 'Agent 已连接' : '连接中断';
     $('network').dataset.state = state ? 'ok' : 'error';
     $('connection').hidden = state;
-    $('connection').textContent = state ? '' : '进度暂未更新，正在重新连接 Agent。';
+    $('connection').textContent = state ? '' : '与 Agent 连接暂时中断，正在自动重试…';
   }
-  function message(title, detail, raw=null) {
+  function message(title, detail, raw=null, badge='待命', badgeCls='brand') {
     lastProgress = '';
-    showBoard('当前任务', title, detail);
+    showBoard('当前任务', title, detail, 0, 0, '步骤', badge, badgeCls);
     for (const id of ['summary','tables']) $(id).replaceChildren();
     $('raw').textContent = raw ? JSON.stringify(raw,null,2) : '等待订单';
   }
@@ -232,21 +398,22 @@
     const key = JSON.stringify([data.run_id, data.stopping, data.progress]);
     if (key === lastProgress) return;
     const p = data.progress;
-    if (!p) message(data.stopping ? '正在停止' : '已接单', '等待 Agent 返回制作步骤。');
+    if (!p) message(data.stopping ? '正在停止' : '已接单', '等待 Agent 下发制作步骤…', null, data.stopping ? '停止中' : '运行中', 'warn');
     else {
       const steps = p.steps || [], index = p.step_index, current = steps[index];
-      const phase = data.stopping ? '正在停止' : phases[p.phase] || '制作中';
+      const phase = data.stopping ? '正在停止' : (phases[p.phase] || '制作中');
       const count = steps.filter(s => s.verdict === 'pass').length;
-      showBoard(p.order || '当前订单', phase, current ? current.instruction || stepName(current.id) : '', count, steps.length);
+      showBoard(p.order || '当前订单', phase, current ? current.instruction || stepName(current.id) : '', count, steps.length, '步骤', data.stopping ? '停止中' : '制作中', 'warn');
       const tags = [];
-      if (p.cup_number && p.cups) tags.push('第 ' + p.cup_number + ' / ' + p.cups + ' 杯');
-      if (Number.isInteger(index) && current) tags.push('第 ' + (index + 1) + ' / ' + steps.length + ' 步');
-      if (p.polls > 0) tags.push('视觉验收 ' + p.polls + ' 次');
+      if (p.cup_number && p.cups) tags.push(`第 ${p.cup_number} / ${p.cups} 杯`);
+      if (Number.isInteger(index) && current) tags.push(`第 ${index + 1} / ${steps.length} 步`);
+      if (p.polls > 0) tags.push(`视觉验收 ${p.polls} 轮`);
       if (observations[p.last_poll]) tags.push(observations[p.last_poll]);
-      $('summary').innerHTML = tags.map(t => '<span class="pill">' + esc(t) + '</span>').join('');
-      $('tables').innerHTML = steps.length ? '<h3>制作步骤</h3><ol class="live-steps">' + steps.map((s,i) => {
+      $('summary').innerHTML = tags.map(t => `<span class="pill">${esc(t)}</span>`).join('');
+      $('tables').innerHTML = steps.length ? '<h3>执行步骤</h3><ol class="steps-list">' + steps.map((s,i) => {
         const active = index === i && !s.verdict;
-        return `<li${active ? ' aria-current="step"' : ''}><span class="n">${i+1}</span><span>${esc(s.instruction || stepName(s.id))}</span><span class="step-status">${esc(verdicts[s.verdict] || (active ? '执行中' : '待执行'))}</span></li>`;
+        const mark = s.verdict === 'pass' ? '✓' : s.verdict === 'fail' ? '✕' : String(i + 1);
+        return `<li${active ? ' aria-current="step"' : ''}${s.verdict ? ` data-verdict="${esc(s.verdict)}"` : ''}><span class="idx num">${mark}</span><span>${esc(s.instruction || stepName(s.id))}</span><span class="step-badge">${esc(verdicts[s.verdict] || (active ? '执行中' : '待执行'))}</span></li>`;
       }).join('') + '</ol>' : '';
       $('raw').textContent = JSON.stringify(p,null,2);
     }
@@ -255,23 +422,24 @@
   function finished(data) {
     lastProgress = '';
     if (data.error) {
-      message('流程出错', data.error, data);
+      message('流程出错', data.error, data, '异常', 'fail');
       $('status').textContent = '请查看运行结果。';
       return;
     }
     const cups = data.summaries || [];
     const limit = cups.flatMap(c => c.steps || []).find(s => s.error === 'visual_poll_limit_reached');
     const title = limit ? '待人工确认' : data.stopped ? '已手动停止' : data.ok ? '制作完成' : '制作异常';
+    const cls = data.ok ? 'ok' : (data.stopped || limit ? 'warn' : 'fail');
     const count = cups.filter(c => c.ok).length;
     const total = Math.max(cups.length, Object.keys(data.queue?.orders || {}).length);
-    const detail = limit ? '「' + (limit.instruction || stepName(limit.step)) + '」已验收 ' + limit.completion_polls + ' 轮，仍待确认。请核查现场。'
-      : (cups[0]?.order || '当前订单') + ' · 已完成 ' + count + ' / ' + total + ' 杯';
-    showBoard('订单结果', title, detail, count, total, '杯');
+    const detail = limit ? `「${limit.instruction || stepName(limit.step)}」已验收 ${limit.completion_polls} 轮，请核查现场。`
+      : `${cups[0]?.order || '当前订单'} · 完成 ${count} / ${total} 杯`;
+    showBoard('订单结果', title, detail, count, total, '杯', title, cls);
     $('status').textContent = title;
     $('summary').replaceChildren();
     const timings = a => a?.length ? a.map(x => Number(x).toFixed(0)).join(', ') + ' ms' : '—';
-    $('tables').innerHTML = cups.map((cup,i) => `<details class="cup-result"${cups.length === 1 || !cup.ok ? ' open' : ''}><summary>第 ${i+1} 杯 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap" role="region" aria-label="本杯步骤明细" tabindex="0"><table><thead><tr><th>步骤</th><th>动作指令</th><th>判定</th><th>尝试</th><th>视觉轮数</th><th>总耗时</th><th>验收 / 取帧和验收</th><th>预留 / 导航上限</th><th>操作位置</th><th>降级</th></tr></thead><tbody>${(cup.steps || []).map(s =>
-      `<tr><td>${esc(stepName(s.step))}</td><td>${esc(s.instruction || '—')}</td><td class="${esc(s.verdict)}">${esc(verdicts[s.verdict] || s.verdict)}</td><td>${esc(s.attempts)}</td><td>${esc(s.completion_polls || 0)}</td><td>${Number(s.elapsed_s || 0).toFixed(1)} s</td><td>${esc(timings(s.completion_latency_ms))}<br>${esc(timings(s.vision_cycle_latency_ms))}</td><td>${Number(s.timeout_s || 0)} s / ${navigationEnabled ? Number(s.nav_timeout_s || 0) + ' s' : '关闭'}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
+    $('tables').innerHTML = cups.map((cup,i) => `<details${cups.length === 1 || !cup.ok ? ' open' : ''}><summary>第 ${i+1} 杯 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap" tabindex="0"><table><thead><tr><th>步骤</th><th>动作指令</th><th>判定</th><th>视觉轮数</th><th>总耗时</th><th>验收耗时</th><th>工位</th><th>备注</th></tr></thead><tbody>${(cup.steps || []).map(s =>
+      `<tr><td>${esc(stepName(s.step))}</td><td>${esc(s.instruction || '—')}</td><td class="${esc(s.verdict)}">${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${esc(s.completion_polls || 0)}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || s.vision_reason || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
     $('raw').textContent = JSON.stringify(data,null,2);
   }
   function applyRunState(data) {
@@ -283,7 +451,7 @@
     lastRunId = data.run_id ?? null;
     if (serverRunning) {
       progress(data);
-      $('status').textContent = stopping ? '正在停止，等待当前请求结束…' : '当前订单正在制作。';
+      $('status').textContent = stopping ? '正在停止，等待当前步骤收尾…' : '订单正在制作中…';
     } else if (requestPending && lastRunId === runBeforeSubmit) {
       return;
     } else if (data.result && knownResult !== lastRunId) {
@@ -294,7 +462,7 @@
       $('status').textContent = '可以下单';
     } else if (liveStatus && !data.run_id && (lastProgress || knownResult)) {
       knownResult = null;
-      message('等待订单','提交饮品后，这里会显示机器人当前的制作步骤。');
+      message('等待订单','提交饮品后，这里会实时展示机器人当前的执行步骤与视觉验收状态。');
       $('status').textContent = '可以下单';
     } else if (!requestPending && !data.run_id && $('status').textContent === '等待连接') {
       $('status').textContent = '可以下单';
@@ -343,45 +511,23 @@
     runBeforeSubmit = lastRunId;
     requestPending = true;
     controls();
-    $('status').textContent = '正在提交…';
-    message('正在提交', order);
+    $('status').textContent = '正在提交订单…';
+    message('正在提交', order, null, '提交中', 'warn');
     try {
       const res = await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order,cups:Number($('cups').value)})});
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '下单请求失败');
       if (!liveStatus) finished(data);
     } catch (e) {
-      $('status').textContent = '下单请求异常：' + e.message;
-      if (!serverRunning) message('下单请求异常',e.message);
+      $('status').textContent = '下单异常：' + e.message;
+      if (!serverRunning) message('下单异常', e.message, null, '异常', 'fail');
     } finally { ++generation; requestPending = false; await refreshRunState(); }
   };
-  refreshRunState();
-  setInterval(refreshRunState,1000);
-  fetch('/api/meta').then(async r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(meta => {
-    navigationEnabled = meta.runtime?.navigation_enabled !== false;
-    $('sceneMode').hidden = false;
-    $('sceneMode').textContent = navigationEnabled ? '多点位导航' : '单桌制作';
-    drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name,name}));
-    if (!drinks.length) throw new Error('没有饮品配置');
-    $('menuGrid').innerHTML = drinks.map(d => `<button type="button" class="menu-card" data-id="${esc(d.id)}" aria-pressed="false"><span class="drink-icon${d.id === 'latte' ? ' latte' : ''}" aria-hidden="true"></span><span>${esc(d.name)}</span></button>`).join('');
-    document.querySelectorAll('.menu-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
-    applyDrink(drinks[0].id);
-    menuReady = true;
-    controls();
-  }).catch(e => { $('orderSummary').textContent = '菜单加载失败，请刷新页面。' + e.message; });
 
-  // ---------- 底盘微调面板（POST /api/nav/*） ----------
-  let activeTab = 'order', navStepDist = 0.05, navStepTurn = 5, navBusy = false, navPolling = false;
-  const navLogs = [], navStates = {ready:'空闲（可移动）', idle:'空闲（可移动）', navigating:'底盘移动中', stopping:'急停中', error:'未连接 / 异常'};
+  // ---------- 底盘微调控制台 ----------
   function fmtPose(p) {
     if (!Array.isArray(p) || p.length < 3) return '—';
     return `${Number(p[0]).toFixed(3)}, ${Number(p[1]).toFixed(3)}, ${(Number(p[2]) * 180 / Math.PI).toFixed(1)}°`;
-  }
-  function navControls() {
-    const blocked = navBusy || serverRunning;
-    document.querySelectorAll('.nav-move').forEach(b => { b.disabled = blocked; });
-    $('navComboRun').disabled = blocked;
-    if (serverRunning && activeTab === 'nav') $('navMsg').textContent = '订单制作中，已锁定底盘微调（急停仍可用）。';
   }
   function updateStepLabels() {
     const d = navStepDist.toFixed(2) + 'm', t = navStepTurn + '°';
@@ -414,7 +560,7 @@
     navLogs.unshift({t, action, ok, pose:fmtPose(pose), note});
     if (navLogs.length > 12) navLogs.pop();
     $('navLogBody').innerHTML = navLogs.map(r =>
-      `<tr><td>${esc(r.t)}</td><td>${esc(r.action)}</td><td class="${r.ok ? 'pass' : 'fail'}">${r.ok ? '成功' : '失败'}</td><td>${esc(r.pose)}</td><td>${esc(r.note)}</td></tr>`
+      `<tr><td class="num">${esc(r.t)}</td><td>${esc(r.action)}</td><td class="${r.ok ? 'pass' : 'fail'}">${r.ok ? '成功' : '失败'}</td><td class="num">${esc(r.pose)}</td><td>${esc(r.note)}</td></tr>`
     ).join('');
   }
   async function refreshNavStatus() {
@@ -427,17 +573,19 @@
       $('navModeTag').hidden = !data.dry_run;
       $('navStateTitle').textContent = navStates[data.state] || data.state || '未知';
       $('navStateDetail').textContent = data.ok
-        ? ('当前点位：' + (data.station || '未命名位置（仍显示实时坐标）'))
-        : ('无法读取导航服务：' + (data.error || '请确认 8002 已启动'));
+        ? ('当前点位：' + (data.station || '未命名位置（实时坐标已连接）'))
+        : ('导航服务未就绪：' + (data.error || '请检查 8002 服务'));
       if (Array.isArray(data.pose) && data.pose.length >= 3) {
+        const deg = Number(data.pose[2]) * 180 / Math.PI;
         $('poseX').textContent = Number(data.pose[0]).toFixed(3);
         $('poseY').textContent = Number(data.pose[1]).toFixed(3);
-        $('poseYaw').textContent = (Number(data.pose[2]) * 180 / Math.PI).toFixed(1) + '°';
+        $('poseYaw').textContent = deg.toFixed(1) + '°';
+        $('compassArrow').style.transform = `rotate(${-deg}deg)`;
       } else {
         $('poseX').textContent = $('poseY').textContent = $('poseYaw').textContent = '—';
       }
     } catch (e) {
-      $('navStateTitle').textContent = '请求失败';
+      $('navStateTitle').textContent = '查询失败';
       $('navStateDetail').textContent = e.message;
     } finally { navPolling = false; }
   }
@@ -445,7 +593,7 @@
     if (navBusy || serverRunning) return;
     navBusy = true;
     navControls();
-    $('navMsg').textContent = '正在执行：' + label + '（可随时点急停）…';
+    $('navMsg').textContent = '正在执行：' + label + '（可随时点击中央急停）…';
     try {
       const res = await fetch('/api/nav/move_relative', {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(delta),
@@ -453,7 +601,7 @@
       const data = await res.json();
       const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)} ms` : (data.error || ('HTTP ' + res.status));
       pushNavLog(label, Boolean(data.ok), data.pose, note);
-      $('navMsg').textContent = data.ok ? ('已完成：' + label + '（' + note + '）') : ('执行失败：' + note);
+      $('navMsg').textContent = data.ok ? `已完成：${label}（${note}）` : `执行失败：${note}`;
     } catch (e) {
       pushNavLog(label, false, [], e.message);
       $('navMsg').textContent = '请求异常：' + e.message;
@@ -477,12 +625,12 @@
     sendRelative({forward_m:f, left_m:l, turn_deg:t}, `组合(${f}m, ${l}m, ${t}°)`);
   };
   $('navCancel').onclick = async () => {
-    $('navMsg').textContent = '已发送底盘急停 POST /cancel …';
+    $('navMsg').textContent = '正在下发底盘急停 POST /cancel …';
     try {
       const res = await fetch('/api/nav/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
       const data = await res.json();
       pushNavLog('急停 /cancel', Boolean(data.ok), [], data.ok ? '已下发停机' : '下发失败');
-      $('navMsg').textContent = data.ok ? '急停指令已送达导航服务' : '急停指令下发失败，请拍物理急停！';
+      $('navMsg').textContent = data.ok ? '急停指令已送达 8002 导航服务' : '急停下发失败，请立刻拍物理急停！';
     } catch (e) {
       pushNavLog('急停 /cancel', false, [], e.message);
       $('navMsg').textContent = '急停请求异常：' + e.message;
@@ -490,7 +638,25 @@
   };
   $('navRefresh').onclick = refreshNavStatus;
   updateStepLabels();
+
+  refreshRunState();
+  setInterval(refreshRunState, 1000);
   setInterval(() => { if (activeTab === 'nav') refreshNavStatus(); }, 1500);
+  fetch('/api/meta').then(async r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(meta => {
+    navigationEnabled = meta.runtime?.navigation_enabled !== false;
+    $('sceneMode').hidden = false;
+    $('sceneMode').textContent = navigationEnabled ? '多点位导航' : '单桌制作';
+    drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name,name}));
+    if (!drinks.length) throw new Error('没有饮品配置');
+    const subMap = {latte:'意式浓缩 · 鲜奶融合', americano:'经典意式 · 清爽醇厚'};
+    $('menuGrid').innerHTML = drinks.map(d =>
+      `<button type="button" class="menu-card" data-id="${esc(d.id)}" aria-pressed="false"><span class="cup-art" aria-hidden="true">${drinkSvg(d.id)}</span><span><strong>${esc(d.name)}</strong><span class="sub">${esc(subMap[d.id] || '现磨现制')}</span></span></button>`
+    ).join('');
+    document.querySelectorAll('.menu-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
+    applyDrink(drinks[0].id);
+    menuReady = true;
+    controls();
+  }).catch(e => { $('orderSummary').textContent = '菜单加载失败，请刷新页面。' + e.message; });
 </script>
 </body>
 </html>

@@ -2,8 +2,11 @@
 runtime:
   impl: remote
   impl_overrides: {nav: mock}   # 当前 scene 不调用导航；后续接入时改为 remote
-  timeout_s: 5.0               # 单次远程调用超时（秒）
+  timeout_s: 5.0               # 局域网服务（VLA/相机/导航）单次远程调用超时（秒）
   max_visual_polls_per_step: 0  # 0 表示持续识别直到完成；正整数为每步验收轮数上限。
+  history_sample_interval_s: 2.5  # 预留等待期内本地抽帧缓存间隔（秒），用于 7 帧动态拼图
+  visual_error_backoff_s: 0.8   # 视觉接口异常时的退避间隔（秒）
+  # vision_archive_dir: runs/vision_archive  # 取消注释可保存每轮送审拼图与判定 JSON，便于现场复盘
   # 每步识图前的等待时间在 drinks/*.yaml 的 steps[].timeout_s 中修改。
 
 # 场景和饮品目录，路径相对于本文件。
@@ -19,13 +22,14 @@ services:
     url: http://127.0.0.1:8002
   camera:
     url: http://192.168.0.11:8003
-    # 单桌遥操启动检查要求只使用 head。
+    # 默认仅使用 head；后续 Orin 相机桥接开启 torso 后，可改为 [head, torso]（缺帧自动回退单 head）。
     views: [head]
   llm:
     # 更换多模态服务时，只需修改 url、model 和 api_key。
     url: https://api.deepseek.com
     model: deepseek-flash
     api_key: ""
+    timeout_s: 15.0  # 公网视觉模型独立超时，避免网络波动误触发超时
 
 # 两款饮品共用以下动作指令，顺序和启用条件见 drinks/*.yaml。接单由 Agent 处理。
 instructions:

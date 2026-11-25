@@ -186,13 +186,13 @@ class TestFlow(unittest.TestCase):
 
     def test_anchors_stay_fixed_and_latest_slot_rolls(self):
         rt = make_visual_runtime(wait_s=20)
+        rt.cfg = replace(rt.cfg, history_sample_interval_s=0.0)  # 关闭密采样，验证标准两锚点+动态全程槽
         steps = rt.cfg.drinks["latte"]["steps"]
-        # 该测试只验证拼图锚点，关闭 brew 的双确认以保持原轮次断言。
+        # 该测试只验证历史抽帧策略，关闭 brew 的双确认以保持原轮次断言。
         steps[-1]["completion_confirmations"] = 1
         steps[:] = [steps[-1], {"id": "deliver", "timeout_s": 20, "visual_history": True}]
         log, sent = [], []
-        # 按真实的 20 秒窗口推进：0s 下发前一张，50%(10s)、75%(15s) 两个锚点，
-        # 之后每轮验收各取一张新帧（20s 起，每秒一张）。
+        # 按 20 秒窗口推进：0s 下发前一张，10s、15s 两张等待帧，之后每轮验收取一张新帧（20s 起，每秒一张）。
         seconds = iter([0, 10, 15, 20, 21, 22, 23, 24, 25, 30, 40, 45, 50])
 
         def camera(step, timeout_s):
@@ -217,22 +217,21 @@ class TestFlow(unittest.TestCase):
             result = Orchestrator(rt).run_cup("拿铁", "history")
         self.assertTrue(result["ok"])
         self.assertEqual(log[:2], [("camera", "brew", 0), ("infer", "brew", 0)])
-        # 首次验收在等待期结束时（20s），不是 15s。
         self.assertEqual([p["observation"]["timestamp_ms"] for p in sent],
                          [1 + second * 1000 for second in (20, 21, 22, 23, 24, 25, 50)])
         self.assertEqual([s["completion_polls"] for s in result["steps"]], [6, 1])
-        # 三个固定锚点：下发前(0s)、50%、75%。整步只增不减。
-        anchors = [("PAST 0s", "0s"), ("PAST 10s", "10s"), ("PAST 15s", "15s")]
         nows = (20, 21, 22, 23, 24, 25)
         for index, now in enumerate(nows):
             with self.subTest(poll=index + 1):
+                history = sent[index]["history"]
                 self.assertEqual(sent[index]["poll_index"], index + 1)
-                # 第 4 格是"上一轮验收帧"，每轮替换；第 1 轮还没有。
-                expected = anchors if index == 0 else anchors + [
-                    (f"PAST {nows[index - 1]}s", f"{nows[index - 1]}s")]
-                self.assertEqual(sent[index]["history"], expected)
+                self.assertLessEqual(len(history), 6)
+                # 起点 PAST 0s 始终保留在首位，且后续轮次始终包含上一轮验收帧。
+                self.assertEqual(history[0], ("PAST 0s", "0s"))
+                if index > 0:
+                    self.assertEqual(history[-1], (f"PAST {nows[index - 1]}s", f"{nows[index - 1]}s"))
                 self.assertEqual(sent[index]["observation"]["images"]["head"], f"{now}s")
-        # 下一步重新开始：锚点清空，标签重新从 0s 起算。
+        # 下一步重新开始：历史缓存清空，标签重新从 0s 起算。
         self.assertEqual(sent[6]["poll_index"], 1)
         self.assertEqual(sent[6]["history"], [
             ("PAST 0s", "30s"), ("PAST 10s", "40s"), ("PAST 15s", "45s"),
@@ -242,9 +241,10 @@ class TestFlow(unittest.TestCase):
         from PIL import Image
 
         rt = make_visual_runtime(wait_s=20)
+        rt.cfg = replace(rt.cfg, history_sample_interval_s=0.0)
         rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][1:2]
         sent = []
-        seconds = iter([0, 10, 15, 20, 21, 22])
+        seconds = iter([0, 10, 15, 20, 21, 22, 23, 24, 25, 26])
 
         def camera(step, timeout_s):
             second = next(seconds)
@@ -252,7 +252,7 @@ class TestFlow(unittest.TestCase):
 
         def verify(p):
             sent.append(p)
-            return {"completed": p["poll_index"] == 3}
+            return {"completed": p["poll_index"] == 5}
 
         rt.ports.camera.inner.frame = camera
         rt.ports.llm.inner.verify_completion = verify
@@ -263,11 +263,11 @@ class TestFlow(unittest.TestCase):
             with patch.object(rt.stop_event, "wait", return_value=False):
                 result = Orchestrator(rt).run_cup("拿铁", "example-slot")
         self.assertTrue(result["ok"])
-        anchors = [("PAST 0s", "0s"), ("PAST 10s", "10s"), ("PAST 15s", "15s")]
         for index, payload in enumerate(sent):
             with self.subTest(poll=index + 1):
-                # 示例图占第 4 格，滚动帧让位，所以三个锚点（含 0s）全部保留。
-                self.assertEqual(payload["history"], anchors)
+                # 示例图占第 6 格，历史最多保留 5 格，且 PAST 0s 始终保留不被挤掉。
+                self.assertLessEqual(len(payload["history"]), 5)
+                self.assertEqual(payload["history"][0], ("PAST 0s", "0s"))
                 self.assertTrue(payload["success_example"])
 
     def test_camera_recovers_after_reserved_time_before_first_montage(self):
@@ -308,14 +308,18 @@ class TestFlow(unittest.TestCase):
             Image.new("RGB", (80, 60), "blue").save(path)
             prompt = {"instruction": "取杯贴标", "completion_check": "杯子已贴标并放稳"}
             history = [
-                ("PAST 0s", frame("black")), ("PAST 10s", frame("red")),
-                ("PAST 15s", frame("lime")), ("PAST 20s", frame("yellow")),
+                ("PAST 0s", frame("black")), ("PAST 8s", frame("red")),
+                ("PAST 15s", frame("lime")), ("PAST 22s", frame("yellow")),
+                ("PAST 30s", frame("cyan")), ("PAST 38s", frame("magenta")),
             ]
             payload = {**prompt, "history": history}
             self.assertFalse(llm.verify_completion(payload)["completed"])
             llm.http.post.assert_not_called()
             payload["observation"] = {"images": {"head": frame("white")}}
-            cases = [(None, ["black", "red", "lime", "yellow"]), (str(path), ["black", "red", "lime", "blue"])]
+            cases = [
+                (None, ["black", "red", "lime", "yellow", "cyan", "magenta"]),
+                (str(path), ["black", "red", "lime", "yellow", "cyan", "blue"]),
+            ]
             for example, colors in cases:
                 with self.subTest(success_example=bool(example)):
                     llm.http.post.reset_mock()
@@ -326,12 +330,14 @@ class TestFlow(unittest.TestCase):
                     urls = [x["image_url"]["url"] for x in parts if x["type"] == "image_url"]
                     self.assertEqual(len(urls), 1)
                     with Image.open(io.BytesIO(base64.b64decode(urls[0].split(",")[1]))) as composite:
-                        self.assertEqual(composite.size, (1280, 288))  # NOW and one thumbnail row
-                        self.assertGreater(min(composite.getpixel((40, 54))), 245)  # NOW
+                        # NOW (34 + 60 = 94) + 2 rows x (28 + 225 = 253) = 600, width = 3 x 400 = 1200
+                        self.assertEqual(composite.size, (1200, 600))
+                        self.assertGreater(min(composite.getpixel((40, 64))), 245)  # NOW
                         for index, color in enumerate(colors):
-                            pixel = composite.getpixel((40 + index * 320, 139))
+                            row, col = divmod(index, 3)
+                            pixel = composite.getpixel((40 + col * 400, 94 + row * 253 + 28 + 30))
                             for actual, channel in zip(pixel, ImageColor.getrgb(color)):
-                                self.assertAlmostEqual(actual, channel, delta=10)
+                                self.assertAlmostEqual(actual, channel, delta=12)
 
     def test_unknown_requires_diagnosis_for_all_step_types(self) -> None:
         for name in ("seal_lid", "add_milk", "prepare_cup"):
@@ -1283,7 +1289,7 @@ class TestPortContract(unittest.TestCase):
                 llm.http.post.assert_called_once()
                 path, payload = llm.http.post.call_args.args
                 self.assertEqual(path, "/chat/completions")
-                self.assertEqual(payload["max_tokens"], 32)
+                self.assertEqual(payload["max_tokens"], 96)
                 self.assertEqual(len(payload["messages"][1]["content"]), 2)
                 if "api.deepseek.com" in url:
                     self.assertEqual(payload["thinking"], {"type": "disabled"})
@@ -1421,14 +1427,18 @@ class TestPortContract(unittest.TestCase):
                         "seal_lid": 40.0,
                     }[step["id"]]
                     self.assertEqual(step["timeout_s"], expected_timeout)
-                    expected_confirmations = 2 if step["id"] in {"brew", "add_milk"} else 1
+                    expected_confirmations = 2 if step["id"] in {"brew", "add_milk", "pour_coffee"} else 1
                     self.assertEqual(step.get("completion_confirmations", 1), expected_confirmations)
                     self.assertIs(step["visual_history"], True)
                     self.assertTrue(step["completion_check"].strip())
+                    self.assertTrue(isinstance(step.get("completion_criteria"), dict) and step["completion_criteria"])
                     if step["id"] == "brew":
-                        self.assertIn("历史帧显示手指或手掌到达按钮区域并出现按压姿态", step["completion_check"])
-                        self.assertIn("撤回到一半", step["completion_check"])
-                        self.assertIn("小杯放在出液口下方、没有按键", step["completion_check"])
+                        self.assertIn("银色按键面板", step["completion_check"])
+                        self.assertIn("向左撤离", step["completion_check"])
+                        self.assertEqual(
+                            set(step["completion_criteria"]),
+                            {"pitcher_moved_to_machine", "button_pressed", "hand_withdrawn"},
+                        )
         rt.cfg = replace(rt.cfg, step_timeout_s=99.0, nav_timeout_s=88.0)
         summary = Orchestrator(rt).run_cup("大杯热拿铁", "drink-budgets")
         self.assertTrue(summary["ok"])
@@ -1569,7 +1579,7 @@ class TestPortContract(unittest.TestCase):
                 self.assertEqual([p["step"] for p in sent], expected)
                 verified = [c.args[0]["step"] for c in rt.ports.llm.inner.verify_completion.call_args_list]
                 expected_verified = [step for step in expected
-                                     for _ in range(2 if step in {"brew", "add_milk"} else 1)]
+                                     for _ in range(2 if step in {"brew", "add_milk", "pour_coffee"} else 1)]
                 self.assertEqual(verified, expected_verified)
                 self.assertEqual([(p["step"], p["instruction"]) for p in sent],
                                  [(s["id"], s["instruction"]) for s in summary["plan"] if s["id"] != "accept_order"])

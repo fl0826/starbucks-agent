@@ -400,21 +400,26 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
         with clients.open_robot_url(base.rstrip("/") + path, timeout=cfg.timeout_s) as response:
             return json.load(response)
 
-    def head_frame() -> int:
-        """取一帧 head 图，返回时间戳；顺便校验图像非空、格式正确。"""
-        obs = read(cfg.endpoints.camera, "/frame?camera=head")["observation"]
+    query_views = ",".join(cfg.camera_views or ("head",))
+    frame_path = f"/frame?camera={query_views}"
+
+    def head_frame() -> tuple[int, set[str]]:
+        """取一帧相机图，校验 head 图像非空且格式正确；启用多视角时顺带汇报辅视角状态。"""
+        obs = read(cfg.endpoints.camera, frame_path)["observation"]
         images = obs["images"]
-        if set(images) != {"head"}:
+        if cfg.camera_views == ("head",) and set(images) != {"head"}:
             raise ValueError("没有收到单独的 head 帧")
+        if "head" not in images:
+            raise ValueError("没有收到 head 帧")
         header, encoded = images["head"].split(",", 1)
         if not header.startswith("data:image/") or not base64.b64decode(encoded, validate=True):
             raise ValueError("head 图像为空或格式无效")
-        return int(obs["timestamp_ms"])
+        return int(obs["timestamp_ms"]), set(images)
 
     problems = []
     if (any(cfg.impl_for(port) != "remote" for port in ("vla", "camera", "llm")) or cfg.navigation_enabled or
-            cfg.camera_views != ("head",) or cfg.recovery_enabled or not cfg.drinks):
-        problems.append("请检查配置：VLA/相机/LLM 应为 remote、仅 head、单桌不导航、恢复关闭，并有饮品配方。")
+            "head" not in cfg.camera_views or cfg.recovery_enabled or not cfg.drinks):
+        problems.append("请检查配置：VLA/相机/LLM 应为 remote、相机视图须包含 head、单桌不导航、恢复关闭，并有饮品配方。")
     try:
         status = read(cfg.endpoints.vla, "/status")
         if status.get("state", status.get("status")) != "idle":
@@ -424,14 +429,24 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
     except (OSError, ValueError, AttributeError) as exc:
         problems.append(f"VLA /status 不可用：{exc}")
     try:
-        first = head_frame()
+        first, _ = head_frame()
         time.sleep(0.5)
-        if head_frame() <= first:
+        second, seen_views = head_frame()
+        if second <= first:
             problems.append("head 帧时间戳未更新；请检查相机数据流。")
         else:
-            print("相机: head 帧持续更新")
+            extra = [v for v in cfg.camera_views if v != "head"]
+            if extra:
+                ready_extra = [v for v in extra if v in seen_views]
+                missing_extra = [v for v in extra if v not in seen_views]
+                note = f"（辅视角就绪：{','.join(ready_extra) or '无'}" + (
+                    f"，缺省将自动降级单 head：{','.join(missing_extra)}）" if missing_extra else "）"
+                )
+                print(f"相机: head 帧持续更新{note}")
+            else:
+                print("相机: head 帧持续更新")
     except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
-        problems.append(f"无法读取 head 帧 {cfg.endpoints.camera.rstrip('/')}/frame?camera=head：{exc}")
+        problems.append(f"无法读取 head 帧 {cfg.endpoints.camera.rstrip('/')}{frame_path}：{exc}")
 
     key = cfg.llm_api_key.strip()
     if not key and prompt_key and not problems and sys.stdin.isatty():

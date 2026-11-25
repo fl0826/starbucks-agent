@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from .mock import MockPlant
 
 
-MAX_AUXILIARY_FRAMES = 4
+MAX_AUXILIARY_FRAMES = 6
 
 
 class Verdict(str, Enum):
@@ -225,6 +225,7 @@ class StepRecord:
     state: str = ""                 # 记录时所在的 TaskState
     diagnosis: dict[str, Any] = field(default_factory=dict)
     attempt_verdicts: list[str] = field(default_factory=list)  # 每次尝试各自的判定
+    vision_reason: str = ""         # 最后一轮视觉核验的说明或未通过项
 
 
 @dataclass
@@ -245,6 +246,7 @@ class Ctx:
     transitions: list[dict[str, Any]] = field(default_factory=list)
     current_instruction: str = ""
     completion_check: str = ""
+    completion_criteria: dict[str, str] = field(default_factory=dict)
     visual_history: bool = False
     success_example: str = ""
     instruction_override: str = ""

@@ -91,9 +91,9 @@
   const $ = id => document.getElementById(id);
   const options = ['size', 'serving', 'sweetness'];
   const phases = {receiving:'已接单', planning:'生成制作步骤', navigating:'正在导航', executing:'执行动作',
-    waiting:'等待动作完成', waiting_frame:'读取相机画面', verifying:'视觉验收中', recovering:'正在恢复', done:'本杯完成', aborted:'本杯已中止'};
+    waiting:'等待动作完成', waiting_frame:'读取相机画面', verifying:'视觉验收中', finishing:'正在结束当前指令', recovering:'正在恢复', done:'本杯完成', aborted:'本杯已中止'};
   const verdicts = {pass:'已完成', fail:'失败', unknown:'待确认'};
-  const observations = {completed:'已识别完成', incomplete:'尚未识别完成', camera_unavailable:'相机帧不可用', verifier_error:'识别请求异常'};
+  const observations = {completed:'已识别完成', candidate:'候选完成（二次确认中）', incomplete:'尚未识别完成', camera_unavailable:'相机帧不可用', verifier_error:'识别请求异常'};
   const stepNames = {accept_order:'接单',prepare_cup:'取杯贴标',brew:'接浓缩',add_syrup:'加糖浆',add_milk:'倒奶',add_ice:'加冰',pour_coffee:'倒入浓缩',seal_lid:'压盖'};
   let drinks = [], selectedDrink = null, custom = false, navigationEnabled = true;
   let menuReady = false, connected = false, serverRunning = false, stopping = false, liveStatus = false;

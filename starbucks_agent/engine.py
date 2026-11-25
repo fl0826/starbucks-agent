@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import logging
 import queue
@@ -14,7 +16,8 @@ from dataclasses import asdict, replace
 from typing import Any, Callable
 
 from .state import (
-    Ctx, NavGoal, NavResult, Observation, Runtime, StepOutcome, StepRecord, TaskState, Verdict,
+    MAX_AUXILIARY_FRAMES, Ctx, NavGoal, NavResult, Observation, Runtime, StepOutcome, StepRecord,
+    TaskState, Verdict,
 )
 from .plan import SKILLS, Skill, resolve_recipe, render_instruction
 
@@ -22,6 +25,94 @@ from .plan import SKILLS, Skill, resolve_recipe, render_instruction
 _VISION_LOG = logging.getLogger("starbucks_agent.vision")
 _VISION_RESULTS = {"completed": "完成", "candidate": "候选完成", "incomplete": "未完成",
                    "camera_unavailable": "相机无图", "verifier_error": "识别异常"}
+MAX_HISTORY_BUFFER = 60
+
+
+def _label_for_stamp(stamp: int, base_stamp: int) -> str:
+    """用帧自身的时间戳算相对秒数，不依赖本机时钟，也便于测试。"""
+    if not base_stamp:
+        return "PAST 0s"
+    return f"PAST {max(0, round((stamp - base_stamp) / 1000))}s"
+
+
+def _shrink_history_image(data: str) -> str:
+    """历史缓存帧在入队时预缩至 400x225 缩略图，避免长步骤占内存并加速后续拼图。"""
+    if not isinstance(data, str) or len(data) <= 24_000 or not data.startswith("data:image/"):
+        return data
+    try:
+        from PIL import Image
+        raw = base64.b64decode(data.split(",", 1)[1], validate=True)
+        with Image.open(io.BytesIO(raw)) as img:
+            rgb = img.convert("RGB")
+            rgb.thumbnail((400, 225))
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=76)
+            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return data
+
+
+def _append_history(buffer: list[tuple[int, str]], stamp: int, image: str,
+                    max_items: int = MAX_HISTORY_BUFFER) -> None:
+    """追加历史帧并做有界抽稀，保证单步内存恒定且始终保留起点与最近状态。"""
+    if not image:
+        return
+    if buffer and stamp and buffer[-1][0] >= stamp:
+        return
+    buffer.append((stamp, _shrink_history_image(image)))
+    if len(buffer) > max_items:
+        # 始终保留首帧（PAST 0s）和尾帧（最新一帧），中间隔一抽一，覆盖全时间跨度。
+        buffer[:] = [buffer[0], *buffer[1:-1:2], buffer[-1]]
+
+
+def _wait_sample_offsets(grace: float, interval_s: float) -> list[float]:
+    """计算预留等待期内本地抽帧的相对秒数列表。"""
+    if grace <= 0:
+        return []
+    if interval_s <= 0 or grace <= 0.2:
+        return [grace * 0.5, grace * 0.75]
+    interval = max(0.5, interval_s)
+    if grace / interval > 32:
+        interval = grace / 32.0
+    cutoff = grace - min(0.5, interval * 0.4)
+    offsets: list[float] = []
+    t = interval
+    while t < cutoff:
+        offsets.append(t)
+        t += interval
+    if len(offsets) < 2:
+        return [grace * 0.5, grace * 0.75]
+    return offsets
+
+
+def select_history_frames(buffer: list[tuple[int, str]], slots: int,
+                          base_stamp: int) -> list[tuple[str, str]]:
+    """从整步缓存中动态挑选最多 slots 张历史帧：固定保首尾，中间按时间戳均匀覆盖。"""
+    if slots <= 0 or not buffer:
+        return []
+    if len(buffer) <= slots:
+        return [(_label_for_stamp(ts, base_stamp), img) for ts, img in buffer]
+    if slots == 1:
+        return [(_label_for_stamp(buffer[0][0], base_stamp), buffer[0][1])]
+
+    chosen = {0, len(buffer) - 1}
+    t0, t_last = buffer[0][0], buffer[-1][0]
+    interior = list(range(1, len(buffer) - 1))
+    for k in range(1, slots - 1):
+        if t_last > t0:
+            target = t0 + (t_last - t0) * k / (slots - 1)
+            best = min(
+                (idx for idx in interior if idx not in chosen),
+                key=lambda idx: abs(buffer[idx][0] - target),
+            )
+        else:
+            target_idx = (len(buffer) - 1) * k / (slots - 1)
+            best = min(
+                (idx for idx in interior if idx not in chosen),
+                key=lambda idx: abs(idx - target_idx),
+            )
+        chosen.add(best)
+    return [(_label_for_stamp(buffer[idx][0], base_stamp), buffer[idx][1]) for idx in sorted(chosen)]
 
 
 def configure_vision_log(path: Path = Path("runs/services/vision.log")) -> None:
@@ -203,11 +294,20 @@ class Orchestrator:
         request_id = outcome.request_id or ctx.active_request_id
         if not request_id:
             return True
+        retries = 0
         while not self.rt.stop_event.is_set():
             if self._cancel_request("vla", request_id):
                 ctx.active_request_id = ""
                 ctx.active_port = ""
                 return True
+            retries += 1
+            if retries == 1:
+                ctx.report("finishing")
+            if retries == 1 or retries % 5 == 0:
+                _VISION_LOG.warning(
+                    "订单=%s 杯=%s 步骤=%s 结束VLA会话重试=%d request_id=%s",
+                    self.run_id, ctx.cup_id, ctx.current_step, retries, request_id,
+                )
             self.rt.stop_event.wait(0.2)  # 仅取消失败时退避，避免重复请求压垮服务。
         return False
 
@@ -216,55 +316,48 @@ class Orchestrator:
         """预留时间结束后持续验收，直到完成、用尽轮数或人工停止。"""
         elapsed = float(outcome.meta.get("elapsed_s", 0.0) or 0.0)
         grace = max(0.0, ctx.step_timeout_s - elapsed)
-        deadline = time.monotonic() + grace
+        started_wait = time.monotonic()
+        deadline = started_wait + grace
         ctx.report("waiting")
         _VISION_LOG.info(
             "订单=%s 杯=%s 步骤=%s 预留开始=%.1fs VLA耗时=%.3fs 首次验收将在预留结束后发起",
             self.run_id, ctx.cup_id, skill.name, grace, elapsed,
         )
-        # 固定锚点：BEFORE(0) + 50% + 75%。这三个在整步期间只增不减，
-        # 保证「动作发生过」的早期证据不会被后来的轮询帧挤掉。
-        anchors: list[tuple[str, str]] = []
+        # 动态有界历史缓存：保留起点（PAST 0s）及整个执行过程，每次送审按时间均匀抽取最多 6 帧。
+        history_buffer: list[tuple[int, str]] = []
         before = outcome.meta.get("_before")
         last_stamp = before.timestamp_ms if before else 0
-        base_stamp = last_stamp          # 标签的 0 秒基准：第一张被记录下来的帧
+        base_stamp = last_stamp
 
-        def label_for(stamp: int) -> str:
-            """用帧自身的时间戳算相对秒数，不依赖本机时钟，也便于测试。"""
-            if not base_stamp:
-                return "PAST 0s"
-            return f"PAST {max(0, round((stamp - base_stamp) / 1000))}s"
-
-        if before:
-            anchors.append(("PAST 0s", before.images["head"]))
+        if before and before.images.get("head"):
+            _append_history(history_buffer, before.timestamp_ms, before.images["head"])
         if ctx.visual_history:
-            # 预留时间内只在本地缓存锚点，不提前请求视觉 API。
-            for fraction in (0.5, 0.75):
-                if self.rt.stop_event.wait(max(0, deadline - grace * (1 - fraction) - time.monotonic())):
+            # 预留时间内在本地按间隔缓存低分辨率历史帧，不提前请求视觉 API。
+            for offset in _wait_sample_offsets(grace, self.rt.cfg.history_sample_interval_s):
+                if self.rt.stop_event.wait(max(0.0, started_wait + offset - time.monotonic())):
                     return self._stop_step(ctx, outcome)
                 if time.monotonic() >= deadline:
                     break
                 sample = self._visual_frame(skill)
-                if sample.images.get("head") and sample.timestamp_ms > last_stamp:
+                sample_head = sample.images.get("head")
+                if sample_head and (not last_stamp or sample.timestamp_ms > last_stamp):
                     if not base_stamp:
                         base_stamp = sample.timestamp_ms
-                    anchors.append((label_for(sample.timestamp_ms), sample.images["head"]))
+                    _append_history(history_buffer, sample.timestamp_ms, sample_head)
                     last_stamp = sample.timestamp_ms
-        if self.rt.stop_event.wait(max(0, deadline - time.monotonic())):
+        if self.rt.stop_event.wait(max(0.0, deadline - time.monotonic())):
             return self._stop_step(ctx, outcome)
 
         _VISION_LOG.info(
-            "订单=%s 杯=%s 步骤=%s 预留结束 开始首次验收",
-            self.run_id, ctx.cup_id, skill.name,
+            "订单=%s 杯=%s 步骤=%s 预留结束 缓存历史帧=%d 开始首次验收",
+            self.run_id, ctx.cup_id, skill.name, len(history_buffer),
         )
         poll_index = 0
         max_polls = self.rt.cfg.max_visual_polls_per_step
         last_poll = None
         completed_streak = 0
         last_completed_stamp = 0
-        # 第 4 格：最近一次轮询帧。每轮替换而不是追加，
-        # 否则历史会一路滑动，最后退化成「最近几秒 + 丢掉开头」。
-        latest: tuple[str, str] | None = None
+        history_slots = MAX_AUXILIARY_FRAMES - (1 if ctx.success_example else 0)
         while not self.rt.stop_event.is_set():
             cycle_started = time.perf_counter()
             ctx.report("waiting_frame", poll_index, last_poll)
@@ -273,11 +366,11 @@ class Orchestrator:
             has_image = bool(head) if ctx.visual_history else any(frame.images.values())
             if has_image and frame.timestamp_ms:
                 last_stamp = frame.timestamp_ms
-            if ctx.visual_history and head and not anchors:
+            if ctx.visual_history and head and not history_buffer:
                 # 相机晚于预留期就绪时，先保留一张对照帧，等下一张新帧再拼图。
                 if not base_stamp:
                     base_stamp = frame.timestamp_ms
-                anchors.append((label_for(frame.timestamp_ms), head))
+                _append_history(history_buffer, frame.timestamp_ms, head)
                 continue
             poll_index += 1
             ctx.report("verifying", poll_index, last_poll)
@@ -291,17 +384,24 @@ class Orchestrator:
                 break
             observation = asdict(frame)
             if ctx.visual_history:
-                observation["images"] = {"head": head} if head else {}
+                if head:
+                    # 保留 head 及可选辅视角（如 torso），便于无缝开启双视角拼图。
+                    extra_views = {k: v for k, v in frame.images.items() if k != "head" and v}
+                    observation["images"] = {"head": head, **extra_views}
+                else:
+                    observation["images"] = {}
             payload = {
                 "mode": "completion_check",
+                "run_id": self.run_id,
                 "cup": ctx.cup_id,
                 "step": skill.name,
                 "instruction": ctx.current_instruction or skill.name,
                 "completion_check": ctx.completion_check,
+                "completion_criteria": dict(ctx.completion_criteria),
                 "poll_index": poll_index,
                 "observation": observation,
-                # 示例图要占一格时，让出"上一轮验收帧"，保证三个锚点（含 0s）不被挤掉。
-                "history": anchors + ([latest] if latest and not ctx.success_example else []),
+                "history": select_history_frames(history_buffer, history_slots, base_stamp)
+                if ctx.visual_history else [],
                 "success_example": ctx.success_example,
             }
             verify_started = time.perf_counter()
@@ -319,6 +419,9 @@ class Orchestrator:
                 round((time.perf_counter() - cycle_started) * 1000.0, 3)
             )
             outcome.meta["completion_polls"] = poll_index
+            reason = str(result.get("reason", "") or "")
+            checks = result.get("checks") if isinstance(result.get("checks"), dict) else {}
+            failed_checks = [str(k) for k, v in checks.items() if v is not True]
             # 只接受 JSON 布尔 true 作为完成判定。
             if result.get("completed") is True:
                 if ctx.completion_confirmations <= 1:
@@ -331,20 +434,33 @@ class Orchestrator:
                         last_poll = "completed"
                     else:
                         last_poll = "candidate"
-            elif result.get("reason") == "camera_image_unavailable":
+            elif reason == "camera_image_unavailable":
                 completed_streak = 0
                 last_poll = "camera_unavailable"
-            elif (result.get("completed") is False and result.get("reason") != "llm_unavailable"
-                  and not str(result.get("reason", "")).startswith("verifier_error:")):
+            elif (result.get("completed") is False
+                  and reason not in {"llm_unavailable", "invalid_completion_schema"}
+                  and not reason.startswith("verifier_error:")):
                 completed_streak = 0
                 last_poll = "incomplete"
             else:
                 completed_streak = 0
                 last_poll = "verifier_error"
-            _VISION_LOG.info("订单=%s 杯=%s 步骤=%s 轮次=%d 结果=%s 取帧=%.0fms 验收=%.0fms 指令=%s",
-                             self.run_id, ctx.cup_id, skill.name, poll_index, _VISION_RESULTS[last_poll],
-                             outcome.meta["frame_latency_ms"][-1], outcome.meta["completion_latency_ms"][-1],
-                             json.dumps(payload["instruction"], ensure_ascii=False))
+
+            detail_parts = []
+            if last_poll == "candidate":
+                detail_parts.append(f"连续确认={completed_streak}/{ctx.completion_confirmations}")
+            if failed_checks:
+                detail_parts.append("未通过项=" + ",".join(failed_checks))
+            if reason:
+                detail_parts.append("原因=" + reason)
+            detail_text = (" " + " ".join(detail_parts)) if detail_parts else ""
+            outcome.meta["vision_reason"] = " ".join(detail_parts)
+            _VISION_LOG.info(
+                "订单=%s 杯=%s 步骤=%s 轮次=%d 结果=%s 取帧=%.0fms 验收=%.0fms%s 指令=%s",
+                self.run_id, ctx.cup_id, skill.name, poll_index, _VISION_RESULTS[last_poll],
+                outcome.meta["frame_latency_ms"][-1], outcome.meta["completion_latency_ms"][-1],
+                detail_text, json.dumps(payload["instruction"], ensure_ascii=False),
+            )
             ctx.report("verifying", poll_index, last_poll)
             if self.rt.stop_event.is_set():
                 break
@@ -358,9 +474,13 @@ class Orchestrator:
                 self._abort(ctx, f"{outcome.error}:{skill.name}")
                 return Verdict.UNKNOWN
             if ctx.visual_history and head:
-                latest = (label_for(frame.timestamp_ms), head)
+                _append_history(history_buffer, frame.timestamp_ms, head)
             if last_poll == "camera_unavailable":
                 self.rt.stop_event.wait(0.1)
+            elif last_poll == "verifier_error":
+                backoff = min(self.rt.cfg.visual_error_backoff_s, self.rt.cfg.timeout_s)
+                if backoff > 0:
+                    self.rt.stop_event.wait(backoff)
 
         return self._stop_step(ctx, outcome)
 
@@ -441,6 +561,11 @@ class Orchestrator:
             nav_timeout_s = float(step_cfg.get("nav_timeout_s", configured_nav_timeout))
             ctx.current_instruction = ""
             ctx.completion_check = str(step_cfg.get("completion_check", ""))
+            raw_criteria = step_cfg.get("completion_criteria")
+            ctx.completion_criteria = (
+                {str(k): str(v) for k, v in raw_criteria.items()}
+                if isinstance(raw_criteria, dict) else {}
+            )
             ctx.visual_history = bool(step_cfg.get("visual_history", False))
             ctx.success_example = str(step_cfg.get("success_example", ""))
             ctx.instruction_override = str(step_cfg.get("instruction", ""))
@@ -475,6 +600,7 @@ class Orchestrator:
                 state=ctx.state.value,
                 diagnosis=dict(outcome.meta.get("diagnosis", {})),
                 attempt_verdicts=attempt_verdicts,
+                vision_reason=str(outcome.meta.get("vision_reason", "") or ""),
             ))
             for attempt_verdict in attempt_verdicts:
                 self.rt.memory.bump(name, attempt_verdict)

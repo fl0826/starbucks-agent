@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+from pathlib import Path
 import time
 import urllib.error
 import urllib.parse
@@ -13,7 +14,7 @@ import uuid
 from typing import Any
 
 import httpx
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from .config import Config
 from .mock import CameraMock, FaultPlan, LlmMock, MockPlant, NavMock, VlaMock
@@ -257,7 +258,8 @@ class LlmRemote:
 
     def __init__(self, base: str, timeout_s: float, api_key: str = "",
                  model: str = "", recipes: dict[str, dict[str, Any]] | None = None,
-                 drinks: dict[str, dict[str, Any]] | None = None) -> None:
+                 drinks: dict[str, dict[str, Any]] | None = None,
+                 archive_dir: str = "") -> None:
         """recipes 是旧版平面目录（兼容用），drinks 是饮品 YAML 目录（主路径）。"""
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         self._deepseek = urllib.parse.urlparse(base).hostname == "api.deepseek.com"
@@ -265,12 +267,13 @@ class LlmRemote:
         self.model = model
         self.recipes = recipes or {}
         self.drinks = drinks or {}
+        self.archive_dir = archive_dir.strip()
 
     @classmethod
     def from_config(cls, cfg: Config) -> LlmRemote:
-        """按全局配置构造；便于命令行和测试复用同一套参数。"""
-        return cls(cfg.endpoints.llm, cfg.timeout_s, cfg.llm_api_key, cfg.llm_model,
-                   cfg.recipes, cfg.drinks)
+        """按全局配置构造；视觉模型使用独立的有效超时配置。"""
+        return cls(cfg.endpoints.llm, cfg.effective_llm_timeout_s, cfg.llm_api_key, cfg.llm_model,
+                   cfg.recipes, cfg.drinks, archive_dir=cfg.vision_archive_dir)
 
     def close(self) -> None:
         """释放连接池。"""
@@ -371,91 +374,261 @@ class LlmRemote:
         raw = str(raw).strip()
         if raw.startswith("```"):
             raw = raw.strip("`").removeprefix("json").strip()
-        parsed = json.loads(raw)
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            start = raw.find("{")
+            if start < 0:
+                raise
+            parsed, _ = json.JSONDecoder().raw_decode(raw, start)
         return parsed if isinstance(parsed, dict) else {}
 
     @staticmethod
-    def _evidence_view(payload: dict[str, Any]) -> dict[str, Any]:
-        """上方放当前帧，下方最多四格，成功示例与上一轮验收帧共用第四格。"""
+    def _font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+        """跨平台清晰标题字体；兼容 Pillow 10.1+ 与旧版本回退。"""
+        try:
+            return ImageFont.load_default(size=size)
+        except TypeError:
+            return ImageFont.load_default()
+
+    @staticmethod
+    def _unwrap_image(value: Any) -> str:
+        """从观测值中提取图像字符串（兼容 dict 包装）。"""
+        if isinstance(value, dict):
+            value = value.get("url", value.get("data", ""))
+        return value if isinstance(value, str) else ""
+
+    @staticmethod
+    def _decode_image(data: str) -> Image.Image:
+        """把 base64/data URL 解码为 RGB 图像。"""
+        raw = base64.b64decode(data.split(",", 1)[-1], validate=True)
+        with Image.open(io.BytesIO(raw)) as img:
+            return img.convert("RGB")
+
+    @classmethod
+    def _evidence_view(cls, payload: dict[str, Any]) -> dict[str, Any]:
+        """构造 7 帧（1+6）高对比拼图；有腰部画面时顶部左右并排展示双视角。"""
         observation = payload.get("observation", {})
+        images = (observation or {}).get("images", {})
         history, example = payload.get("history", []), payload.get("success_example")
-        if not history and not example:
+        torso = cls._unwrap_image(images.get("torso"))
+        if not history and not example and not torso:
             return observation
-        # 当前 head 大图在上，历史/示例缩略图在下；API 仍只需支持单图。
-        current = observation["images"].get("head")
+        current = cls._unwrap_image(images.get("head"))
         if not current:
             raise ValueError("head_frame_missing")
+
         tiles = list(history)
         if example:
             tiles = tiles[:MAX_AUXILIARY_FRAMES - 1]
-            tiles.append(("EXAMPLE - reference only", None))
+            tiles.append(("EXAMPLE - REFERENCE ONLY", None))
         else:
             tiles = tiles[-MAX_AUXILIARY_FRAMES:]
-        with Image.open(io.BytesIO(base64.b64decode(current.split(",", 1)[-1], validate=True))) as img:
-            img.thumbnail((1280, 720))
-            current_image = img.convert("RGB")
-        offset = 24 + current_image.height
-        sheet = Image.new("RGB", (max(current_image.width, len(tiles) * 320), offset + 204), "white")
+
+        now_bar, tile_bar = 34, 28
+        tile_w, tile_h, cols = 400, 225, 3
+        now_font = cls._font(20)
+        tile_font = cls._font(16)
+
+        head_img = cls._decode_image(current)
+        torso_img = None
+        if torso:
+            try:
+                torso_img = cls._decode_image(torso)
+            except (OSError, ValueError):
+                torso_img = None
+
+        if torso_img is not None:
+            head_img.thumbnail((600, 338))
+            torso_img.thumbnail((600, 338))
+            if 320 <= head_img.width < 600:
+                head_img = head_img.resize((600, max(1, round(head_img.height * 600 / head_img.width))), Image.Resampling.LANCZOS)
+            if 320 <= torso_img.width < 600:
+                torso_img = torso_img.resize((600, max(1, round(torso_img.height * 600 / torso_img.width))), Image.Resampling.LANCZOS)
+            top_w = head_img.width + torso_img.width
+            top_h = max(head_img.height, torso_img.height)
+        else:
+            head_img.thumbnail((1200, 675))
+            if tiles and 320 <= head_img.width < 1200:
+                target_w = min(cols, len(tiles)) * tile_w
+                if head_img.width < target_w:
+                    head_img = head_img.resize(
+                        (target_w, max(1, round(head_img.height * target_w / head_img.width))),
+                        Image.Resampling.LANCZOS,
+                    )
+            top_w, top_h = head_img.width, head_img.height
+
+        now_section_h = now_bar + top_h
+        rows = (len(tiles) + cols - 1) // cols if tiles else 0
+        grid_w = min(cols, len(tiles)) * tile_w if tiles else 0
+        sheet_w = max(top_w, grid_w)
+        cell_h = tile_bar + tile_h
+        sheet_h = now_section_h + rows * cell_h
+
+        sheet = Image.new("RGB", (sheet_w, sheet_h), "white")
         draw = ImageDraw.Draw(sheet)
-        draw.text((4, 4), "NOW - LATEST FRAME", fill="black")
-        sheet.paste(current_image, (0, 24))
+
+        if torso_img is not None:
+            split_x = head_img.width
+            draw.rectangle((0, 0, split_x - 1, now_bar - 1), fill="#183f35")
+            draw.text((8, 6), "NOW - HEAD (TOP VIEW)", fill="white", font=now_font)
+            sheet.paste(head_img, (0, now_bar))
+            draw.rectangle((split_x, 0, sheet_w - 1, now_bar - 1), fill="#1d4b5a")
+            draw.text((split_x + 8, 6), "NOW - TORSO (FRONT VIEW)", fill="white", font=now_font)
+            sheet.paste(torso_img, (split_x, now_bar))
+            draw.line((split_x, 0, split_x, now_section_h - 1), fill="white", width=2)
+        else:
+            draw.rectangle((0, 0, sheet_w - 1, now_bar - 1), fill="#183f35")
+            draw.text((8, 6), "NOW - LATEST FRAME", fill="white", font=now_font)
+            sheet.paste(head_img, (0, now_bar))
+
         for i, (label, data) in enumerate(tiles):
-            source = io.BytesIO(base64.b64decode(data.split(",", 1)[-1], validate=True)) if data is not None else example
-            with Image.open(source) as img:
-                img.thumbnail((320, 180))
-                x = i * 320
-                sheet.paste(img.convert("RGB"), (x, offset + 24))
-                # 标签自带秒数（如 "PAST 12s"），模型能据此判断采样间隔。
-                caption = label
-                draw.text((x + 4, offset + 4), caption, fill="black")
+            row, col = divmod(i, cols)
+            x = col * tile_w
+            y = now_section_h + row * cell_h
+            is_example = data is None
+            bar_color = "#8a4f16" if is_example else "#2f3b36"
+            draw.rectangle((x, y, x + tile_w - 1, y + tile_bar - 1), fill=bar_color)
+            caption = label if is_example else f"#{i + 1} {label}"
+            draw.text((x + 8, y + 5), caption, fill="white", font=tile_font)
+            if is_example:
+                with Image.open(example) as img:
+                    tile_img = img.convert("RGB")
+            else:
+                tile_img = cls._decode_image(data)
+            tile_img.thumbnail((tile_w, tile_h))
+            sheet.paste(tile_img, (x, y + tile_bar))
+            draw.rectangle((x, y, x + tile_w - 1, y + cell_h - 1), outline="#d0d5d2", width=1)
+
         buf = io.BytesIO()
-        sheet.save(buf, format="JPEG", quality=78)
+        sheet.save(buf, format="JPEG", quality=80)
         encoded = base64.b64encode(buf.getvalue()).decode("ascii")
         return {"images": {"head": "data:image/jpeg;base64," + encoded}}
+
+    def _archive_vision(self, payload: dict[str, Any], evidence: dict[str, Any], result: dict[str, Any]) -> None:
+        """按需保存送审拼图和模型判定结果，便于现场排查误判。"""
+        if not self.archive_dir:
+            return
+        try:
+            folder = Path(self.archive_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            run_id = str(payload.get("run_id") or "run")[:12]
+            cup = str(payload.get("cup") or "cup")
+            step = str(payload.get("step") or "step")
+            poll = int(payload.get("poll_index") or 0)
+            stem = f"{run_id}_{cup}_{step}_p{poll:03d}"
+            head_url = self._unwrap_image((evidence or {}).get("images", {}).get("head"))
+            if head_url and "," in head_url:
+                (folder / f"{stem}.jpg").write_bytes(base64.b64decode(head_url.split(",", 1)[1]))
+            meta = {
+                "step": step,
+                "poll_index": poll,
+                "instruction": payload.get("instruction", ""),
+                "completion_check": payload.get("completion_check", ""),
+                "completion_criteria": payload.get("completion_criteria", {}),
+                "result": result,
+            }
+            (folder / f"{stem}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
 
     def verify_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
         """视觉验收：这一步的动作现在结束了没有。
 
-        判定只看 NOW 大图；PAST 只用来辅助确认"确实做过这个动作"，
-        避免模型因为历史帧里还在操作就判未完成。
-
-        返回 {"completed": bool}；没有图时直接返回 camera_image_unavailable，
-        不会拿空图去调模型。
+        判定以顶部 NOW 大图为主；下方 #1..#6 PAST 小图按时间从早到晚排列，
+        用于确认"确实做过这个动作"。若配置了 completion_criteria，则要求模型逐项返回布尔值，
+        由代码做全真聚合，降低非思考快模型提前误判风险。
         """
         if not self._image_content(payload.get("observation", {})):
             return {"completed": False, "reason": "camera_image_unavailable"}
+        criteria_raw = payload.get("completion_criteria")
+        criteria = (
+            {str(k): str(v) for k, v in criteria_raw.items() if str(k).strip()}
+            if isinstance(criteria_raw, dict) and criteria_raw
+            else {}
+        )
         try:
-            result = self._chat_json(
-                system=("上方大图 NOW 是本轮拍到的最后一帧，代表现在。以这张图和 completion_check 判断动作现在是否已结束。"
-                        "下方 PAST 小图全部拍在 NOW 之前，从左到右由早到晚，仅辅助确认目标和做过的动作。"
-                        "每张小图上方的 PAST Ns 表示它拍摄于本步开始后的第 N 秒；"
-                        "相邻两格的间隔不一定相同，不要把它们的间隔当成等间隔连续画面。"
-                        "即使 PAST 里还在操作，也要用 NOW 判断动作现在是否已经收尾。"
-                        "如有 EXAMPLE，它是参考示例。若只有单图，按当前画面判断。"
-                        "看目标位置、容器姿态和手部动作即可，无需看清文字、液流或精确用量。"
-                        "NOW 已显示本步结果，或历史显示做过本步动作且 NOW 显示动作已结束，返回 {\"completed\":true}。"
-                        "动作仍在进行、看错对象，或画面无法区分已做和未做，返回 {\"completed\":false}。"
-                        "字段名必须是 completed，值必须是 JSON 布尔 true 或 false，不要使用 done、success 或中文字段。只输出 JSON。"),
-                text=json.dumps({
+            evidence = self._evidence_view(payload)
+            if criteria:
+                user_payload = {
                     "instruction": payload.get("instruction"),
                     "completion_check": payload.get("completion_check", ""),
-                }, ensure_ascii=False),
-                observation=self._evidence_view(payload),
-                max_tokens=32,
+                    "completion_criteria": criteria,
+                }
+                system = (
+                    "上方绿色标题大图 NOW 是本轮拍到的最新画面，代表现在（若并排出现 HEAD 与 TORSO，则分别代表俯视与腰部平视的同一时刻）。"
+                    "下方深色标题格 #1~#6 PAST 全部拍在 NOW 之前，按从左到右、从上到下由早到晚排列，仅辅助确认目标和已做过的动作；"
+                    "每格的 PAST Ns 表示拍于本步开始后第 N 秒。如有橙色标题 EXAMPLE，它只是参考示例。"
+                    "请严格按 NOW 画面结合历史证据，对 completion_criteria 中的每一项逐一给出 JSON 布尔 true 或 false。"
+                    "严禁臆测画面中未发生的动作：必须先核对每个子项对应的物体实际所在位置（例如在白色底盒上、木桌上还是咖啡机托盘上）与机械臂手部姿态，再独立判定 true/false。"
+                    "只有所有子项都明确满足时 completed 才为 true；任何一项不满足、动作仍在进行、手未松开或无法确认时，对应子项填 false 且 completed 填 false。"
+                    "看目标位置、容器姿态、液色变化和手部状态即可，无需读清文字或估测毫升数。"
+                    "只输出 JSON 对象，格式为：{\"checks\":{\"子项键\":true/false,...},\"completed\":true/false,\"reason\":\"不超过20字依据\"}。"
+                )
+                max_tokens = 192
+            else:
+                user_payload = {
+                    "instruction": payload.get("instruction"),
+                    "completion_check": payload.get("completion_check", ""),
+                }
+                system = (
+                    "上方大图 NOW 是本轮拍到的最后一帧，代表现在。以这张图和 completion_check 判断动作现在是否已结束。"
+                    "下方 PAST 小图全部拍在 NOW 之前，从左到右、从上到下由早到晚，仅辅助确认目标和做过的动作。"
+                    "每张小图上方的 PAST Ns 表示它拍摄于本步开始后的第 N 秒；"
+                    "相邻两格的间隔不一定相同，不要把它们的间隔当成等间隔连续画面。"
+                    "即使 PAST 里还在操作，也要用 NOW 判断动作现在是否已经收尾。"
+                    "如有 EXAMPLE，它是参考示例。若只有单图，按当前画面判断。"
+                    "看目标位置、容器姿态和手部动作即可，无需看清文字、液流或精确用量。"
+                    "NOW 已显示本步结果，或历史显示做过本步动作且 NOW 显示动作已结束，返回 {\"completed\":true}。"
+                    "动作仍在进行、看错对象，或画面无法区分已做和未做，返回 {\"completed\":false}。"
+                    "字段名必须是 completed，值必须是 JSON 布尔 true 或 false，不要使用 done、success 或中文字段。只输出 JSON。"
+                )
+                max_tokens = 96
+
+            result = self._chat_json(
+                system=system,
+                text=json.dumps(user_payload, ensure_ascii=False),
+                observation=evidence,
+                max_tokens=max_tokens,
             )
-            if not isinstance(result, dict):
-                return {"completed": False, "reason": "invalid_completion_schema"}
-            if isinstance(result.get("completed"), bool):
-                return result
-            for key in ("done", "success", "完成"):
-                if isinstance(result.get(key), bool):
-                    normalized = {"completed": result[key]}
-                    if isinstance(result.get("reason"), str):
-                        normalized["reason"] = result["reason"]
-                    return normalized
-            return {"completed": False, "reason": "invalid_completion_schema"}
+            parsed = self._normalize_completion(result, criteria)
+            self._archive_vision(payload, evidence, parsed)
+            return parsed
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             return {"completed": False, "reason": "llm_unavailable"}
+
+    @staticmethod
+    def _normalize_completion(result: Any, criteria: dict[str, str]) -> dict[str, Any]:
+        """校验视觉模型输出；分项核验模式下由代码做严格全真聚合。"""
+        if not isinstance(result, dict):
+            return {"completed": False, "reason": "invalid_completion_schema"}
+        reason = result.get("reason") if isinstance(result.get("reason"), str) else ""
+        if criteria:
+            checks_raw = result.get("checks")
+            if not isinstance(checks_raw, dict):
+                return {"completed": False, "reason": "invalid_completion_schema"}
+            checks: dict[str, bool] = {}
+            for key in criteria:
+                val = checks_raw.get(key)
+                if not isinstance(val, bool):
+                    return {"completed": False, "reason": "invalid_completion_schema"}
+                checks[key] = val
+            model_completed = result.get("completed")
+            # 只有所有子项都为 true 且模型未显式给 completed=false 才通过。
+            completed = all(checks.values()) and (model_completed is not False)
+            out: dict[str, Any] = {"completed": completed, "checks": checks}
+            if reason:
+                out["reason"] = reason
+            return out
+        if isinstance(result.get("completed"), bool):
+            return result
+        for key in ("done", "success", "完成"):
+            if isinstance(result.get(key), bool):
+                normalized: dict[str, Any] = {"completed": result[key]}
+                if reason:
+                    normalized["reason"] = reason
+                return normalized
+        return {"completed": False, "reason": "invalid_completion_schema"}
 
 
 class _Counting:

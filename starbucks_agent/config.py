@@ -78,11 +78,15 @@ class Config:
     endpoints: Endpoints = field(default_factory=Endpoints)
 
     navigation_enabled: bool = True         # scene.yaml 控制是否调用导航端口
-    timeout_s: float = 5.0                   # 单次调用超时
+    timeout_s: float = 5.0                   # 局域网服务（VLA/相机/导航）单次调用超时
+    llm_timeout_s: float = 0.0               # 视觉模型 API 超时（0 表示回落到 timeout_s）
     step_timeout_s: float = 30.0             # 视觉验收前的预留时间，不是动作截止时间
     nav_timeout_s: float = 30.0              # 单次导航的 watchdog 预算
     step_timeouts: dict[str, float] = field(default_factory=dict)  # 按步骤覆盖开始识别前的预留时间
     nav_timeouts: dict[str, float] = field(default_factory=dict)    # 按步骤覆盖导航预算
+    history_sample_interval_s: float = 2.5   # 预留等待期内本地抽帧缓存间隔（秒）
+    visual_error_backoff_s: float = 0.8      # 视觉识别异常时的退避间隔（秒）
+    vision_archive_dir: str = ""             # 非空时保存每轮送审拼图和返回 JSON，便于现场复盘
     recovery_enabled: bool = False         # 恢复目录和自动诊断暂不启用
     order_retries: int = 0                   # 整单失败后的自动重排队次数
     pause_on_order_failure: bool = True      # 失败订单暂停队列
@@ -114,6 +118,17 @@ class Config:
             raise ValueError(f"invalid implementation {bad[0]!r}; expected mock or remote")
         if type(self.max_visual_polls_per_step) is not int or self.max_visual_polls_per_step < 0:
             raise ValueError("max_visual_polls_per_step must be a non-negative integer")
+        if self.llm_timeout_s < 0:
+            raise ValueError("llm_timeout_s must be non-negative")
+        if self.history_sample_interval_s < 0:
+            raise ValueError("history_sample_interval_s must be non-negative")
+        if self.visual_error_backoff_s < 0:
+            raise ValueError("visual_error_backoff_s must be non-negative")
+
+    @property
+    def effective_llm_timeout_s(self) -> float:
+        """视觉模型实际生效超时：显式配置优先，否则回落到全局 timeout_s。"""
+        return self.llm_timeout_s if self.llm_timeout_s > 0 else self.timeout_s
 
     @classmethod
     def from_env(cls, config_path: str | None = None) -> "Config":
@@ -148,6 +163,7 @@ class Config:
             endpoints=Endpoints.from_env(settings.get("services", {})),
             navigation_enabled=bool(scene.get("scene", {}).get("navigation_enabled", True)),
             timeout_s=float(os.environ.get("COFFEE_TIMEOUT_S", runtime.get("timeout_s", 5.0))),
+            llm_timeout_s=float(os.environ.get("COFFEE_LLM_TIMEOUT_S", llm.get("timeout_s", 15.0))),
             step_timeout_s=float(os.environ.get("COFFEE_STEP_TIMEOUT_S", runtime.get("step_timeout_s", 30.0))),
             max_visual_polls_per_step=int(os.environ.get(
                 "COFFEE_MAX_VISUAL_POLLS_PER_STEP", str(runtime.get("max_visual_polls_per_step", 0))
@@ -155,6 +171,15 @@ class Config:
             nav_timeout_s=float(os.environ.get("COFFEE_NAV_TIMEOUT_S", runtime.get("nav_timeout_s", 30.0))),
             step_timeouts={str(k): float(v) for k, v in (runtime.get("step_timeouts", {}) or {}).items()},
             nav_timeouts={str(k): float(v) for k, v in (runtime.get("nav_timeouts", {}) or {}).items()},
+            history_sample_interval_s=float(os.environ.get(
+                "COFFEE_HISTORY_SAMPLE_INTERVAL_S", runtime.get("history_sample_interval_s", 2.5)
+            )),
+            visual_error_backoff_s=float(os.environ.get(
+                "COFFEE_VISUAL_ERROR_BACKOFF_S", runtime.get("visual_error_backoff_s", 0.8)
+            )),
+            vision_archive_dir=str(os.environ.get(
+                "COFFEE_VISION_ARCHIVE_DIR", runtime.get("vision_archive_dir", "")
+            ) or "").strip(),
             recovery_enabled=recovery_enabled,
             order_retries=int(os.environ.get("COFFEE_ORDER_RETRIES", runtime.get("order_retries", 0))),
             pause_on_order_failure=str(os.environ.get("COFFEE_PAUSE_ON_ORDER_FAILURE", runtime.get("pause_on_order_failure", True))).lower() in {"1", "true", "yes", "on"},

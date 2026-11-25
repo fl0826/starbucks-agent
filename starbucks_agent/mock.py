@@ -2,21 +2,44 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .plan import parse_local_recipe
-from .state import NavGoal, NavResult, Observation, RobotStatus, VlaRequest, VlaResult
+from .state import (
+    NavGoal, NavRelativeMove, NavResult, Observation, RobotStatus, VlaRequest, VlaResult,
+)
+
+
+def _wrap_angle(rad: float) -> float:
+    """把弧度角归约到 (-pi, pi]。"""
+    return (rad + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _parse_pose3(raw: Any) -> list[float] | None:
+    """把 [x, y, yaw] 或 {x, y, yaw_rad|yaw} 规整为三元位姿列表。"""
+    if isinstance(raw, dict) and ("x" in raw or "y" in raw):
+        return [
+            float(raw.get("x", 0.0)),
+            float(raw.get("y", 0.0)),
+            float(raw.get("yaw_rad", raw.get("yaw", 0.0))),
+        ]
+    if isinstance(raw, (list, tuple)) and len(raw) == 3:
+        return [float(raw[0]), float(raw[1]), float(raw[2])]
+    return None
 
 
 @dataclass
 class MockPlant:
-    """记录 mock 咖啡台的当前状态。"""
+    """记录 mock 咖啡台的当前状态与模拟底盘位姿。"""
 
     station: str = "counter"
+    pose: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    station_poses: dict[str, list[float]] = field(default_factory=dict)
     cup_ready: bool = False
     syrup_pumps: int = 0
     coffee_g: float = 0.0
@@ -29,24 +52,30 @@ class MockPlant:
     packaged: bool = False
 
     def reset(self) -> None:
-        """开始新一杯时恢复模拟状态默认值。"""
+        """开始新一杯时恢复模拟状态默认值，保留静态站点位姿配置。"""
+        saved_poses = dict(self.station_poses)
         self.__dict__.update(asdict(MockPlant()))
+        self.station_poses = saved_poses
+
+
+_NON_MEASURE_FIELDS = frozenset({"station", "pose", "station_poses"})
 
 
 def _measure(plant: MockPlant) -> dict[str, Any]:
-    """把模拟状态转成 measure 字典；station 是位置不是配料，所以剔除。"""
-    return {key: value for key, value in asdict(plant).items() if key != "station"}
+    """把模拟状态转成 measure 字典；位置与位姿配置不属于配料计数，予以剔除。"""
+    return {key: value for key, value in asdict(plant).items() if key not in _NON_MEASURE_FIELDS}
 
 
-def _observation(plant: MockPlant, *, step: str = "") -> dict[str, Any]:
-    """Mock 的观测形状与真实 VLA 服务保持一致。"""
+def _observation(plant: MockPlant, *, step: str = "", timestamp_ms: int = 0) -> dict[str, Any]:
+    """Mock 的观测形状与真实 VLA / 相机服务保持一致。"""
     return {
-        "images": {"front": "mock://front"},
+        "images": {"head": "mock://head", "front": "mock://front"},
         "joints": [],
-        "eef": {"station": plant.station},
-        "measurements": _measure(plant),
+        "eef": {"station": plant.station, "pose": list(plant.pose)},
+        "measurements": {**_measure(plant), "pose": list(plant.pose)},
         "step": step,
         "source": "mock",
+        "timestamp_ms": timestamp_ms,
     }
 
 
@@ -188,39 +217,54 @@ class VlaMock:
 
 
 class CameraMock:
-    """离线相机替身：返回固定帧，形状与真实相机一致。"""
+    """离线相机替身：返回固定帧与单调递增时间戳，形状与真实相机一致。"""
 
     def __init__(self, plant: MockPlant) -> None:
-        """只需要共享的模拟状态，用来生成对应 measure。"""
+        """只需要共享的模拟状态，用来生成对应 measure 与对齐误差。"""
         self.plant = plant
+        self._timestamp_ms = 0
 
     def frame(self, step: str = "", timeout_s: float | None = None) -> Observation:
-        """返回一帧模拟观测；真实相机不可用时也返回同样的空壳结构。"""
-        return Observation(**_observation(self.plant, step=step))
+        """返回一帧模拟观测；每次调用递增 timestamp_ms，供视觉轮询与对准闭环使用。"""
+        self._timestamp_ms += 100
+        return Observation(**_observation(self.plant, step=step, timestamp_ms=self._timestamp_ms))
 
 
 class NavMock:
-    """离线导航替身；单桌模式默认用不到。"""
+    """离线导航替身：支持多点位位姿、到站误差注入和底盘本体坐标系相对微调。"""
 
-    def __init__(self, plant: MockPlant, faults: FaultPlan, latency_ms: float = 50.0) -> None:
-        """和 VlaMock 一样支持按步骤注入故障。"""
+    MAX_REL_M = 0.50
+    MAX_REL_DEG = 45.0
+
+    def __init__(self, plant: MockPlant, faults: FaultPlan, latency_ms: float = 50.0,
+                 station_poses: dict[str, list[float]] | None = None) -> None:
+        """和 VlaMock 一样支持按步骤注入故障，并记录请求与相对微调明细。"""
         self.plant = plant
         self.faults = faults
         self.latency_ms = latency_ms
+        if station_poses:
+            self.plant.station_poses.update({k: list(v) for k, v in station_poses.items()})
+        self.requests: list[NavGoal] = []
+        self.relative_moves: list[NavRelativeMove] = []
         self._cancelled: set[str] = set()
 
     def status(self, timeout_s: float | None = None) -> RobotStatus:
         """替身永远空闲，并报告当前站点。"""
-        return RobotStatus(state="idle", location=self.plant.station,
-                           meta={"source": "mock"})
+        return RobotStatus(
+            state="idle", location=self.plant.station,
+            meta={"source": "mock", "capabilities": ["go_to", "move_relative", "cancel"]},
+        )
 
     def current_location(self, timeout_s: float | None = None) -> NavResult:
-        """直接返回模拟站点，不需要真的移动。"""
-        return NavResult(ok=True, station=self.plant.station, pose=[0.0, 0.0, 0.0],
-                         meta={"measure": {"station": self.plant.station}, "source": "mock"})
+        """返回模拟站点与当前位姿。"""
+        return NavResult(
+            ok=True, station=self.plant.station, pose=list(self.plant.pose),
+            meta={"measure": {"station": self.plant.station}, "source": "mock"},
+        )
 
     def go_to(self, goal: NavGoal) -> NavResult:
-        """按故障计划返回；成功时把模拟站点改到目标。"""
+        """按故障计划返回；成功时更新模拟站点与位姿（可选叠加到站误差）。"""
+        self.requests.append(goal)
         request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
         t0 = time.perf_counter()
         mode = self.faults.take("nav", goal.step)
@@ -230,23 +274,88 @@ class NavMock:
         if request_id in self._cancelled:
             self._cancelled.discard(request_id)
             return NavResult(ok=False, request_id=request_id, station=self.plant.station,
-                             latency_ms=el, error="cancelled")
+                             pose=list(self.plant.pose), latency_ms=el, error="cancelled")
 
         if mode == "timeout":
             return NavResult(ok=False, request_id=request_id,
-                             station=self.plant.station, latency_ms=el, error="timeout")
+                             station=self.plant.station, pose=list(self.plant.pose),
+                             latency_ms=el, error="timeout")
         if mode == "fail":
             return NavResult(ok=False, request_id=request_id,
-                             station=self.plant.station, latency_ms=el, error="nav_failed")
+                             station=self.plant.station, pose=list(self.plant.pose),
+                             latency_ms=el, error="nav_failed")
 
+        target_pose = (
+            _parse_pose3((goal.metadata or {}).get("pose"))
+            or (list(self.plant.station_poses[goal.station])
+                if goal.station in self.plant.station_poses else None)
+            or [0.0, 0.0, 0.0]
+        )
         self.plant.station = goal.station
+        self.plant.pose = list(target_pose)
+
         return NavResult(
-            ok=True, request_id=request_id, station=goal.station, pose=[0.0, 0.0, 0.0],
+            ok=True, request_id=request_id, station=goal.station, pose=list(self.plant.pose),
             latency_ms=el, meta={"measure": {"station": goal.station}},
         )
 
+    def move_relative(self, move: NavRelativeMove) -> NavResult:
+        """按机器人本体坐标系（REP-103）旋转并叠加相对位移到模拟世界位姿。"""
+        self.relative_moves.append(move)
+        request_id = move.request_id or f"navrel-{uuid.uuid4().hex}"
+        t0 = time.perf_counter()
+        vals = (move.forward_m, move.left_m, move.turn_deg)
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in vals):
+            return NavResult(
+                ok=False, request_id=request_id, station=self.plant.station,
+                pose=list(self.plant.pose), latency_ms=0.0,
+                error="invalid_relative_delta", meta={"failure_case": "nav_failure"},
+            )
+        if (
+            abs(move.forward_m) > self.MAX_REL_M + 1e-9
+            or abs(move.left_m) > self.MAX_REL_M + 1e-9
+            or abs(move.turn_deg) > self.MAX_REL_DEG + 1e-9
+        ):
+            return NavResult(
+                ok=False, request_id=request_id, station=self.plant.station,
+                pose=list(self.plant.pose), latency_ms=0.0,
+                error="relative_limit_exceeded", meta={"failure_case": "nav_failure"},
+            )
+
+        mode = self.faults.take("nav_align", move.step)
+        time.sleep((self.latency_ms * (3.0 if mode == "timeout" else 1.0)) / 1000.0)
+        el = (time.perf_counter() - t0) * 1000.0
+
+        if request_id in self._cancelled:
+            self._cancelled.discard(request_id)
+            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
+                             pose=list(self.plant.pose), latency_ms=el, error="cancelled")
+        if mode == "timeout":
+            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
+                             pose=list(self.plant.pose), latency_ms=el, error="timeout")
+        if mode == "fail":
+            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
+                             pose=list(self.plant.pose), latency_ms=el, error="nav_failed")
+
+        x, y, yaw = self.plant.pose if len(self.plant.pose) == 3 else (0.0, 0.0, 0.0)
+        c, s = math.cos(yaw), math.sin(yaw)
+        nx = x + float(move.forward_m) * c - float(move.left_m) * s
+        ny = y + float(move.forward_m) * s + float(move.left_m) * c
+        nyaw = _wrap_angle(yaw + math.radians(float(move.turn_deg)))
+        self.plant.pose = [round(nx, 6), round(ny, 6), round(nyaw, 6)]
+        station = self.plant.station or str((move.metadata or {}).get("station", ""))
+        return NavResult(
+            ok=True, request_id=request_id, station=station, pose=list(self.plant.pose),
+            latency_ms=el,
+            meta={"delta": {
+                "forward_m": float(move.forward_m),
+                "left_m": float(move.left_m),
+                "turn_deg": float(move.turn_deg),
+            }},
+        )
+
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
-        """标记该次导航已取消。"""
+        """标记该次导航或微调已取消。"""
         self._cancelled.add(request_id)
         return True
 

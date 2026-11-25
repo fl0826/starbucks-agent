@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 from pathlib import Path
 import time
 import urllib.error
@@ -20,11 +21,67 @@ from .config import Config
 from .mock import CameraMock, FaultPlan, LlmMock, MockPlant, NavMock, VlaMock
 from .plan import parse_local_recipe
 from .state import (
-    MAX_AUXILIARY_FRAMES, NavGoal, NavResult, Observation, Ports, RobotStatus, VlaRequest, VlaResult,
+    MAX_AUXILIARY_FRAMES, NavGoal, NavRelativeMove, NavResult, Observation, Ports, RobotStatus,
+    VlaRequest, VlaResult,
 )
 
 # 相机、VLA 和导航位于机器人局域网。
 open_robot_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+
+def _clean_str(value: Any) -> str:
+    """把可选 JSON 字符串字段规整为 str；None 一律转空串，绝不变成 'None'。"""
+    return "" if value is None else str(value)
+
+
+def _normalize_pose(raw: Any) -> list[float]:
+    """兼容 [x, y, yaw] 列表和 {x, y, yaw_rad|yaw} 字典两种位姿格式。"""
+    if isinstance(raw, dict):
+        if "x" not in raw and "y" not in raw:
+            return []
+        raw_yaw = raw.get("yaw_rad")
+        if raw_yaw is None:
+            raw_yaw = raw.get("yaw")
+        x = _finite_float(raw.get("x", 0.0))
+        y = _finite_float(raw.get("y", 0.0))
+        yaw = _finite_float(raw_yaw, default=0.0)
+        if x is None or y is None or yaw is None:
+            return []
+        return [x, y, yaw]
+    if isinstance(raw, (list, tuple)):
+        out: list[float] = []
+        for item in raw:
+            val = _finite_float(item)
+            if val is None:
+                return []
+            out.append(val)
+        return out
+    return []
+
+
+def _read_http_error_json(exc: urllib.error.HTTPError) -> dict[str, Any] | None:
+    """尽力解析 HTTPError 的 JSON 错误响应体；解析失败返回 None。"""
+    try:
+        raw = exc.read()
+        if not raw:
+            return None
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _finite_float(value: Any, *, default: float | None = None) -> float | None:
+    """把非布尔数值转为有限 float；非法值返回 default。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
 
 
 class _Http:
@@ -66,12 +123,21 @@ class _RobotRemote:
         """查询服务是否空闲；用于下发前预检，避免忙时重复派单。"""
         try:
             body = self.http.get("/status", timeout_s=timeout_s)
+            if not isinstance(body, dict):
+                raise TypeError("invalid status payload")
+            raw_state = body.get("state")
+            if raw_state is None:
+                raw_state = body.get("status")
+            raw_loc = body.get("location")
+            if raw_loc is None:
+                raw_loc = body.get("station")
+            raw_meta = body.get("meta")
             return RobotStatus(
-                state=str(body.get("state", body.get("status", "error"))),
-                location=str(body.get("location", body.get("station", ""))),
-                request_id=str(body.get("request_id", "")),
-                error=body.get("error"),
-                meta=dict(body.get("meta", {})),
+                state=_clean_str(raw_state) or "error",
+                location=_clean_str(raw_loc),
+                request_id=_clean_str(body.get("request_id")),
+                error=None if body.get("error") is None else str(body.get("error")),
+                meta=dict(raw_meta) if isinstance(raw_meta, dict) else {},
             )
         except (OSError, ValueError, TypeError) as exc:
             return RobotStatus(state="error", error=f"transport:{type(exc).__name__}")
@@ -83,8 +149,8 @@ class _RobotRemote:
                 "/cancel", {"request_id": request_id, "cancel_token": cancel_token},
                 timeout_s=min(self.http.timeout_s, 1.0),
             )
-            return bool(body.get("ok", False))
-        except (OSError, ValueError):
+            return bool(body.get("ok", False)) if isinstance(body, dict) else False
+        except (OSError, ValueError, TypeError):
             return False
 
 
@@ -163,20 +229,79 @@ class CameraRemote:
 class NavRemote(_RobotRemote):
     """真实导航服务；单桌模式下默认不启用。"""
 
+    @staticmethod
+    def _nav_station(body: dict[str, Any]) -> str:
+        raw = body.get("station")
+        if raw is None:
+            raw = body.get("location")
+        return _clean_str(raw)
+
+    @staticmethod
+    def _parse_nav_meta(body: dict[str, Any]) -> dict[str, Any]:
+        raw_meta = body.get("meta")
+        meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+        for key in ("measure", "uncertain", "delta"):
+            if key in body and key not in meta:
+                meta[key] = body[key]
+        return meta
+
+    def _http_error_result(self, exc: urllib.error.HTTPError, *, request_id: str,
+                           elapsed_ms: float, cancel_token: str = "") -> NavResult:
+        """把 409/400 等业务 HTTP 错误转为结构化 NavResult，避免误发 /cancel。"""
+        body = _read_http_error_json(exc)
+        if body is not None:
+            meta = self._parse_nav_meta(body)
+            if exc.code == 409:
+                meta.setdefault("failure_case", "service_busy")
+            elif exc.code == 400:
+                meta.setdefault("failure_case", "nav_failure")
+            raw_lat = _finite_float(body.get("latency_ms"))
+            return NavResult(
+                ok=False,
+                request_id=_clean_str(body.get("request_id")) or request_id,
+                station=self._nav_station(body),
+                pose=_normalize_pose(body.get("pose")),
+                latency_ms=raw_lat if raw_lat is not None else elapsed_ms,
+                meta=meta,
+                error=_clean_str(body.get("error")) or f"http_{exc.code}",
+            )
+        if exc.code == 409:
+            return NavResult(
+                ok=False, request_id=request_id, latency_ms=elapsed_ms,
+                error="navigation_busy", meta={"failure_case": "service_busy"},
+            )
+        if exc.code == 400:
+            return NavResult(
+                ok=False, request_id=request_id, latency_ms=elapsed_ms,
+                error="http_400", meta={"failure_case": "nav_failure"},
+            )
+        if request_id:
+            self.cancel(request_id, cancel_token)
+        return NavResult(
+            ok=False, request_id=request_id, latency_ms=elapsed_ms,
+            error=f"transport:{type(exc).__name__}",
+            meta={"failure_case": "default_failure", "cancelled": bool(request_id)},
+        )
+
     def current_location(self, timeout_s: float | None = None) -> NavResult:
         """读取当前位置，用来判断这一杯要不要移动。"""
+        t0 = time.perf_counter()
         try:
             body = self.http.get("/location", timeout_s=timeout_s)
-            meta = dict(body.get("meta", {}))
-            if "measure" in body and "measure" not in meta:
-                meta["measure"] = body["measure"]
+            if not isinstance(body, dict):
+                raise TypeError("invalid location payload")
+            meta = self._parse_nav_meta(body)
             return NavResult(
                 ok=bool(body.get("ok", True)),
-                request_id=str(body.get("request_id", "")),
-                station=str(body.get("station", body.get("location", ""))),
-                pose=list(body.get("pose", [])),
+                request_id=_clean_str(body.get("request_id")),
+                station=self._nav_station(body),
+                pose=_normalize_pose(body.get("pose")),
                 meta=meta,
-                error=body.get("error"),
+                error=None if body.get("error") is None else str(body.get("error")),
+            )
+        except urllib.error.HTTPError as exc:
+            return self._http_error_result(
+                exc, request_id="", elapsed_ms=(time.perf_counter() - t0) * 1000,
             )
         except (OSError, ValueError, TypeError) as exc:
             failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
@@ -184,12 +309,14 @@ class NavRemote(_RobotRemote):
                              meta={"failure_case": failure_case})
 
     def go_to(self, goal: NavGoal) -> NavResult:
-        """导航到目标站点。
+        """同步导航到目标站点。
 
         请求里带 deadline_ms（绝对时间戳），剩余时间按它算，避免多段等待叠加超时。
+        绝不把缺失的 station 回显为目标站点。
         """
         request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
-        deadline = goal.deadline_ms or int(time.time() * 1000) + int(self.http.timeout_s * 1000)
+        budget_s = max(0.001, float(goal.timeout_s or self.http.timeout_s))
+        deadline = goal.deadline_ms or int(time.time() * 1000) + int(budget_s * 1000)
         t0 = time.perf_counter()
         try:
             remaining_s = max(0.001, (deadline - int(time.time() * 1000)) / 1000.0)
@@ -199,26 +326,77 @@ class NavRemote(_RobotRemote):
                 "cancel_token": goal.cancel_token,
                 "metadata": goal.metadata,
             }, timeout_s=remaining_s)
-        except (OSError, ValueError) as exc:
+            if not isinstance(body, dict):
+                raise TypeError("invalid go_to payload")
+        except urllib.error.HTTPError as exc:
+            return self._http_error_result(
+                exc, request_id=request_id,
+                elapsed_ms=(time.perf_counter() - t0) * 1000,
+                cancel_token=goal.cancel_token,
+            )
+        except (OSError, ValueError, TypeError) as exc:
             self.cancel(request_id, goal.cancel_token)
             failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
-            return NavResult(ok=False, request_id=request_id, station=goal.station,
+            return NavResult(ok=False, request_id=request_id, station="",
                              latency_ms=(time.perf_counter() - t0) * 1000,
                              error=f"transport:{type(exc).__name__}",
-                             meta={"failure_case": failure_case})
-        meta = dict(body.get("meta", {}))
-        if "measure" in body and "measure" not in meta:
-            meta["measure"] = body["measure"]
-        if "uncertain" in body and "uncertain" not in meta:
-            meta["uncertain"] = body["uncertain"]
+                             meta={"failure_case": failure_case, "cancelled": True})
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        raw_lat = _finite_float(body.get("latency_ms"))
         return NavResult(
             ok=bool(body.get("ok", False)),
-            request_id=str(body.get("request_id", request_id)),
-            station=str(body.get("station", goal.station)),
-            pose=body.get("pose", []),
-            latency_ms=float(body.get("latency_ms", 0.0)),
-            meta=meta,
-            error=body.get("error"),
+            request_id=_clean_str(body.get("request_id")) or request_id,
+            station=self._nav_station(body),
+            pose=_normalize_pose(body.get("pose")),
+            latency_ms=raw_lat if raw_lat is not None else elapsed_ms,
+            meta=self._parse_nav_meta(body),
+            error=None if body.get("error") is None else str(body.get("error")),
+        )
+
+    def move_relative(self, move: NavRelativeMove) -> NavResult:
+        """同步执行底盘本体坐标系下的有界相对微调（POST /move_relative）。"""
+        request_id = move.request_id or f"navrel-{uuid.uuid4().hex}"
+        budget_s = max(0.001, float(move.timeout_s or self.http.timeout_s))
+        deadline = move.deadline_ms or int(time.time() * 1000) + int(budget_s * 1000)
+        t0 = time.perf_counter()
+        try:
+            remaining_s = max(0.001, (deadline - int(time.time() * 1000)) / 1000.0)
+            body = self.http.post("/move_relative", {
+                "step": move.step,
+                "forward_m": float(move.forward_m),
+                "left_m": float(move.left_m),
+                "turn_deg": float(move.turn_deg),
+                "timeout_s": move.timeout_s,
+                "request_id": request_id,
+                "deadline_ms": deadline,
+                "cancel_token": move.cancel_token,
+                "metadata": move.metadata,
+            }, timeout_s=remaining_s)
+            if not isinstance(body, dict):
+                raise TypeError("invalid move_relative payload")
+        except urllib.error.HTTPError as exc:
+            return self._http_error_result(
+                exc, request_id=request_id,
+                elapsed_ms=(time.perf_counter() - t0) * 1000,
+                cancel_token=move.cancel_token,
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            self.cancel(request_id, move.cancel_token)
+            failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
+            return NavResult(ok=False, request_id=request_id, station="",
+                             latency_ms=(time.perf_counter() - t0) * 1000,
+                             error=f"transport:{type(exc).__name__}",
+                             meta={"failure_case": failure_case, "cancelled": True})
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        raw_lat = _finite_float(body.get("latency_ms"))
+        return NavResult(
+            ok=bool(body.get("ok", False)),
+            request_id=_clean_str(body.get("request_id")) or request_id,
+            station=self._nav_station(body),
+            pose=_normalize_pose(body.get("pose")),
+            latency_ms=raw_lat if raw_lat is not None else elapsed_ms,
+            meta=self._parse_nav_meta(body),
+            error=None if body.get("error") is None else str(body.get("error")),
         )
 
 
@@ -660,13 +838,21 @@ class _Counting:
 def build_ports(cfg: Config, plant: MockPlant | None = None,
                 faults: FaultPlan | None = None) -> Ports:
     """按配置选择各端口的 mock 或 remote 实现。"""
-    plant = plant or MockPlant()
+    station_poses = {
+        sid: pose
+        for sid, scfg in (cfg.stations or {}).items()
+        if isinstance(scfg, dict) and len(pose := _normalize_pose(scfg.get("pose"))) == 3
+    }
+    if plant is None:
+        plant = MockPlant(station_poses=station_poses)
+    elif station_poses and not plant.station_poses:
+        plant.station_poses = dict(station_poses)
     faults = faults or FaultPlan()
     lat = cfg.mock_latency_ms
 
     vla = (VlaMock(plant, faults, lat) if cfg.impl_for("vla") == "mock"
            else VlaRemote(cfg.endpoints.vla, cfg.timeout_s))
-    nav = (NavMock(plant, faults, lat) if cfg.impl_for("nav") == "mock"
+    nav = (NavMock(plant, faults, lat, station_poses=station_poses) if cfg.impl_for("nav") == "mock"
            else NavRemote(cfg.endpoints.nav, cfg.timeout_s))
     camera = (CameraMock(plant) if cfg.impl_for("camera") == "mock"
               else CameraRemote(cfg.endpoints.camera, cfg.timeout_s, cfg.camera_views))

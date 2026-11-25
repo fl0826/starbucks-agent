@@ -129,6 +129,21 @@ class NavGoal:
 
 
 @dataclass
+class NavRelativeMove:
+    """一次底盘相对微调请求（机器人本体坐标系 REP-103：+forward_m 前进，+left_m 左移，+turn_deg 左转）。"""
+
+    step: str
+    forward_m: float = 0.0
+    left_m: float = 0.0
+    turn_deg: float = 0.0
+    timeout_s: float = 10.0
+    request_id: str = ""
+    deadline_ms: int | None = None
+    cancel_token: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class NavResult:
     """导航结果；station 必须是**实际到达**的站点，不能回显目标站点。"""
 
@@ -154,6 +169,10 @@ class NavPort(Protocol):
 
     def go_to(self, goal: NavGoal) -> NavResult:
         """导航到目标站点。"""
+        ...
+
+    def move_relative(self, move: NavRelativeMove) -> NavResult:
+        """执行底盘本体坐标系下的有界相对微调。"""
         ...
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:

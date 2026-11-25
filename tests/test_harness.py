@@ -1950,6 +1950,292 @@ class TestLlmPreflightRegression(unittest.TestCase):
         self.assertNotIn(self.secret, json.dumps(status) + log.getvalue())
 
 
+class TestNavigationContract(unittest.TestCase):
+    """覆盖 4+1 导航 HTTP 协议（含 POST /move_relative）、未落点起航与手动停止。"""
+
+    def test_nav_remote_parses_poses_null_fields_409_busy_and_move_relative(self) -> None:
+        from starbucks_agent.clients import NavRemote
+        from starbucks_agent.state import NavGoal, NavRelativeMove
+
+        class FakeNavHttp:
+            timeout_s = 5.0
+
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, str, object]] = []
+                self.get_replies: dict[str, object] = {}
+                self.post_replies: list[object] = []
+
+            def get(self, path: str, **kwargs):
+                self.calls.append(("GET", path, kwargs))
+                reply = self.get_replies[path]
+                return reply() if callable(reply) else reply
+
+            def post(self, path: str, payload: dict, **kwargs):
+                self.calls.append(("POST", path, dict(payload)))
+                reply = self.post_replies.pop(0)
+                if isinstance(reply, BaseException):
+                    raise reply
+                return reply
+
+        http = FakeNavHttp()
+        nav = NavRemote("http://unused:8002", 5.0)
+        nav.http = http
+
+        http.get_replies["/status"] = {
+            "state": "ready", "location": None, "request_id": None, "error": None,
+            "meta": {"capabilities": ["go_to", "move_relative", "cancel"]},
+        }
+        st = nav.status()
+        self.assertEqual(st.state, "ready")
+        self.assertEqual(st.location, "")
+        self.assertEqual(st.request_id, "")
+        self.assertIn("move_relative", st.meta["capabilities"])
+
+        http.get_replies["/location"] = {
+            "ok": True, "station": None,
+            "pose": {"x": 0.6, "y": -0.25, "yaw_rad": 0.15},
+            "error": None,
+        }
+        loc = nav.current_location()
+        self.assertTrue(loc.ok)
+        self.assertEqual(loc.station, "")
+        self.assertEqual(loc.pose, [0.6, -0.25, 0.15])
+
+        http.post_replies.append({"ok": True, "pose": [0.6, 0.0, 0.0]})
+        missing = nav.go_to(NavGoal(step="brew", station="coffee_machine"))
+        self.assertTrue(missing.ok)
+        self.assertEqual(missing.station, "")
+        self.assertEqual(missing.pose, [0.6, 0.0, 0.0])
+
+        busy_body = json.dumps({
+            "ok": False, "request_id": "nav-busy", "station": "cup_station",
+            "pose": {"x": 0.0, "y": 0.0, "yaw_rad": 0.0},
+            "error": "navigation_busy", "meta": {"failure_case": "service_busy"},
+        }).encode("utf-8")
+        http.post_replies.append(
+            urllib.error.HTTPError("http://unused:8002/go_to", 409, "Conflict", {}, io.BytesIO(busy_body))
+        )
+        busy = nav.go_to(NavGoal(step="brew", station="coffee_machine", request_id="nav-busy"))
+        self.assertFalse(busy.ok)
+        self.assertEqual(busy.error, "navigation_busy")
+        self.assertEqual(busy.meta.get("failure_case"), "service_busy")
+        self.assertNotIn("/cancel", [path for _, path, _ in http.calls])
+
+        http.post_replies.append({
+            "ok": True, "request_id": "rel-1", "station": "",
+            "pose": [0.08, -0.05, 0.0349],
+            "delta": {"forward_m": 0.08, "left_m": -0.05, "turn_deg": 2.0},
+            "error": None,
+        })
+        moved = nav.move_relative(NavRelativeMove(
+            step="adjust", forward_m=0.08, left_m=-0.05, turn_deg=2.0, request_id="rel-1",
+        ))
+        self.assertTrue(moved.ok)
+        self.assertEqual(moved.pose, [0.08, -0.05, 0.0349])
+        self.assertEqual(moved.meta["delta"]["forward_m"], 0.08)
+        last_method, last_path, last_payload = http.calls[-1]
+        self.assertEqual((last_method, last_path), ("POST", "/move_relative"))
+        self.assertEqual(last_payload["forward_m"], 0.08)
+        self.assertEqual(last_payload["left_m"], -0.05)
+        self.assertEqual(last_payload["turn_deg"], 2.0)
+
+    def test_nav_remote_go_to_respects_goal_timeout_and_pose_edge_cases(self) -> None:
+        from starbucks_agent.clients import NavRemote, _normalize_pose
+        from starbucks_agent.state import NavGoal
+
+        captured: list[tuple[dict, float | None]] = []
+
+        class CaptureHttp:
+            timeout_s = 5.0
+
+            def post(self, path, payload, **kwargs):
+                captured.append((dict(payload), kwargs.get("timeout_s")))
+                return {"ok": True, "station": "coffee_machine", "pose": {"x": 0.6, "y": 0.0, "yaw_rad": None, "yaw": 0.25}}
+
+        nav = NavRemote("http://unused:8002", 5.0)
+        nav.http = CaptureHttp()
+        res = nav.go_to(NavGoal(step="brew", station="coffee_machine", timeout_s=18.0))
+        self.assertTrue(res.ok)
+        self.assertEqual(res.pose, [0.6, 0.0, 0.25])
+        payload, sock_timeout = captured[0]
+        self.assertIsNotNone(sock_timeout)
+        self.assertGreater(sock_timeout, 15.0)
+        self.assertLessEqual(sock_timeout, 18.5)
+        self.assertGreater(payload["deadline_ms"], int(time.time() * 1000) + 14_000)
+        self.assertEqual(_normalize_pose({"x": True, "y": 0.0}), [])
+        self.assertEqual(_normalize_pose({"x": 0.5, "y": 0.2, "yaw_rad": None, "yaw": 0.1}), [0.5, 0.2, 0.1])
+
+    def test_nav_mock_sequential_move_relative_and_env_override(self) -> None:
+        from starbucks_agent.mock import FaultPlan, MockPlant, NavMock
+        from starbucks_agent.state import NavRelativeMove
+
+        with patch.dict("os.environ", {"COFFEE_NAVIGATION_ENABLED": "true"}):
+            self.assertTrue(Config.from_env().navigation_enabled)
+        prod = Config.from_env()
+        self.assertFalse(prod.navigation_enabled)
+        self.assertEqual(prod.impl_for("nav"), "mock")
+
+        plant = MockPlant()
+        nav = NavMock(plant, FaultPlan(), latency_ms=0.0)
+        # 先左转 45°，再前进 0.2m，再拒绝超限移动。
+        r1 = nav.move_relative(NavRelativeMove(step="turn", turn_deg=45.0))
+        self.assertTrue(r1.ok)
+        r2 = nav.move_relative(NavRelativeMove(step="move", forward_m=0.20))
+        self.assertTrue(r2.ok)
+        self.assertAlmostEqual(r2.pose[0], 0.20 * (2 ** 0.5) / 2, places=4)
+        self.assertAlmostEqual(r2.pose[1], 0.20 * (2 ** 0.5) / 2, places=4)
+        bad = nav.move_relative(NavRelativeMove(step="bad", forward_m=0.55))
+        self.assertFalse(bad.ok)
+        self.assertEqual(bad.error, "relative_limit_exceeded")
+
+    def test_unlabeled_starting_location_navigates_directly_with_recovery_disabled(self) -> None:
+        from starbucks_agent.state import NavResult
+
+        rt = make_dynamic_runtime()
+        rt.cfg = replace(
+            rt.cfg,
+            navigation_enabled=True,
+            recovery_enabled=False,
+            stations={
+                "coffee_table": {"name": "咖啡制作桌", "pose": [0.0, 0.0, 0.0]},
+                "handoff": {"name": "出杯区", "pose": [0.6, 0.4, 0.0]},
+            },
+        )
+        rt.cfg.drinks["latte"]["steps"][-1]["station"] = "handoff"
+        rt.ports.plant.station = ""
+        first_call = {"done": False}
+        orig_loc = rt.ports.nav.inner.current_location
+
+        def initial_unlabeled(timeout_s=None):
+            if not first_call["done"]:
+                first_call["done"] = True
+                return NavResult(ok=True, station="", pose=[0.2, 0.1, 0.0])
+            return orig_loc(timeout_s)
+
+        rt.ports.nav.inner.current_location = initial_unlabeled
+        phases: list[str] = []
+        summary = Orchestrator(rt, on_progress=lambda snap: phases.append(snap["phase"])).run_cup(
+            "热拿铁", "unlabeled-start"
+        )
+        self.assertTrue(summary["ok"], summary.get("abort_reason"))
+        self.assertEqual(
+            [(req.step, req.station) for req in rt.ports.nav.inner.requests],
+            [("prepare_cup", "coffee_table"), ("seal_lid", "handoff")],
+        )
+        self.assertEqual(phases.count("navigating"), 2)
+
+    def test_manual_stop_during_navigation_cancels_and_aborts_cleanly(self) -> None:
+        from starbucks_agent.state import NavResult
+
+        rt = make_dynamic_runtime()
+        rt.cfg = replace(
+            rt.cfg,
+            navigation_enabled=True,
+            recovery_enabled=False,
+            nav_timeout_s=2.0,
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        seen_ids: list[str] = []
+
+        def slow_go_to(goal):
+            seen_ids.append(goal.request_id)
+            entered.set()
+            release.wait(2.0)
+            return NavResult(ok=False, request_id=goal.request_id, station="", error="cancelled")
+
+        rt.ports.nav.inner.go_to = slow_go_to
+        summaries: list[dict] = []
+        worker = threading.Thread(
+            target=lambda: summaries.append(Orchestrator(rt).run_cup("热拿铁", "nav-stop")),
+            daemon=True,
+        )
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1.0), "navigation did not start")
+            rt.stop_event.set()
+            worker.join(timeout=2.0)
+        finally:
+            release.set()
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(summaries[0]["abort_reason"], "manual_stop")
+        step = summaries[0]["steps"][-1]
+        self.assertEqual(step["error"], "manual_stop")
+        self.assertEqual(step["verdict"], "unknown")
+        self.assertNotIn("gpt:manual", step["degraded"])
+        self.assertEqual(len(seen_ids), 1)
+        self.assertIn(seen_ids[0], rt.ports.nav.inner._cancelled)
+
+    def test_web_nav_proxy_endpoints_status_move_relative_and_cancel(self) -> None:
+        from starbucks_agent.state import NavResult, RobotStatus
+
+        class FakeNav:
+            def __init__(self) -> None:
+                self.moves = []
+                self.cancels = []
+
+            def status(self, timeout_s=None):
+                return RobotStatus(
+                    state="ready", location="",
+                    meta={"dry_run": True, "capabilities": ["go_to", "move_relative", "cancel"]},
+                )
+
+            def current_location(self, timeout_s=None):
+                return NavResult(ok=True, station="", pose=[0.1, -0.05, 0.0])
+
+            def move_relative(self, move):
+                self.moves.append(move)
+                return NavResult(
+                    ok=True, request_id="rel-web", station="", pose=[0.15, -0.05, 0.0],
+                    latency_ms=12.3, meta={"delta": {"forward_m": move.forward_m, "left_m": move.left_m, "turn_deg": move.turn_deg}},
+                )
+
+            def cancel(self, request_id="", cancel_token=""):
+                self.cancels.append(request_id)
+                return True
+
+        fake = FakeNav()
+
+        def make_handler(path: str, body: bytes = b""):
+            h = Handler.__new__(Handler)
+            h.path = path
+            h.headers = {"Content-Length": str(len(body))}
+            h.rfile = io.BytesIO(body)
+            h._json = Mock()
+            return h
+
+        with patch("starbucks_agent.clients.NavRemote", return_value=fake):
+            h_status = make_handler("/api/nav/status")
+            h_status.do_GET()
+            code, payload = h_status._json.call_args.args
+            self.assertEqual(code, 200)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["pose"], [0.1, -0.05, 0.0])
+            self.assertTrue(payload["dry_run"])
+
+            h_zero = make_handler("/api/nav/move_relative", b'{"forward_m":0,"left_m":0,"turn_deg":0}')
+            h_zero.do_POST()
+            self.assertEqual(h_zero._json.call_args.args[0], 400)
+
+            h_move = make_handler("/api/nav/move_relative", b'{"forward_m":0.05,"left_m":0,"turn_deg":0}')
+            h_move.do_POST()
+            code, payload = h_move._json.call_args.args
+            self.assertEqual(code, 200)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(fake.moves[0].forward_m, 0.05)
+
+            with Handler.run_lock:
+                h_busy = make_handler("/api/nav/move_relative", b'{"forward_m":0.05}')
+                h_busy.do_POST()
+                self.assertEqual(h_busy._json.call_args.args[0], 409)
+
+                # 急停绝不被订单锁阻塞。
+                h_cancel = make_handler("/api/nav/cancel", b"{}")
+                h_cancel.do_POST()
+                self.assertEqual(h_cancel._json.call_args.args[0], 200)
+                self.assertEqual(len(fake.cancels), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

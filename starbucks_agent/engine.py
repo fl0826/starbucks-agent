@@ -16,8 +16,8 @@ from dataclasses import asdict, replace
 from typing import Any, Callable
 
 from .state import (
-    MAX_AUXILIARY_FRAMES, Ctx, NavGoal, NavResult, Observation, Runtime, StepOutcome, StepRecord,
-    TaskState, Verdict,
+    MAX_AUXILIARY_FRAMES, Ctx, NavGoal, NavResult, Observation, Runtime,
+    StepOutcome, StepRecord, TaskState, Verdict,
 )
 from .plan import SKILLS, Skill, resolve_recipe, render_instruction
 
@@ -166,6 +166,8 @@ class Orchestrator:
 
     def _wait_for_call(self, call: Callable[[], Any], timeout_s: float) -> tuple[str, Any]:
         """限时等待一次服务调用；超时线程的迟到结果不再读取。"""
+        if self.rt.stop_event.is_set():
+            return "stopped", None
         results: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
 
         def worker() -> None:
@@ -572,13 +574,15 @@ class Orchestrator:
             ctx.step_timeout_s = max(0.001, step_timeout_s)
             ctx.completion_confirmations = max(1, int(step_cfg.get("completion_confirmations", 1)))
 
-            nav_degraded = []
+            nav_degraded: list[str] = []
             # 单桌模式 navigation_enabled=false，且各步 station 相同，所以这里通常不触发。
             if cfg.navigation_enabled and skill.station:
-                ctx.report("navigating")
                 nav_degraded = self._ensure_station(skill, ctx, nav_timeout_s)
                 if ctx.abort:
                     break
+            if self.rt.stop_event.is_set():
+                self._abort(ctx, "manual_stop")
+                break
 
             t0 = time.perf_counter()
             outcome, verdict, attempts, degraded, attempt_verdicts = self._run_with_degrade(
@@ -789,11 +793,28 @@ class Orchestrator:
         diagnosis["action"] = action
         return diagnosis
 
+    def _abort_nav_step(self, ctx: Ctx, skill: Skill, timeout_s: float, attempts: int,
+                        events: list[str], error: str | None, *, verdict: Verdict,
+                        reason: str, diagnosis: dict[str, Any] | None = None) -> None:
+        """统一记录导航阶段的步骤失败并中止整杯。"""
+        ctx.record(StepRecord(
+            step=skill.name, station=skill.station, verdict=verdict.value,
+            timeout_s=ctx.step_timeout_s, nav_timeout_s=timeout_s, attempts=attempts,
+            degraded=list(events), error=error, state=ctx.state.value,
+            diagnosis=dict(diagnosis or {}), attempt_verdicts=[verdict.value],
+        ))
+        self.rt.memory.bump(skill.name, verdict.value)
+        self._abort(ctx, reason)
+
     def _ensure_station(self, skill: Skill, ctx: Ctx, timeout_s: float) -> list[str]:
         """检查当前位置，必要时导航；最终失败不下发 VLA 指令。"""
-        events = []
+        events: list[str] = []
         attempts = 0
         location = self._refresh_location(ctx, timeout_s)
+        if self.rt.stop_event.is_set():
+            self._abort_nav_step(ctx, skill, timeout_s, attempts, events, "manual_stop",
+                                 verdict=Verdict.UNKNOWN, reason="manual_stop")
+            return events
         if not location.ok:
             ctx.station = ""
             result = location
@@ -806,17 +827,34 @@ class Orchestrator:
             error = result.error
 
         while not result.ok:
+            if self.rt.stop_event.is_set() or error == "manual_stop":
+                self._abort_nav_step(ctx, skill, timeout_s, attempts, events, "manual_stop",
+                                     verdict=Verdict.UNKNOWN, reason="manual_stop")
+                return events
+            failure_case = self._nav_failure_case(result)
+            if not self.rt.cfg.recovery_enabled:
+                if attempts and failure_case == "timeout":
+                    events.append("timeout")
+                reason = (f"nav_location_failed:{skill.station}:{error}"
+                          if attempts == 0 else f"nav_failed:{skill.station}:{error}")
+                self._abort_nav_step(ctx, skill, timeout_s, attempts, events, error,
+                                     verdict=Verdict.FAIL, reason=reason)
+                return events
             outcome = StepOutcome(ok=False, error=error, request_id=result.request_id,
                                   observation=ctx.observation,
-                                  meta={"failure_case": self._nav_failure_case(result),
+                                  meta={"failure_case": failure_case,
                                         "measure": {"station": result.station}})
             self._refresh_diagnostic_observation(skill, ctx, outcome)
             diagnosis = self._diagnose(skill, ctx, outcome, Verdict.FAIL)
             action = diagnosis.get("action", "manual")
             events.append(("location:gpt:" if attempts == 0 else "gpt:") + action)
-            if attempts and outcome.meta["failure_case"] == "timeout":
+            if attempts and failure_case == "timeout":
                 events.append("timeout")
             if action in {"retry", "reobserve"} and attempts < 2:
+                if self.rt.stop_event.is_set():
+                    self._abort_nav_step(ctx, skill, timeout_s, attempts, events, "manual_stop",
+                                         verdict=Verdict.UNKNOWN, reason="manual_stop")
+                    return events
                 attempts += 1
                 result = self._navigate(skill, ctx, timeout_s)
                 error = result.error
@@ -825,12 +863,8 @@ class Orchestrator:
             reason = (f"manual_intervention_required:{skill.name}"
                       if attempts == 0 or action in {"manual", "abort", "stop"}
                       else f"nav_failed:{skill.station}:{error}")
-            ctx.record(StepRecord(step=skill.name, station=skill.station, verdict=Verdict.FAIL.value,
-                                  timeout_s=ctx.step_timeout_s, nav_timeout_s=timeout_s, attempts=attempts,
-                                  degraded=events, error=error, state=ctx.state.value, diagnosis=diagnosis,
-                                  attempt_verdicts=[Verdict.FAIL.value]))
-            self.rt.memory.bump(skill.name, Verdict.FAIL.value)
-            self._abort(ctx, reason)
+            self._abort_nav_step(ctx, skill, timeout_s, attempts, events, error,
+                                 verdict=Verdict.FAIL, reason=reason, diagnosis=diagnosis)
             return events
         ctx.station = result.station
         return events
@@ -857,11 +891,17 @@ class Orchestrator:
             ctx.active_port = ""
         if kind == "result" and isinstance(value, NavResult):
             return value
+        if kind == "stopped":
+            return NavResult(
+                ok=False, request_id=request_id, station="",
+                error="manual_stop",
+                meta={"failure_case": "default_failure", "cancelled": True},
+            )
         return NavResult(
-            ok=False, request_id=request_id, station=skill.station,
+            ok=False, request_id=request_id, station="",
             error="nav_timeout" if kind == "timeout" else f"nav_exception:{type(value).__name__}",
             meta={"failure_case": "timeout" if kind == "timeout" else "default_failure",
-                  "timeout_s": timeout_s},
+                  "timeout_s": timeout_s, "cancelled": kind == "timeout"},
         )
 
     def _navigate(self, skill: Skill, ctx: Ctx, timeout_s: float):
@@ -870,8 +910,9 @@ class Orchestrator:
         ctx.transition(TaskState.NAVIGATING, reason="go_to", step=skill.name)
         status = self.rt.nav.status(timeout_s=max(min(timeout_s, 1.0), 0.001))
         if status.state not in {"idle", "ready"}:
-            return NavResult(ok=False, request_id=status.request_id, station=skill.station,
-                             error=status.error or "nav_busy")
+            return NavResult(ok=False, request_id=status.request_id, station="",
+                             error=status.error or "nav_busy",
+                             meta={"failure_case": "service_busy"})
         nav = self._navigate_once(skill, ctx, station_cfg, timeout_s)
         expected = {skill.station, str(station_cfg.get("name", ""))}
         if nav.ok and nav.station and str(nav.station) in expected:
@@ -885,11 +926,12 @@ class Orchestrator:
             nav = replace(nav, ok=False,
                           error="nav_wrong_station" if nav.station else "nav_missing_station",
                           meta={**nav.meta, "failure_case": "nav_failure"})
-        self._cancel_request("nav", nav.request_id)
+        if not nav.meta.get("cancelled") and nav.meta.get("failure_case") != "service_busy":
+            self._cancel_request("nav", nav.request_id)
         return nav
 
     def _refresh_location(self, ctx: Ctx, timeout_s: float):
-        """读取当前位置并统一站点标识。"""
+        """读取当前位置并统一站点标识；ok=True 但 station 为空表示未落点，可直接发起导航。"""
         location = self.rt.nav.current_location(
             timeout_s=max(min(timeout_s, 1.0), 0.001)
         )
@@ -906,12 +948,12 @@ class Orchestrator:
                 eef={**ctx.observation.eef, "pose": list(location.pose)},
             )
         elif location.ok and not location.station:
-            return replace(
-                location,
-                ok=False,
-                error="location_missing_station",
-                meta={**location.meta, "failure_case": "default_failure"},
-            )
+            ctx.station = ""
+            if location.pose:
+                ctx.observation = replace(
+                    ctx.observation, source="navigation",
+                    eef={**ctx.observation.eef, "pose": list(location.pose)},
+                )
         return location
 
     @staticmethod

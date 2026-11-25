@@ -46,7 +46,18 @@
     pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;background:#26382e;color:#edf1e4;padding:14px;border-radius:8px;font:12px/1.6 Consolas,monospace}
     .stop-bar{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:20px;padding-top:15px;border-top:1px solid var(--line)}.danger{flex:none;color:#8c3a27;background:#f7e9df;padding:10px 12px;font-size:13px}.danger:enabled:hover{background:#f1d9c8}.stop-bar .hint{font-size:12px}
     #connection{margin-top:12px;background:#faf0d8;color:#784e13;padding:8px 10px;border-radius:8px}.raw-panel{margin:0;padding:12px clamp(18px,2.25vw,30px);background:#faf9f3;border-radius:0 0 20px 20px}
-    @media(max-width:880px){.layout{grid-template-columns:minmax(270px,.83fr) minmax(0,1.12fr)}.title-row{align-items:flex-start;flex-wrap:wrap}.meter{width:62px}.menu-card{gap:8px}.bar{min-height:64px}}
+    .nav-tabs{display:inline-flex;gap:4px;background:#123129;padding:4px;border-radius:11px;border:1px solid #2d594c}
+    .nav-tabs button{border:0;border-radius:8px;background:transparent;color:#cfe0d4;padding:7px 14px;font-size:13px;font-weight:650}.nav-tabs button[aria-selected=true]{background:#ead3a6;color:var(--green)}
+    .warn-box{background:#fdf3e3;border:1px solid #ecd3a6;color:#7c4d14;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.6;margin-bottom:16px}
+    .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.chip{border:1px solid #cdd2c5;background:#fffefb;color:#3d493f;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:650}.chip[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#fffef6}
+    .dpad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:18px 0}
+    .dpad button{min-height:66px;border-radius:12px;border:1px solid #cdd2c5;background:#f6f2e8;color:var(--green);font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:8px 6px}
+    .dpad button small{font-size:11px;font-weight:600;color:var(--muted)}.dpad button:hover:enabled{background:#e7eedf;border-color:#51735a}.dpad button:disabled{opacity:.45}
+    .dpad .estop{background:#b83b28;border-color:#9e2f1e;color:#fff}.dpad .estop small{color:#fde2dc}.dpad .estop:hover:enabled{background:#9e2f1e}
+    .combo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.ghost{border:1px solid #cdd2c5;background:#fffefb;color:var(--green);border-radius:8px;padding:6px 11px;font-size:12px;font-weight:650}.ghost:hover:enabled{background:#edf2e6}
+    .pose-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}.pose-box{background:#f6f2e8;border:1px solid #e1e2d8;border-radius:10px;padding:10px 12px}.pose-box small{display:block;font-size:11px;color:var(--muted)}.pose-box strong{font:700 17px/1.4 Consolas,monospace;color:var(--green)}
+    .nav-log-table{min-width:460px}
+    @media(max-width:880px){.layout{grid-template-columns:minmax(270px,.83fr) minmax(0,1.12fr)}.title-row{align-items:flex-start;flex-wrap:wrap}.meter{width:62px}.menu-card{gap:8px}.bar{min-height:64px;flex-wrap:wrap;padding-block:10px}}
     @media(max-width:700px){.layout{grid-template-columns:minmax(0,1fr);padding-block:16px 28px}.menu-card{min-height:62px}.title-row{margin-bottom:15px}.brand-name{font-size:16px}.bar-right{gap:6px}.scene{display:none}.device{font-size:12px;padding-left:9px}.stop-bar{gap:8px}.layout[data-running=true] .monitor{grid-row:1}}
     @media(max-width:400px){.layout,.bar{padding-inline:12px}.pad{padding:15px}.device{display:none}.meter{width:56px}.board{padding:16px;gap:9px}}
   </style>
@@ -54,6 +65,7 @@
 <body>
   <header class="topbar"><div class="bar">
     <div class="brand"><span class="mark" aria-hidden="true"></span><h1 class="brand-name">咖啡工作台</h1><span class="device">Astribot S1</span></div>
+    <nav class="nav-tabs" role="tablist" aria-label="功能切换"><button id="tabOrder" type="button" role="tab" aria-selected="true">点单制作</button><button id="tabNav" type="button" role="tab" aria-selected="false">底盘微调</button></nav>
     <div class="bar-right"><span id="sceneMode" class="scene" hidden></span><span class="net" id="network" role="status">正在连接 Agent</span></div>
   </div></header>
   <main class="layout" id="layout">
@@ -85,6 +97,53 @@
         <div class="stop-bar" id="stopBar" hidden><p class="hint">停止后需重新下单。遥操急停请在机器人侧操作。</p><button class="danger" id="stop" type="button" disabled>停止 Agent 流程</button></div>
       </div>
       <details class="raw-panel"><summary>原始 JSON</summary><pre id="raw">等待订单</pre></details>
+    </section>
+  </main>
+  <main class="layout" id="navLayout" hidden>
+    <section class="panel pad" aria-labelledby="navControlTitle">
+      <div class="title-row"><h2 id="navControlTitle">底盘微调</h2><span class="pill" id="navEndpoint">8002</span></div>
+      <div class="warn-box">无激光避障（直线插值），移动前请确认周围通道清空 · 单次硬限幅 ±0.50m / ±45°</div>
+      <div class="fields">
+        <div><label>平移步幅（米）</label><div class="chips" id="stepDistChips" role="group" aria-label="平移步幅"><button type="button" class="chip" data-v="0.05" aria-pressed="true">0.05m</button><button type="button" class="chip" data-v="0.1" aria-pressed="false">0.10m</button><button type="button" class="chip" data-v="0.2" aria-pressed="false">0.20m</button><button type="button" class="chip" data-v="0.3" aria-pressed="false">0.30m</button><button type="button" class="chip" data-v="0.5" aria-pressed="false">0.50m</button></div></div>
+        <div><label>转向步幅（度）</label><div class="chips" id="stepTurnChips" role="group" aria-label="转向步幅"><button type="button" class="chip" data-v="5" aria-pressed="true">5°</button><button type="button" class="chip" data-v="15" aria-pressed="false">15°</button><button type="button" class="chip" data-v="30" aria-pressed="false">30°</button><button type="button" class="chip" data-v="45" aria-pressed="false">45°</button></div></div>
+      </div>
+      <div class="dpad" aria-label="方向微调">
+        <button type="button" class="nav-move" data-dir="turnL"><span>↶ 左转</span><small id="lblTurnL">+5°</small></button>
+        <button type="button" class="nav-move" data-dir="fwd"><span>↑ 前进</span><small id="lblFwd">+0.05m</small></button>
+        <button type="button" class="nav-move" data-dir="turnR"><span>↷ 右转</span><small id="lblTurnR">-5°</small></button>
+        <button type="button" class="nav-move" data-dir="left"><span>← 左移</span><small id="lblLeft">+0.05m</small></button>
+        <button type="button" class="estop" id="navCancel"><span>■ 急停</span><small>POST /cancel</small></button>
+        <button type="button" class="nav-move" data-dir="right"><span>→ 右移</span><small id="lblRight">-0.05m</small></button>
+        <div></div>
+        <button type="button" class="nav-move" data-dir="back"><span>↓ 后退</span><small id="lblBack">-0.05m</small></button>
+        <div></div>
+      </div>
+      <form id="navComboForm" class="checkout">
+        <small>自定义组合微调（可连续顺序调用）</small>
+        <div class="combo-grid" style="margin-top:8px">
+          <div><label for="navFwd">前进 (m)</label><input id="navFwd" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
+          <div><label for="navLeft">左移 (m)</label><input id="navLeft" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
+          <div><label for="navTurn">左转 (°)</label><input id="navTurn" type="number" step="1" min="-45" max="45" value="0"></div>
+        </div>
+        <button class="primary" id="navComboRun" type="submit"><span>执行组合微调</span><span aria-hidden="true">→</span></button>
+      </form>
+      <div class="status-line" id="navMsg">点击方向键或输入数值直接下发 POST /move_relative</div>
+    </section>
+    <section class="panel pad" aria-labelledby="navStatusTitle">
+      <div class="title-row"><h2 id="navStatusTitle">底盘实时状态</h2><button type="button" class="ghost" id="navRefresh">刷新状态</button></div>
+      <div class="board" role="status">
+        <div class="board-text"><span class="board-kicker" id="navKicker">导航服务</span><h3 id="navStateTitle">等待读取</h3><p id="navStateDetail">切换到本页后会自动读取 8002 导航状态与实时坐标。</p></div>
+        <div class="pill" id="navModeTag" hidden>dry-run</div>
+      </div>
+      <div class="pose-grid">
+        <div class="pose-box"><small>X (m)</small><strong id="poseX">—</strong></div>
+        <div class="pose-box"><small>Y (m)</small><strong id="poseY">—</strong></div>
+        <div class="pose-box"><small>朝向 (°)</small><strong id="poseYaw">—</strong></div>
+      </div>
+      <div class="list-area">
+        <h3>最近微调记录</h3>
+        <div class="table-wrap"><table class="nav-log-table"><thead><tr><th>时间</th><th>指令</th><th>结果</th><th>到达坐标</th><th>耗时 / 说明</th></tr></thead><tbody id="navLogBody"><tr><td colspan="5" class="empty">暂无操作记录</td></tr></tbody></table></div>
+      </div>
     </section>
   </main>
 <script>
@@ -146,6 +205,7 @@
     $('stop').disabled = !serverRunning || stopping;
     $('stopBar').hidden = !serverRunning;
     $('layout').dataset.running = String(serverRunning);
+    navControls();
   }
   function showBoard(kicker, title, detail, done=0, total=0, unit='步骤') {
     $('boardKicker').textContent = kicker;
@@ -309,6 +369,128 @@
     menuReady = true;
     controls();
   }).catch(e => { $('orderSummary').textContent = '菜单加载失败，请刷新页面。' + e.message; });
+
+  // ---------- 底盘微调面板（POST /api/nav/*） ----------
+  let activeTab = 'order', navStepDist = 0.05, navStepTurn = 5, navBusy = false, navPolling = false;
+  const navLogs = [], navStates = {ready:'空闲（可移动）', idle:'空闲（可移动）', navigating:'底盘移动中', stopping:'急停中', error:'未连接 / 异常'};
+  function fmtPose(p) {
+    if (!Array.isArray(p) || p.length < 3) return '—';
+    return `${Number(p[0]).toFixed(3)}, ${Number(p[1]).toFixed(3)}, ${(Number(p[2]) * 180 / Math.PI).toFixed(1)}°`;
+  }
+  function navControls() {
+    const blocked = navBusy || serverRunning;
+    document.querySelectorAll('.nav-move').forEach(b => { b.disabled = blocked; });
+    $('navComboRun').disabled = blocked;
+    if (serverRunning && activeTab === 'nav') $('navMsg').textContent = '订单制作中，已锁定底盘微调（急停仍可用）。';
+  }
+  function updateStepLabels() {
+    const d = navStepDist.toFixed(2) + 'm', t = navStepTurn + '°';
+    $('lblFwd').textContent = '+' + d; $('lblBack').textContent = '-' + d;
+    $('lblLeft').textContent = '+' + d; $('lblRight').textContent = '-' + d;
+    $('lblTurnL').textContent = '+' + t; $('lblTurnR').textContent = '-' + t;
+  }
+  function switchTab(tab) {
+    activeTab = tab;
+    $('layout').hidden = tab !== 'order';
+    $('navLayout').hidden = tab !== 'nav';
+    $('tabOrder').setAttribute('aria-selected', String(tab === 'order'));
+    $('tabNav').setAttribute('aria-selected', String(tab === 'nav'));
+    if (tab === 'nav') refreshNavStatus();
+  }
+  $('tabOrder').onclick = () => switchTab('order');
+  $('tabNav').onclick = () => switchTab('nav');
+  $('stepDistChips').querySelectorAll('.chip').forEach(btn => btn.onclick = () => {
+    navStepDist = Number(btn.dataset.v);
+    $('stepDistChips').querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    updateStepLabels();
+  });
+  $('stepTurnChips').querySelectorAll('.chip').forEach(btn => btn.onclick = () => {
+    navStepTurn = Number(btn.dataset.v);
+    $('stepTurnChips').querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    updateStepLabels();
+  });
+  function pushNavLog(action, ok, pose, note) {
+    const t = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+    navLogs.unshift({t, action, ok, pose:fmtPose(pose), note});
+    if (navLogs.length > 12) navLogs.pop();
+    $('navLogBody').innerHTML = navLogs.map(r =>
+      `<tr><td>${esc(r.t)}</td><td>${esc(r.action)}</td><td class="${r.ok ? 'pass' : 'fail'}">${r.ok ? '成功' : '失败'}</td><td>${esc(r.pose)}</td><td>${esc(r.note)}</td></tr>`
+    ).join('');
+  }
+  async function refreshNavStatus() {
+    if (navPolling) return;
+    navPolling = true;
+    try {
+      const res = await fetch('/api/nav/status', {cache:'no-store', signal:AbortSignal.timeout(4000)});
+      const data = await res.json();
+      $('navEndpoint').textContent = (data.url || '8002').replace(/^https?:\/\//, '');
+      $('navModeTag').hidden = !data.dry_run;
+      $('navStateTitle').textContent = navStates[data.state] || data.state || '未知';
+      $('navStateDetail').textContent = data.ok
+        ? ('当前点位：' + (data.station || '未命名位置（仍显示实时坐标）'))
+        : ('无法读取导航服务：' + (data.error || '请确认 8002 已启动'));
+      if (Array.isArray(data.pose) && data.pose.length >= 3) {
+        $('poseX').textContent = Number(data.pose[0]).toFixed(3);
+        $('poseY').textContent = Number(data.pose[1]).toFixed(3);
+        $('poseYaw').textContent = (Number(data.pose[2]) * 180 / Math.PI).toFixed(1) + '°';
+      } else {
+        $('poseX').textContent = $('poseY').textContent = $('poseYaw').textContent = '—';
+      }
+    } catch (e) {
+      $('navStateTitle').textContent = '请求失败';
+      $('navStateDetail').textContent = e.message;
+    } finally { navPolling = false; }
+  }
+  async function sendRelative(delta, label) {
+    if (navBusy || serverRunning) return;
+    navBusy = true;
+    navControls();
+    $('navMsg').textContent = '正在执行：' + label + '（可随时点急停）…';
+    try {
+      const res = await fetch('/api/nav/move_relative', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(delta),
+      });
+      const data = await res.json();
+      const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)} ms` : (data.error || ('HTTP ' + res.status));
+      pushNavLog(label, Boolean(data.ok), data.pose, note);
+      $('navMsg').textContent = data.ok ? ('已完成：' + label + '（' + note + '）') : ('执行失败：' + note);
+    } catch (e) {
+      pushNavLog(label, false, [], e.message);
+      $('navMsg').textContent = '请求异常：' + e.message;
+    } finally { navBusy = false; navControls(); await refreshNavStatus(); }
+  }
+  document.querySelectorAll('.nav-move').forEach(btn => btn.onclick = () => {
+    const d = navStepDist, t = navStepTurn, map = {
+      fwd:[{forward_m:d,left_m:0,turn_deg:0}, `前进 ${d.toFixed(2)}m`],
+      back:[{forward_m:-d,left_m:0,turn_deg:0}, `后退 ${d.toFixed(2)}m`],
+      left:[{forward_m:0,left_m:d,turn_deg:0}, `左移 ${d.toFixed(2)}m`],
+      right:[{forward_m:0,left_m:-d,turn_deg:0}, `右移 ${d.toFixed(2)}m`],
+      turnL:[{forward_m:0,left_m:0,turn_deg:t}, `左转 ${t}°`],
+      turnR:[{forward_m:0,left_m:0,turn_deg:-t}, `右转 ${t}°`],
+    };
+    const [delta, label] = map[btn.dataset.dir];
+    sendRelative(delta, label);
+  });
+  $('navComboForm').onsubmit = e => {
+    e.preventDefault();
+    const f = Number($('navFwd').value || 0), l = Number($('navLeft').value || 0), t = Number($('navTurn').value || 0);
+    sendRelative({forward_m:f, left_m:l, turn_deg:t}, `组合(${f}m, ${l}m, ${t}°)`);
+  };
+  $('navCancel').onclick = async () => {
+    $('navMsg').textContent = '已发送底盘急停 POST /cancel …';
+    try {
+      const res = await fetch('/api/nav/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+      const data = await res.json();
+      pushNavLog('急停 /cancel', Boolean(data.ok), [], data.ok ? '已下发停机' : '下发失败');
+      $('navMsg').textContent = data.ok ? '急停指令已送达导航服务' : '急停指令下发失败，请拍物理急停！';
+    } catch (e) {
+      pushNavLog('急停 /cancel', false, [], e.message);
+      $('navMsg').textContent = '急停请求异常：' + e.message;
+    } finally { await refreshNavStatus(); }
+  };
+  $('navRefresh').onclick = refreshNavStatus;
+  updateStepLabels();
+  setInterval(() => { if (activeTab === 'nav') refreshNavStatus(); }, 1500);
 </script>
 </body>
 </html>

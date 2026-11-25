@@ -6,6 +6,7 @@ import argparse
 import base64
 import getpass
 import json
+import math
 import os
 import signal
 import sys
@@ -27,7 +28,7 @@ from .config import Config
 from .engine import Orchestrator, configure_vision_log
 from .mock import FaultPlan
 from .plan import SKILLS
-from .state import Memory, Runtime
+from .state import Memory, NavRelativeMove, Runtime
 
 
 @dataclass
@@ -319,6 +320,25 @@ class Handler(BaseHTTPRequestHandler):
                 "navigation_enabled": cfg.navigation_enabled,
             })
             return
+        if self.path == "/api/nav/status":
+            cfg = self.config()
+            nav = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s)
+            timeout_s = min(cfg.timeout_s, 2.0)
+            st = nav.status(timeout_s=timeout_s)
+            loc = nav.current_location(timeout_s=timeout_s) if st.state != "error" else None
+            ok = st.state != "error" and (loc is None or loc.ok)
+            self._json(200, {
+                "ok": ok,
+                "url": cfg.endpoints.nav,
+                "state": st.state,
+                "station": (loc.station if loc and loc.station else st.location),
+                "pose": list(loc.pose) if loc and loc.pose else [],
+                "request_id": st.request_id,
+                "dry_run": bool(st.meta.get("dry_run", False)),
+                "capabilities": list(st.meta.get("capabilities", [])),
+                "error": st.error or (loc.error if loc and not loc.ok else None),
+            })
+            return
         if self.path in {"/", "/index.html"}:
             body = (WEB_DIR / "index.html").read_bytes()
             self.send_response(200)
@@ -348,6 +368,61 @@ class Handler(BaseHTTPRequestHandler):
                 status = {"ok": True, "running": event is not None,
                           "stopping": event is not None}
             self._json(200, status)
+            return
+        if self.path == "/api/nav/cancel":
+            size = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(size) if size > 0 else b"{}"
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                body = {}
+            rid = str(body.get("request_id") or "") if isinstance(body, dict) else ""
+            cfg = self.config()
+            nav = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s)
+            ok = nav.cancel(rid)
+            self._json(200, {"ok": ok, "request_id": rid, "url": cfg.endpoints.nav})
+            return
+        if self.path == "/api/nav/move_relative":
+            if cls.run_lock.locked():
+                self._json(409, {"ok": False, "error": "订单制作中，禁止同时移动底盘"})
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(size) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                vals = {}
+                for key in ("forward_m", "left_m", "turn_deg"):
+                    val = body.get(key, 0.0)
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                        raise ValueError(f"{key} 必须是有效数字")
+                    vals[key] = float(val)
+                if vals["forward_m"] == 0.0 and vals["left_m"] == 0.0 and vals["turn_deg"] == 0.0:
+                    raise ValueError("位移与转向不能全为 0")
+                cfg = self.config()
+                req_timeout = body.get("timeout_s")
+                timeout_s = float(req_timeout) if isinstance(req_timeout, (int, float)) and not isinstance(req_timeout, bool) and float(req_timeout) > 0 else max(cfg.nav_timeout_s, 15.0)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            nav = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s)
+            res = nav.move_relative(NavRelativeMove(
+                step="web_manual",
+                forward_m=vals["forward_m"],
+                left_m=vals["left_m"],
+                turn_deg=vals["turn_deg"],
+                timeout_s=timeout_s,
+            ))
+            code = 200 if res.ok else (409 if res.meta.get("failure_case") == "service_busy" else 400)
+            self._json(code, {
+                "ok": res.ok,
+                "request_id": res.request_id,
+                "station": res.station,
+                "pose": list(res.pose),
+                "delta": res.meta.get("delta", vals),
+                "latency_ms": round(res.latency_ms, 1),
+                "error": res.error,
+            })
             return
         if self.path != "/api/run":
             self._json(404, {"error": "not_found"})
@@ -544,6 +619,8 @@ def cli_main(argv: list[str] | None = None) -> int:
                     help="注入故障，如 prepare_cup:vla:fail:1")
     ap.add_argument("--impl", choices=("mock", "remote"), default=None,
                     help="mock | remote（默认读配置）")
+    ap.add_argument("--nav-impl", choices=("mock", "remote"), default=None,
+                    help="单独覆盖导航端口实现（mock | remote）")
     ap.add_argument("--config", default=None, help="YAML 配置文件路径")
     ap.add_argument("--latency", type=float, default=None, help="mock 模拟延迟 ms")
     ap.add_argument("--step-timeout", type=float, default=None, help="未配置单步等待时间时的兜底秒数")
@@ -555,7 +632,8 @@ def cli_main(argv: list[str] | None = None) -> int:
     configure_vision_log()
 
     payload = {"order": args.order, "cups": args.cups, "inject": args.inject}
-    for key, value in (("impl", args.impl), ("latency_ms", args.latency),
+    for key, value in (("impl", args.impl), ("nav_impl", args.nav_impl),
+                       ("latency_ms", args.latency),
                        ("step_timeout_s", args.step_timeout), ("nav_timeout_s", args.nav_timeout)):
         if value is not None:
             payload[key] = value

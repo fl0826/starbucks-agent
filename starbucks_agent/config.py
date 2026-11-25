@@ -149,6 +149,14 @@ class Config:
 
         scene = load_settings(config_file("scene_file", "scene.yaml"))
         drinks = load_drinks(config_file("drinks_dir", "drinks"))
+        nav_enabled_raw = os.environ.get(
+            "COFFEE_NAVIGATION_ENABLED",
+            scene.get("scene", {}).get("navigation_enabled", True),
+        )
+        navigation_enabled = (
+            nav_enabled_raw if isinstance(nav_enabled_raw, bool)
+            else str(nav_enabled_raw).strip().lower() in {"1", "true", "yes", "on"}
+        )
         recovery_enabled = str(os.environ.get(
             "COFFEE_RECOVERY_ENABLED", runtime.get("recovery_enabled", False)
         )).lower() in {"1", "true", "yes", "on"}
@@ -161,7 +169,7 @@ class Config:
             impl=os.environ.get("COFFEE_IMPL", runtime.get("impl", "mock")),
             impl_overrides=dict(impl_overrides),
             endpoints=Endpoints.from_env(settings.get("services", {})),
-            navigation_enabled=bool(scene.get("scene", {}).get("navigation_enabled", True)),
+            navigation_enabled=navigation_enabled,
             timeout_s=float(os.environ.get("COFFEE_TIMEOUT_S", runtime.get("timeout_s", 5.0))),
             llm_timeout_s=float(os.environ.get("COFFEE_LLM_TIMEOUT_S", llm.get("timeout_s", 15.0))),
             step_timeout_s=float(os.environ.get("COFFEE_STEP_TIMEOUT_S", runtime.get("step_timeout_s", 30.0))),

@@ -135,7 +135,7 @@
     .compass-badge{position:absolute;right:14px;top:14px;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:rgba(255,255,255,.92);border:1px solid var(--blue-line);color:var(--blue2);font-size:11px;font-weight:750;box-shadow:0 4px 10px rgba(37,99,235,.08);pointer-events:none}
     .canvas-tools{position:absolute;right:14px;bottom:14px;display:flex;gap:6px;align-items:center;background:rgba(255,255,255,.95);padding:5px 8px;border-radius:11px;border:1px solid var(--line);box-shadow:0 6px 16px rgba(15,23,42,.08)}
     .canvas-hint{position:absolute;left:14px;bottom:14px;background:rgba(255,255,255,.94);padding:6px 11px;border-radius:9px;border:1px solid var(--line);font-size:11.5px;color:var(--ink2);box-shadow:0 4px 12px rgba(15,23,42,.05)}
-    .popover{position:absolute;z-index:15;background:#fff;border:1px solid var(--blue-line);border-radius:14px;padding:14px;box-shadow:0 16px 36px rgba(15,23,42,.18);width:268px}
+    .popover{position:absolute;z-index:25;background:#fff;border:1px solid var(--blue-line);border-radius:14px;padding:14px;box-shadow:0 16px 36px rgba(15,23,42,.18);width:268px;max-height:calc(100% - 20px);overflow:auto}
     .popover h4{margin:0 0 8px;font-size:13.5px;color:var(--ink)}.popover .yaw-chips{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:8px 0}
     .popover .yaw-chips button{border:1px solid var(--line2);background:var(--soft);border-radius:8px;padding:6px 2px;font-size:11px;font-weight:700;color:var(--ink2);transition:.12s}
     .popover .yaw-chips button:hover,.popover .yaw-chips button.active{background:var(--blue);border-color:var(--blue);color:#fff}
@@ -1335,8 +1335,10 @@
     const pop = $('mapPopover'), stage = $('canvasStage');
     pop.innerHTML = html;
     pop.hidden = false;
-    const left = Math.max(10, Math.min(stage.clientWidth - 280, sx * (stage.clientWidth / SVG_W) + 10));
-    const top = Math.max(10, Math.min(stage.clientHeight - 210, sy * (stage.clientHeight / SVG_H) - 20));
+    const pw = pop.offsetWidth || 272, ph = pop.offsetHeight || 270;
+    const px = sx * (stage.clientWidth / SVG_W), py = sy * (stage.clientHeight / SVG_H);
+    const left = Math.max(10, Math.min(stage.clientWidth - pw - 10, px + pw + 22 > stage.clientWidth ? px - pw - 12 : px + 12));
+    const top = Math.max(10, Math.min(stage.clientHeight - ph - 10, py + ph + 10 > stage.clientHeight ? py - ph - 8 : py - 18));
     pop.style.left = left + 'px';
     pop.style.top = top + 'px';
   }
@@ -1381,7 +1383,7 @@
     $('popYaw').oninput = updateYawActive;
     updateYawActive();
     $('popCancel').onclick = closePopover;
-    $('popSave').onclick = async () => {
+    const doSave = async () => {
       const name = $('popName').value.trim(), yaw = Number($('popYaw').value || 0);
       if (!name) { $('popName').focus(); return; }
       try {
@@ -1390,6 +1392,11 @@
         closePopover();
       } catch (e) { pushLog('保存点位', false, [], e.message); }
     };
+    $('popSave').onclick = doSave;
+    ['popName', 'popYaw'].forEach(id => $(id).addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); doSave(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closePopover(); }
+    }));
     $('popName').focus();
   }
   function openPinActions(name, sx, sy) {

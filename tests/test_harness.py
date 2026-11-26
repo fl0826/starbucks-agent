@@ -807,6 +807,27 @@ class TestFlow(unittest.TestCase):
         self.assertEqual(len(summary["steps"][1]["frame_latency_ms"]), 3)
         self.assertEqual(len(summary["steps"][1]["vision_cycle_latency_ms"]), 3)
 
+    def test_progress_snapshot_exposes_vision_poll_details(self) -> None:
+        rt = make_visual_runtime(wait_s=0.0)
+        rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][:2]
+        rt.cfg.drinks["latte"]["steps"][1]["completion_confirmations"] = 2
+        replies = iter([
+            {"completed": False, "reason": "杯子未就位"},
+            {"completed": True, "reason": "首次确认到位"},
+            {"completed": True, "reason": "连续二次确认到位"},
+        ])
+        rt.ports.llm.inner.verify_completion = lambda payload: next(replies)
+        snapshots: list[dict] = []
+        summary = Orchestrator(rt, on_progress=lambda snap: snapshots.append(dict(snap))).run_cup(
+            "拿铁", "vision-progress"
+        )
+        self.assertTrue(summary["ok"])
+        verifying = [s for s in snapshots if s.get("phase") == "verifying"]
+        self.assertTrue(verifying)
+        self.assertTrue(any(s.get("confirm_required") == 2 and s.get("confirm_streak") == 1 for s in verifying))
+        self.assertTrue(any(s.get("confirm_streak") == 2 and "连续二次确认到位" in (s.get("vision_reason") or "") for s in verifying))
+        self.assertTrue(any(isinstance(s.get("last_vision_ms"), (int, float)) for s in verifying))
+
     def test_manual_stop_during_visual_polling_cancels_and_does_not_advance(self) -> None:
         from starbucks_agent.state import VlaResult
 
@@ -2240,6 +2261,78 @@ class TestNavigationContract(unittest.TestCase):
                 h_cancel.do_POST()
                 self.assertEqual(h_cancel._json.call_args.args[0], 200)
                 self.assertEqual(len(fake.cancels), 1)
+
+    def test_web_nav_proxy_scene_origin_speed_places_routes_zones_and_go_to(self) -> None:
+        calls: list[tuple[str, str, object]] = []
+
+        def fake_proxy(self, method, path, payload=None, *, timeout_s=None):
+            calls.append((method, path, payload))
+            return 200, {"ok": True, "path": path, "payload": payload}
+
+        def make_handler(path: str, body: bytes = b""):
+            h = Handler.__new__(Handler)
+            h.path = path
+            h.headers = {"Content-Length": str(len(body))}
+            h.rfile = io.BytesIO(body)
+            h._json = Mock()
+            return h
+
+        with patch.object(Handler, "_nav_proxy", fake_proxy):
+            h_scene = make_handler("/api/nav/scene")
+            h_scene.do_GET()
+            self.assertEqual(h_scene._json.call_args.args[0], 200)
+            self.assertEqual(calls[-1][:2], ("GET", "/scene"))
+
+            h_orig_set = make_handler("/api/nav/origin", b'{"action":"set"}')
+            h_orig_set.do_POST()
+            self.assertEqual(calls[-1][:2], ("POST", "/origin/set"))
+
+            h_orig_reset = make_handler("/api/nav/origin", b'{"action":"reset"}')
+            h_orig_reset.do_POST()
+            self.assertEqual(calls[-1][:2], ("POST", "/origin/reset"))
+
+            h_spd = make_handler("/api/nav/speed", b'{"linear_mps":0.1,"angular_deg_s":10}')
+            h_spd.do_POST()
+            self.assertEqual(calls[-1][:2], ("POST", "/speed"))
+
+            for action, expected_path in (
+                ("save", "/places/save"),
+                ("save_at", "/places/save-at"),
+                ("rename", "/places/rename"),
+                ("delete", "/places/delete"),
+            ):
+                h_pl = make_handler("/api/nav/places", json.dumps({"action": action, "name": "A"}).encode())
+                h_pl.do_POST()
+                self.assertEqual(h_pl._json.call_args.args[0], 200)
+                self.assertEqual(calls[-1][:2], ("POST", expected_path))
+
+            h_bad_pl = make_handler("/api/nav/places", b'{"action":"unknown"}')
+            h_bad_pl.do_POST()
+            self.assertEqual(h_bad_pl._json.call_args.args[0], 400)
+
+            h_rt = make_handler("/api/nav/routes", b'{"action":"save","waypoints":["A","B"]}')
+            h_rt.do_POST()
+            self.assertEqual(calls[-1][:2], ("POST", "/routes/save"))
+
+            h_zn = make_handler("/api/nav/zones", b'{"action":"delete","id":"zn-1"}')
+            h_zn.do_POST()
+            self.assertEqual(calls[-1][:2], ("POST", "/zones/delete"))
+
+            h_go = make_handler("/api/nav/go_to", b'{"station":"C","waypoints":["B","C"]}')
+            h_go.do_POST()
+            self.assertEqual(h_go._json.call_args.args[0], 200)
+            self.assertEqual(calls[-1][:2], ("POST", "/go_to"))
+            self.assertEqual(calls[-1][2]["waypoints"], ["B", "C"])
+
+            with Handler.run_lock:
+                for locked_path, locked_body in (
+                    ("/api/nav/go_to", b'{"station":"C"}'),
+                    ("/api/nav/origin", b'{"action":"set"}'),
+                    ("/api/nav/speed", b'{"linear_mps":0.1}'),
+                ):
+                    h_busy = make_handler(locked_path, locked_body)
+                    h_busy.do_POST()
+                    self.assertEqual(h_busy._json.call_args.args[0], 409)
 
 
 if __name__ == "__main__":

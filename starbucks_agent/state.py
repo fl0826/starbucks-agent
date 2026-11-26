@@ -276,16 +276,27 @@ class Ctx:
     step_index: int | None = None
     on_progress: Callable[[dict], None] | None = None
 
-    def report(self, phase: str, polls: int = 0, last_poll: str | None = None) -> None:
+    def report(self, phase: str, polls: int = 0, last_poll: str | None = None, *,
+               confirm_streak: int = 0, confirm_required: int = 1,
+               last_vision_ms: float | None = None, vision_reason: str = "") -> None:
         """给下单页发布当前杯次的轻量快照。"""
         if self.on_progress:
-            self.on_progress({
+            snap: dict[str, Any] = {
                 "cup": self.cup_id, "phase": phase, "step_index": self.step_index,
                 "steps": [{"id": step.get("id"), "instruction": step.get("instruction", ""),
-                           "verdict": self.records[i].verdict if i < len(self.records) else None}
+                           "verdict": self.records[i].verdict if i < len(self.records) else None,
+                           "elapsed_s": round(self.records[i].elapsed_s, 1) if i < len(self.records) else None}
                           for i, step in enumerate(self.plan)],
                 "polls": polls, "last_poll": last_poll,
-            })
+            }
+            if confirm_required > 1 or confirm_streak > 0:
+                snap["confirm_streak"] = confirm_streak
+                snap["confirm_required"] = confirm_required
+            if last_vision_ms is not None:
+                snap["last_vision_ms"] = round(last_vision_ms)
+            if vision_reason:
+                snap["vision_reason"] = vision_reason
+            self.on_progress(snap)
 
     def record(self, rec: StepRecord) -> None:
         """追加一条步骤账本，并顺手把进度推给网页。"""

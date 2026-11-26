@@ -3,469 +3,618 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0d2f24">
+  <meta name="theme-color" content="#114232">
   <title>咖啡工作台 · Astribot S1</title>
   <style>
     :root{
       color-scheme:light;
       font-family:"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",Inter,system-ui,-apple-system,sans-serif;
-      --bg:#f2f5f3;--surface:#ffffff;--surface-2:#f7f9f7;--ink:#14231d;--muted:#617169;
-      --line:rgba(15,45,34,.09);--line-strong:rgba(15,45,34,.16);
-      --brand:#0f3d2e;--brand-2:#195944;--brand-soft:#eaf3ee;--gold:#d4a359;--gold-soft:#fbf3e4;
-      --red:#c93b2b;--red-soft:#fdeceb;--ok:#1f7a4d;--ok-soft:#e6f4ec;
-      --shadow:0 1px 2px rgba(13,43,33,.04),0 10px 30px rgba(13,43,33,.06);
-      --radius:18px;
+      --bg:#f5f6f4;--card:#ffffff;--soft:#f7f8f6;--ink:#181b19;--muted:#647069;
+      --line:#e4e7e3;--line2:#cfd5ce;--brand:#114232;--brand2:#1b5c47;--brand-soft:#ebf4ef;
+      --gold:#c88a32;--gold-soft:#fdf5e6;--red:#d93829;--red-soft:#fdeceb;--ok:#1e7b4c;--ok-soft:#e8f5ee;
+      --shadow:0 1px 2px rgba(17,45,34,.04),0 8px 24px rgba(17,45,34,.05);
+      --r:16px;
     }
     *{box-sizing:border-box}
-    body{margin:0;min-height:100vh;color:var(--ink);background:radial-gradient(920px 360px at 50% -120px,#ddeae2 0%,transparent 70%),var(--bg);-webkit-font-smoothing:antialiased}
-    button,input,select{font:inherit}button,select{cursor:pointer}
+    body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+    button,input,select{font:inherit}button{cursor:pointer}
     :focus-visible{outline:2px solid var(--gold);outline-offset:2px}[hidden]{display:none!important}
     .num{font-variant-numeric:tabular-nums}
 
-    /* 顶部栏 */
-    .topbar{position:sticky;top:0;z-index:20;background:rgba(13,47,36,.92);backdrop-filter:blur(14px);color:#f7faf8;border-bottom:1px solid rgba(255,255,255,.08)}
-    .bar,.shell{max-width:1240px;margin:auto;padding-inline:clamp(16px,3.2vw,40px)}
-    .bar{min-height:66px;display:flex;align-items:center;justify-content:space-between;gap:16px}
-    .brand,.bar-right,.row{display:flex;align-items:center;gap:10px}
-    .logo{width:36px;height:36px;border-radius:11px;background:linear-gradient(135deg,#ebd2a0,#c79248);display:grid;place-items:center;color:var(--brand);box-shadow:0 4px 12px rgba(0,0,0,.22);flex:none}
-    .brand-title{display:flex;align-items:baseline;gap:8px}.brand-title h1{margin:0;font-size:17px;font-weight:750;letter-spacing:.02em}
-    .badge-model{font-size:11px;font-weight:650;padding:3px 8px;border-radius:999px;background:rgba(255,255,255,.11);color:#d7e7df;letter-spacing:.03em}
-    .tabs{display:inline-flex;gap:4px;padding:4px;border-radius:12px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.08)}
-    .tabs button{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:9px;padding:7px 14px;background:transparent;color:#c7dbd0;font-size:13px;font-weight:650;transition:all .16s ease}
-    .tabs button:hover{color:#fff}
-    .tabs button[aria-selected=true]{background:#fff;color:var(--brand);box-shadow:0 2px 8px rgba(0,0,0,.18)}
-    .scene-pill{font-size:12px;color:#cde0d6;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.09)}
-    .net{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:#dcebe3;padding:5px 11px;border-radius:999px;background:rgba(255,255,255,.09)}
-    .net:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--gold)}
-    .net[data-state=ok]:before{background:#5be39d;box-shadow:0 0 0 3px rgba(91,227,157,.22)}
-    .net[data-state=error]:before{background:#ff7a6b;box-shadow:0 0 0 3px rgba(255,122,107,.22)}
+    /* 顶栏：清爽浅色毛玻璃 */
+    .topbar{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+    .bar,.wrap{max-width:1360px;margin:auto;padding-inline:clamp(14px,2.6vw,32px)}
+    .bar{min-height:62px;display:flex;align-items:center;justify-content:space-between;gap:14px}
+    .row{display:flex;align-items:center;gap:10px}.row-between{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .logo{width:34px;height:34px;border-radius:10px;background:var(--brand);color:#f2d7a4;display:grid;place-items:center;flex:none}
+    .bar h1{margin:0;font-size:17px;font-weight:750;letter-spacing:.01em}
+    .badge{font-size:12px;font-weight:650;padding:4px 10px;border-radius:999px;background:var(--soft);border:1px solid var(--line);color:var(--muted)}
+    .badge.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+    .badge.warn{background:var(--gold-soft);border-color:transparent;color:#8f5e14}
+    .badge.fail{background:var(--red-soft);border-color:transparent;color:var(--red)}
+    .tabs{display:inline-flex;gap:4px;padding:4px;border-radius:12px;background:var(--soft);border:1px solid var(--line)}
+    .tabs button{border:0;border-radius:9px;padding:7px 16px;background:transparent;color:var(--muted);font-size:13px;font-weight:650;transition:.15s}
+    .tabs button[aria-selected=true]{background:var(--brand);color:#fff;box-shadow:0 2px 8px rgba(17,66,50,.22)}
+    .dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--gold)}
+    .dot.ok{background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.2)}
+    .dot.fail{background:var(--red);box-shadow:0 0 0 3px rgba(217,56,41,.2)}
+    .dot.pulse{animation:pulse 1.5s infinite}
+    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 
-    /* 主布局与卡片 */
-    .shell{padding-block:24px 44px;display:grid;grid-template-columns:minmax(330px,.92fr) minmax(0,1.38fr);align-items:start;gap:22px}
-    .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);min-width:0;overflow:hidden}
-    .pad{padding:24px}
-    h2{margin:0;font-size:19px;font-weight:750;letter-spacing:-.01em}
-    h3{margin:0;font-size:15px;font-weight:700}p{margin:0}
-    .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
-    .seg{display:inline-flex;gap:3px;padding:3px;border-radius:10px;background:var(--surface-2);border:1px solid var(--line)}
-    .seg button{border:0;border-radius:7px;padding:5px 11px;background:transparent;color:var(--muted);font-size:12px;font-weight:650;transition:.15s}
-    .seg button[aria-pressed=true]{background:#fff;color:var(--brand);box-shadow:0 1px 4px rgba(15,45,34,.12)}
+    /* 通用布局与卡片 */
+    .wrap{padding-block:20px 36px}
+    .order-grid{display:grid;grid-template-columns:minmax(360px,43%) minmax(0,57%);gap:22px;align-items:start}
+    .nav-grid{display:grid;grid-template-columns:minmax(0,60%) minmax(340px,40%);gap:20px;align-items:start}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);min-width:0}
+    .pad{padding:22px}
+    h2{margin:0;font-size:18px;font-weight:750}h3{margin:0;font-size:14px;font-weight:700}p{margin:0}
+    .muted{font-size:12px;color:var(--muted);line-height:1.55}
+    .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;border:1px solid var(--line2);background:#fff;color:var(--ink);padding:7px 12px;font-size:13px;font-weight:650;transition:.14s;white-space:nowrap}
+    .btn:hover:enabled{background:var(--soft);border-color:var(--brand2)}.btn:disabled{opacity:.42;cursor:not-allowed}
+    .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}.btn.primary:hover:enabled{background:var(--brand2)}
+    .btn.danger{background:var(--red-soft);border-color:rgba(217,56,41,.25);color:var(--red)}.btn.danger:hover:enabled{background:#fad7d3}
+    .btn.sm{padding:5px 9px;font-size:12px;border-radius:8px}
+    .btn.full{width:100%;padding:12px 16px;font-size:14px;border-radius:12px}
+    input[type=text],input[type=number]{width:100%;min-width:0;min-height:38px;padding:7px 10px;border-radius:10px;border:1px solid var(--line2);background:#fff;color:var(--ink)}
+    input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(17,66,50,.1);outline:none}
+    .seg{display:inline-flex;gap:3px;padding:3px;border-radius:10px;background:var(--soft);border:1px solid var(--line)}
+    .seg button{border:0;border-radius:7px;padding:5px 11px;background:transparent;color:var(--muted);font-size:12px;font-weight:650;transition:.14s}
+    .seg button[aria-pressed=true],.seg button[aria-selected=true]{background:#fff;color:var(--brand);box-shadow:0 1px 4px rgba(0,0,0,.1)}
 
-    /* 点单区 */
-    .menu-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:18px}
-    .menu-card{position:relative;display:flex;align-items:center;gap:12px;padding:14px;border-radius:14px;background:var(--surface-2);border:1.5px solid var(--line);color:var(--ink);text-align:left;transition:all .16s ease}
-    .menu-card:hover{border-color:rgba(15,61,46,.35);transform:translateY(-1px)}
-    .menu-card[aria-pressed=true]{background:var(--brand-soft);border-color:var(--brand);box-shadow:0 4px 14px rgba(15,61,46,.1)}
-    .menu-card strong{display:block;font-size:15px;font-weight:750;color:var(--ink)}.menu-card span.sub{display:block;font-size:11px;color:var(--muted);margin-top:2px}
-    .cup-art{width:42px;height:42px;border-radius:12px;background:#fff;border:1px solid var(--line);display:grid;place-items:center;flex:none}
-    .fields{display:grid;grid-template-columns:1fr 1fr;gap:14px 12px}
-    label{display:block;font-size:12px;font-weight:650;color:var(--muted);margin-bottom:6px}
-    input,select{width:100%;min-width:0;min-height:42px;padding:9px 11px;border-radius:11px;border:1px solid var(--line-strong);background:#fff;color:var(--ink);transition:border-color .15s,box-shadow .15s}
-    input:focus,select:focus{border-color:var(--brand-2);box-shadow:0 0 0 3px rgba(25,89,68,.12);outline:none}
-    #customFields{margin-bottom:16px}
-    .qty{display:flex;align-items:center;min-height:42px;border:1px solid var(--line-strong);border-radius:11px;background:#fff;overflow:hidden}
-    .qty button{width:38px;align-self:stretch;border:0;background:transparent;color:var(--brand);font-size:18px;font-weight:600}.qty button:hover:enabled{background:var(--brand-soft)}
-    .qty input{border:0;min-height:38px;text-align:center;padding:4px;font-weight:700;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}.qty input:focus{box-shadow:none}
-    .ticket{margin-top:20px;padding:14px 16px;border-radius:13px;background:var(--surface-2);border:1px dashed var(--line-strong)}
-    .ticket small{display:block;font-size:11px;color:var(--muted);margin-bottom:4px;letter-spacing:.03em}.ticket strong{font-size:15px;color:var(--brand);overflow-wrap:anywhere}
-    .btn-primary{width:100%;margin-top:14px;padding:13px 18px;border:0;border-radius:12px;background:linear-gradient(135deg,var(--brand),var(--brand-2));color:#fff;font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:space-between;box-shadow:0 6px 18px rgba(15,61,46,.22);transition:transform .12s,box-shadow .15s,opacity .15s}
-    .btn-primary:hover:enabled{box-shadow:0 8px 22px rgba(15,61,46,.3);transform:translateY(-1px)}.btn-primary:active:enabled{transform:translateY(0)}
-    .btn-primary:disabled,.btn-danger:disabled,.btn-ghost:disabled{opacity:.45;cursor:not-allowed;transform:none}
-    .btn-danger{border:0;border-radius:10px;padding:9px 14px;background:var(--red-soft);color:var(--red);font-size:13px;font-weight:700;transition:.15s}.btn-danger:hover:enabled{background:#fbd9d6}
-    .btn-ghost{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong);border-radius:9px;padding:6px 11px;background:#fff;color:var(--brand);font-size:12px;font-weight:650;transition:.15s}.btn-ghost:hover:enabled{background:var(--brand-soft);border-color:rgba(15,61,46,.3)}
-    .status-line{margin-top:10px;font-size:12px;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
+    /* 点单页：1-tap 胶囊 + 醒目视觉 API 监控 */
+    .menu-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0 18px}
+    .drink-card{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;padding:18px 12px;border-radius:14px;border:1.5px solid var(--line);background:#fff;transition:.15s}
+    .drink-card:hover{border-color:var(--brand2)}.drink-card[aria-pressed=true]{background:var(--brand-soft);border-color:var(--brand)}
+    .drink-card strong{font-size:15px}.drink-card .check{position:absolute;top:10px;left:10px;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--line2);display:grid;place-items:center;font-size:11px;color:transparent}
+    .drink-card[aria-pressed=true] .check{background:var(--brand);border-color:var(--brand);color:#fff}
+    .opt-row{display:grid;grid-template-columns:76px 1fr;align-items:center;gap:10px;margin-top:13px}
+    .opt-row .opt-lbl{font-size:13px;font-weight:650;color:var(--muted)}
+    .chips{display:flex;flex-wrap:wrap;gap:6px}
+    .chip{border:1px solid var(--line2);background:#fff;color:var(--ink);border-radius:999px;padding:6px 13px;font-size:12px;font-weight:650;transition:.13s}
+    .chip:hover{border-color:var(--brand)}.chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
+    .qty{display:inline-flex;align-items:center;border:1px solid var(--line2);border-radius:999px;overflow:hidden;background:#fff}
+    .qty button{width:34px;height:34px;border:0;background:transparent;color:var(--brand);font-size:17px;font-weight:700}.qty button:hover:enabled{background:var(--brand-soft)}
+    .qty input{width:44px;min-height:34px;border:0;text-align:center;font-weight:700;padding:0;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}
+    .preview-line{margin:18px 0 12px;padding-top:14px;border-top:1px dashed var(--line2);font-size:14px;font-weight:650;color:var(--ink)}
 
-    /* 进度与遥测 Hero 卡 */
-    .hero{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:22px 24px;border-radius:15px;background:linear-gradient(135deg,#0e3529 0%,#174c3b 62%,#1e5c47 100%);color:#f6faf8;position:relative;overflow:hidden}
-    .hero:after{content:"";position:absolute;right:-40px;top:-40px;width:180px;height:180px;border-radius:50%;background:radial-gradient(circle,rgba(212,163,89,.22),transparent 70%);pointer-events:none}
-    .hero-text{min-width:0;position:relative;z-index:1}
-    .kicker{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.04em;color:#ecc888;text-transform:uppercase}
-    .hero h3{margin:6px 0;font-size:clamp(20px,2.2vw,26px);line-height:1.3;font-weight:750;overflow-wrap:anywhere}
-    .hero p{font-size:13px;line-height:1.6;color:#d6e7df;overflow-wrap:anywhere}
-    .ring-wrap{position:relative;width:78px;height:78px;flex:none;z-index:1}
-    .ring-wrap svg{width:78px;height:78px;transform:rotate(-90deg)}
-    .ring-bg{fill:none;stroke:rgba(255,255,255,.16);stroke-width:6}
-    .ring-fg{fill:none;stroke:var(--gold);stroke-width:6;stroke-linecap:round;transition:stroke-dashoffset .35s ease}
-    .ring-label{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
-    .ring-label strong{font-size:17px;line-height:1.1;color:#fff}.ring-label small{font-size:10px;color:#c7ddd3;margin-top:2px}
+    .hero{display:flex;align-items:center;gap:18px;padding:20px 22px;border-radius:14px;background:linear-gradient(135deg,#0f3a2c,#1a5642);color:#fff}
+    .ring-wrap{position:relative;width:76px;height:76px;flex:none}
+    .ring-wrap svg{width:76px;height:76px;transform:rotate(-90deg)}
+    .ring-bg{fill:none;stroke:rgba(255,255,255,.16);stroke-width:6}.ring-fg{fill:none;stroke:#e5b262;stroke-width:6;stroke-linecap:round;transition:stroke-dashoffset .3s}
+    .ring-val{position:absolute;inset:0;display:grid;place-content:center;font-size:18px;font-weight:750;color:#fff}
+    .hero .kicker{font-size:12px;color:#ebc483;font-weight:650}.hero h3{font-size:22px;margin:4px 0 6px;font-weight:750}.hero p{font-size:13px;color:#d6e7df;line-height:1.55}
+    .api-strip{margin-top:14px;padding:11px 14px;border-radius:12px;background:var(--gold-soft);border:1px solid #efd8ae;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:#784d10}
+    .api-strip strong{font-weight:750;color:#5f3b08}
+    .timeline{list-style:none;padding:0;margin:16px 0 0;position:relative}
+    .timeline li{position:relative;display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:12px;padding:10px 12px;border-radius:11px;font-size:14px;margin-bottom:4px;border:1px solid transparent}
+    .timeline li:not(:last-child):before{content:"";position:absolute;left:23px;top:33px;bottom:-12px;width:2px;background:var(--line)}
+    .timeline .node{width:22px;height:22px;border-radius:50%;border:2px solid var(--line2);background:#fff;display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--muted);z-index:1}
+    .timeline li[data-verdict=pass] .node{background:var(--ok);border-color:var(--ok);color:#fff}
+    .timeline li[data-verdict=fail] .node{background:var(--red);border-color:var(--red);color:#fff}
+    .timeline li[aria-current=step]{background:var(--gold-soft);border-color:#efd8ae;font-weight:700}
+    .timeline li[aria-current=step] .node{border-color:var(--gold);background:#fff;box-shadow:0 0 0 3px rgba(200,138,50,.22);color:var(--gold)}
+    .timeline li[data-verdict=pass] .st{color:var(--ok);font-size:12px;font-weight:650}
+    .timeline li[data-verdict=fail] .st{color:var(--red);font-size:12px;font-weight:650}
+    .timeline li .st{color:var(--muted);font-size:12px;font-weight:600}
+    .order-foot{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:10px}
+    table{border-collapse:collapse;width:100%;min-width:520px;font-size:12px}
+    th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line)}th{background:var(--soft);color:var(--muted);font-weight:650}
+    pre{margin:10px 0 0;padding:12px;border-radius:10px;background:#14231d;color:#dcece4;font:12px/1.55 Consolas,monospace;max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 
-    /* 标签、步骤时间线、表格 */
-    .tags{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}.tags:empty{display:none}
-    .pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:650;background:var(--surface-2);border:1px solid var(--line);color:var(--muted)}
-    .pill.brand{background:var(--brand-soft);border-color:transparent;color:var(--brand)}
-    .pill.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
-    .pill.warn{background:var(--gold-soft);border-color:transparent;color:#946218}
-    .pill.fail{background:var(--red-soft);border-color:transparent;color:var(--red)}
-    .section-gap{margin-top:20px}
-    .steps-list{list-style:none;padding:0;margin:12px 0 0;display:flex;flex-direction:column;gap:8px}
-    .steps-list li{display:grid;grid-template-columns:28px 1fr auto;align-items:center;gap:12px;padding:11px 13px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line);font-size:13px;line-height:1.5;transition:.15s}
-    .steps-list .idx{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;background:#fff;border:1px solid var(--line-strong);color:var(--muted)}
-    .steps-list li[aria-current=step]{background:var(--brand-soft);border-color:rgba(15,61,46,.3);font-weight:650;color:var(--brand)}
-    .steps-list li[aria-current=step] .idx{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 0 0 4px rgba(15,61,46,.14)}
-    .steps-list li[data-verdict=pass] .idx{background:var(--ok);border-color:var(--ok);color:#fff}
-    .steps-list li[data-verdict=fail] .idx{background:var(--red);border-color:var(--red);color:#fff}
-    .step-badge{font-size:11px;font-weight:650;padding:3px 8px;border-radius:999px;background:#fff;color:var(--muted);border:1px solid var(--line)}
-    .steps-list li[aria-current=step] .step-badge{background:var(--brand);color:#fff;border-color:transparent}
-    .steps-list li[data-verdict=pass] .step-badge{background:var(--ok-soft);color:var(--ok);border-color:transparent}
-    .steps-list li[data-verdict=fail] .step-badge{background:var(--red-soft);color:var(--red);border-color:transparent}
+    /* 底盘导航页：60% 2D交互画布 + 40% 右侧控制台 */
+    .canvas-bar{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .canvas-stage{position:relative;height:520px;background:#fafbf9;overflow:hidden;user-select:none}
+    .canvas-stage svg{width:100%;height:100%;display:block}
+    .canvas-tools{position:absolute;right:12px;bottom:12px;display:flex;gap:6px;align-items:center;background:rgba(255,255,255,.94);padding:5px 7px;border-radius:10px;border:1px solid var(--line);box-shadow:0 4px 12px rgba(0,0,0,.06)}
+    .canvas-hint{position:absolute;left:12px;bottom:12px;background:rgba(255,255,255,.92);padding:5px 10px;border-radius:8px;border:1px solid var(--line);font-size:11px;color:var(--muted)}
+    .popover{position:absolute;z-index:15;background:#fff;border:1px solid var(--line2);border-radius:12px;padding:12px;box-shadow:0 12px 32px rgba(17,45,34,.18);width:262px}
+    .popover h4{margin:0 0 8px;font-size:13px}.popover .yaw-chips{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:7px 0}
+    .popover .yaw-chips button{border:1px solid var(--line2);background:var(--soft);border-radius:7px;padding:5px 2px;font-size:11px;font-weight:650;color:var(--ink)}
+    .popover .yaw-chips button:hover,.popover .yaw-chips button.active{background:var(--brand);border-color:var(--brand);color:#fff}
+    .log-strip{padding:11px 18px;border-top:1px solid var(--line);background:var(--soft);font-size:12px}
+    .log-list{margin-top:8px;max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+    .log-item{display:flex;justify-content:space-between;gap:10px;padding:5px 8px;border-radius:7px;background:#fff;border:1px solid var(--line)}
 
-    .table-wrap{overflow:auto;max-width:100%;margin-top:10px;border:1px solid var(--line);border-radius:12px}
-    table{border-collapse:collapse;width:100%;min-width:560px;font-size:12px;line-height:1.55}
-    th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line);vertical-align:top}
-    tr:last-child td{border-bottom:0}
-    th{background:var(--surface-2);color:var(--muted);font-weight:650;white-space:nowrap}
-    td.pass{color:var(--ok);font-weight:700}td.fail,td.unknown{color:var(--red);font-weight:700}
-    .empty{font-size:13px;color:var(--muted);text-align:center;padding:18px 10px}
-    details{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
-    summary{cursor:pointer;font-size:13px;font-weight:650;color:var(--brand);user-select:none}
-    .raw-panel{margin:0;padding:14px 24px;background:var(--surface-2);border-top:1px solid var(--line)}
-    pre{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;background:#10221c;color:#dbece4;padding:14px;border-radius:10px;font:12px/1.6 Consolas,ui-monospace,monospace}
-    .stop-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:18px;padding:12px 14px;border-radius:12px;background:var(--red-soft);border:1px solid rgba(201,59,43,.16)}
-    .stop-bar p{font-size:12px;color:#8e2a1e}
-    #connection{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--gold-soft);color:#855411;font-size:12px;font-weight:600}
+    /* 右侧控制台：常驻红急停 + 双速度滑块 + 双标签 */
+    .safety-card{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+    .estop-btn{width:100%;padding:14px 18px;border:0;border-radius:12px;background:linear-gradient(135deg,#e03c2c,#b82618);color:#fff;font-size:15px;font-weight:750;display:flex;align-items:center;justify-content:center;gap:10px;box-shadow:0 6px 18px rgba(217,56,41,.3);transition:.12s}
+    .estop-btn:hover{background:linear-gradient(135deg,#eb4434,#a51f12);transform:translateY(-1px)}.estop-btn:active{transform:translateY(0)}
+    .kbd-tag{font-size:11px;font-weight:700;padding:3px 7px;border-radius:6px;background:rgba(255,255,255,.22);color:#fff}
+    .slider-row{display:grid;grid-template-columns:62px 1fr 68px;align-items:center;gap:8px;font-size:12px}
+    .slider-row input[type=range]{width:100%;accent-color:var(--brand);cursor:pointer;margin:0}
+    .slider-row strong{text-align:right;color:var(--brand);font-family:Consolas,monospace}
 
-    /* 底盘微调面板 */
-    .safety-banner{display:flex;align-items:flex-start;gap:9px;padding:11px 13px;border-radius:12px;background:var(--gold-soft);border-left:4px solid var(--gold);color:#754a10;font-size:12px;line-height:1.55;margin-bottom:18px}
-    .step-rows{display:flex;flex-direction:column;gap:12px}
-    .step-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-    .step-row label{margin:0;white-space:nowrap}
-    .chip-group{display:flex;flex-wrap:wrap;gap:6px}
-    .chip{border:1px solid var(--line-strong);background:#fff;color:var(--ink);border-radius:9px;padding:6px 10px;font-size:12px;font-weight:650;transition:.14s}
-    .chip:hover{border-color:var(--brand-2)}.chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 3px 10px rgba(15,61,46,.18)}
-    .dpad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:20px 0}
-    .dpad button{min-height:74px;border-radius:14px;border:1px solid var(--line-strong);background:var(--surface-2);color:var(--brand);font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:10px 6px;transition:all .14s ease}
-    .dpad button small{font-size:11px;font-weight:650;color:var(--muted)}
-    .dpad button:hover:enabled{background:#fff;border-color:var(--brand);box-shadow:0 6px 16px rgba(15,61,46,.1);transform:translateY(-1px)}
-    .dpad button:active:enabled{transform:translateY(0)}
-    .dpad button:disabled{opacity:.42;cursor:not-allowed}
-    .dpad .estop{background:linear-gradient(145deg,#d94432,#ae2a1b);border:0;color:#fff;box-shadow:0 8px 20px rgba(201,59,43,.32)}
-    .dpad .estop small{color:#ffd8d3}.dpad .estop:hover:enabled{background:linear-gradient(145deg,#e24d3b,#9c2214);box-shadow:0 10px 24px rgba(201,59,43,.42)}
-    .combo-box{padding-top:16px;border-top:1px solid var(--line)}
-    .combo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}
-    .telemetry-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:16px}
-    .metric{padding:14px;border-radius:13px;background:var(--surface-2);border:1px solid var(--line)}
-    .metric small{display:block;font-size:11px;font-weight:650;color:var(--muted);margin-bottom:5px}
-    .metric strong{font-size:21px;font-weight:750;color:var(--brand);font-family:Consolas,ui-monospace,monospace}
-    .compass{width:68px;height:68px;border-radius:50%;background:rgba(255,255,255,.1);border:1.5px solid rgba(255,255,255,.22);display:grid;place-items:center;flex:none;position:relative;z-index:1}
-    .compass svg{transition:transform .28s ease}
-    .nav-log-table{min-width:440px}
+    .subtabs{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line);background:var(--soft)}
+    .subtabs button{border:0;background:transparent;padding:12px;font-size:13px;font-weight:700;color:var(--muted);border-bottom:2.5px solid transparent}
+    .subtabs button[aria-selected=true]{background:#fff;color:var(--brand);border-bottom-color:var(--brand)}
+    .sub-body{padding:18px}
+    .switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:11px;background:var(--soft);border:1px solid var(--line);margin-bottom:14px}
+    .toggle{position:relative;width:42px;height:24px;border-radius:999px;border:0;background:#cbd3ce;transition:.16s;padding:0;flex:none}
+    .toggle:after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.16s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+    .toggle[aria-pressed=true]{background:var(--brand)}.toggle[aria-pressed=true]:after{left:21px}
+    .step-line{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+    .step-line span{font-size:12px;font-weight:650;color:var(--muted)}
+    .step-line .chip{padding:4px 10px}
+    .keygrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}
+    .keycap{min-height:74px;border-radius:13px;border:1px solid var(--line2);border-bottom:3px solid #c3cbc4;background:#fff;color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;transition:.1s}
+    .keycap:hover:enabled{background:var(--brand-soft);border-color:var(--brand)}.keycap:active:enabled,.keycap.pressed{transform:translateY(2px);border-bottom-width:1px;background:var(--brand);color:#fff}
+    .keycap:disabled{opacity:.4;cursor:not-allowed}
+    .keycap .k{font-size:16px;font-weight:800;line-height:1.1}.keycap .d{font-size:12px;font-weight:650}.keycap small{font-size:11px;color:var(--muted)}
+    .keycap.pressed small{color:#d8ece2}
 
-    @media(max-width:920px){.shell{grid-template-columns:1fr}.bar{flex-wrap:wrap;padding-block:10px}.shell[data-running=true] .monitor{order:-1}}
-    @media(max-width:540px){.pad{padding:18px}.badge-model,.scene-pill{display:none}.hero{padding:18px}.telemetry-grid{grid-template-columns:1fr 1fr 1fr;gap:8px}.metric{padding:10px}.metric strong{font-size:17px}}
+    /* 点位与折线 */
+    .wp-list,.rt-list{display:flex;flex-direction:column;gap:8px;margin-top:12px;max-height:220px;overflow:auto}
+    .wp-row,.rt-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:11px;border:1px solid var(--line);background:var(--soft)}
+    .wp-row.active,.rt-row:hover{border-color:var(--brand);background:var(--brand-soft)}
+    .wp-meta{min-width:0}.wp-meta strong{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .wp-meta small{font-size:11px;color:var(--muted);font-family:Consolas,monospace}
+    .builder{margin-top:16px;padding:13px;border-radius:12px;border:1px solid var(--line2);background:#fbfcfa}
+    .chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:34px;padding:7px 9px;border-radius:9px;background:#fff;border:1px dashed var(--line2);margin:8px 0}
+    .chain-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:var(--brand-soft);color:var(--brand);font-size:12px;font-weight:700}
+    .chain-pill button{border:0;background:transparent;color:var(--brand);padding:0;font-size:13px;line-height:1}
+    .warn-mini{margin-top:12px;padding:8px 10px;border-radius:9px;background:var(--gold-soft);color:#7b4f10;font-size:11px;line-height:1.5}
+
+    @media(max-width:1020px){.order-grid,.nav-grid{grid-template-columns:1fr}.canvas-stage{height:400px}}
+    @media(max-width:560px){.opt-row{grid-template-columns:1fr;gap:6px}.bar{flex-wrap:wrap;padding-block:8px}}
   </style>
 </head>
 <body>
   <header class="topbar"><div class="bar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></svg></span>
-      <div class="brand-title"><h1>咖啡工作台</h1><span class="badge-model">Astribot S1</span></div>
+    <div class="row">
+      <span class="logo" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></svg></span>
+      <h1>咖啡工作台</h1>
+      <span class="badge">Astribot S1</span>
     </div>
-    <nav class="tabs" role="tablist" aria-label="功能切换">
-      <button id="tabOrder" type="button" role="tab" aria-selected="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/></svg>点单制作</button>
-      <button id="tabNav" type="button" role="tab" aria-selected="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>底盘微调</button>
+    <nav class="tabs" role="tablist" aria-label="主功能切换">
+      <button id="tabOrder" type="button" role="tab" aria-selected="true">点单制作</button>
+      <button id="tabNav" type="button" role="tab" aria-selected="false">底盘导航</button>
     </nav>
-    <div class="bar-right">
-      <span id="sceneMode" class="scene-pill" hidden></span>
-      <span class="net" id="network" role="status">正在连接</span>
+    <div class="row">
+      <span id="sceneMode" class="badge" hidden>单桌制作</span>
+      <span id="navReadyBadge" class="badge" hidden>8002</span>
+      <span class="badge" id="network" role="status"><span class="dot" id="netDot"></span> <span id="netTxt">连接中</span></span>
     </div>
   </div></header>
 
-  <!-- 标签 1：点单制作 -->
-  <main class="shell" id="layout">
-    <section class="card pad" aria-labelledby="orderTitle">
-      <div class="card-head">
-        <h2 id="orderTitle">点单制作</h2>
-        <div class="seg" role="group" aria-label="下单方式"><button id="menuMode" type="button" aria-pressed="true">选饮品</button><button id="textMode" type="button" aria-pressed="false">自定义</button></div>
-      </div>
-      <form id="orderForm">
-        <div class="menu-grid" id="menuGrid" role="group" aria-label="饮品"></div>
-        <div id="customFields" hidden><label for="customOrder">自定义订单文本</label><input id="customOrder" placeholder="例如：大杯少冰七分糖拿铁" disabled></div>
-        <div class="fields">
-          <div class="spec"><label for="size">杯型</label><select id="size"></select></div>
-          <div class="spec"><label for="serving">冷热 / 冰量</label><select id="serving"></select></div>
-          <div class="spec"><label for="sweetness">额外加糖</label><select id="sweetness"></select></div>
-          <div><label for="cups">杯数</label><div class="qty"><button type="button" id="minusCup" aria-label="减少一杯">−</button><input id="cups" class="num" type="number" min="1" max="20" step="1" value="1" required><button type="button" id="plusCup" aria-label="增加一杯">+</button></div></div>
+  <!-- ==================== 页面 1：点单制作 ==================== -->
+  <main class="wrap" id="orderPage">
+    <div class="order-grid" id="layout">
+      <section class="card pad" aria-labelledby="orderTitle">
+        <div class="row-between">
+          <h2 id="orderTitle">选择饮品</h2>
+          <div class="seg" role="group" aria-label="下单方式">
+            <button id="menuMode" type="button" aria-pressed="true">选菜单</button>
+            <button id="textMode" type="button" aria-pressed="false">自定义文本</button>
+          </div>
         </div>
-        <div class="ticket"><small>当前订单预览</small><strong id="orderSummary">正在读取饮品菜单…</strong></div>
-        <button class="btn-primary" id="run" type="submit" disabled><span>提交制作</span><span aria-hidden="true">→</span></button>
-      </form>
-      <div class="status-line" id="status">等待连接</div>
-    </section>
+        <form id="orderForm">
+          <div class="menu-grid" id="menuGrid" role="group" aria-label="饮品"></div>
+          <div id="customFields" style="margin:16px 0" hidden>
+            <input id="customOrder" type="text" placeholder="例如：大杯少冰七分糖拿铁" disabled>
+          </div>
+          <div id="specRows">
+            <div class="opt-row spec"><span class="opt-lbl">杯型</span><div class="chips" id="chips_size"></div></div>
+            <div class="opt-row spec"><span class="opt-lbl">冷热 / 冰量</span><div class="chips" id="chips_serving"></div></div>
+            <div class="opt-row spec"><span class="opt-lbl">额外加糖</span><div class="chips" id="chips_sweetness"></div></div>
+            <div class="opt-row">
+              <span class="opt-lbl">杯数</span>
+              <div class="qty">
+                <button type="button" id="minusCup" aria-label="减少">−</button>
+                <input id="cups" class="num" type="number" min="1" max="20" step="1" value="1" required>
+                <button type="button" id="plusCup" aria-label="增加">+</button>
+              </div>
+            </div>
+          </div>
+          <div class="preview-line" id="orderSummary">正在读取饮品菜单…</div>
+          <button class="btn primary full" id="run" type="submit" disabled>提交制作 →</button>
+        </form>
+        <p class="muted" id="status" style="margin-top:10px">等待连接</p>
+      </section>
 
-    <section class="card monitor" aria-labelledby="monitorTitle">
-      <div class="pad">
-        <div class="card-head"><h2 id="monitorTitle">实时进度</h2><span class="pill brand" id="runPhaseTag">待命</span></div>
+      <section class="card pad monitor" aria-labelledby="monitorTitle">
+        <div class="row-between" style="margin-bottom:14px">
+          <h2 id="monitorTitle">制作进度</h2>
+          <span class="badge" id="cupBadge">待命</span>
+        </div>
         <div class="hero" role="status">
-          <div class="hero-text"><span class="kicker" id="boardKicker">当前任务</span><h3 id="boardTitle">等待订单</h3><p id="boardDetail">提交饮品后，这里会实时展示机器人当前的执行步骤与视觉验收状态。</p></div>
           <div class="ring-wrap" aria-hidden="true">
             <svg viewBox="0 0 80 80"><circle class="ring-bg" cx="40" cy="40" r="34"/><circle class="ring-fg" id="ringFg" cx="40" cy="40" r="34" stroke-dasharray="213.6" stroke-dashoffset="213.6"/></svg>
-            <div class="ring-label"><strong id="meterValue" class="num">—</strong><small id="meterUnit">步骤</small></div>
+            <div class="ring-val num" id="meterValue">—</div>
+          </div>
+          <div style="min-width:0">
+            <div class="kicker" id="boardKicker">当前任务</div>
+            <h3 id="boardTitle">等待订单</h3>
+            <p id="boardDetail">提交饮品后，这里会实时展示当前步骤与视觉 API 验收状态。</p>
           </div>
         </div>
-        <div id="summary" class="tags"></div>
-        <p id="connection" hidden></p>
-        <div id="tables" class="section-gap"></div>
-        <div class="stop-bar" id="stopBar" hidden><p>停止后需重新下单；物理急停请在机器人侧操作。</p><button class="btn-danger" id="stop" type="button" disabled>停止 Agent 流程</button></div>
-      </div>
-      <details class="raw-panel"><summary>原始运行 JSON</summary><pre id="raw">等待订单</pre></details>
-    </section>
+
+        <!-- 专属视觉 API 实时识别条 -->
+        <div class="api-strip" id="apiStrip" hidden>
+          <div class="row"><span class="dot pulse" style="background:var(--gold)"></span><strong id="apiMain">视觉 API 识别中</strong></div>
+          <div class="row" id="apiTags" style="flex-wrap:wrap;gap:6px"></div>
+        </div>
+        <p id="connection" class="warn-mini" hidden></p>
+
+        <ol class="timeline" id="timeline"></ol>
+        <div id="resultTables"></div>
+
+        <div class="order-foot">
+          <button class="btn danger" id="stop" type="button" hidden disabled>停止 Agent 流程</button>
+          <details id="rawDetails" style="margin-left:auto;width:100%">
+            <summary style="cursor:pointer;font-size:12px;font-weight:650;color:var(--muted);text-align:right">步骤明细与原始 JSON</summary>
+            <pre id="raw">等待订单</pre>
+          </details>
+        </div>
+      </section>
+    </div>
   </main>
 
-  <!-- 标签 2：底盘微调 -->
-  <main class="shell" id="navLayout" hidden>
-    <section class="card pad" aria-labelledby="navControlTitle">
-      <div class="card-head">
-        <h2 id="navControlTitle">底盘相对微调</h2>
-        <span class="pill num" id="navEndpoint">127.0.0.1:8002</span>
-      </div>
-      <div class="safety-banner">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex:none;margin-top:2px"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-        <div><strong>安全提醒：</strong>当前底盘为直线插值、<strong>无激光避障</strong>。移动前务必清空周围通道；单次硬限幅 ±0.50m / ±45°，可顺序连续点按。</div>
-      </div>
-      <div class="step-rows">
-        <div class="step-row">
-          <label>平移步幅</label>
-          <div class="chip-group" id="stepDistChips" role="group" aria-label="平移步幅">
-            <button type="button" class="chip num" data-v="0.05" aria-pressed="true">0.05m</button>
-            <button type="button" class="chip num" data-v="0.1" aria-pressed="false">0.10m</button>
-            <button type="button" class="chip num" data-v="0.2" aria-pressed="false">0.20m</button>
-            <button type="button" class="chip num" data-v="0.3" aria-pressed="false">0.30m</button>
-            <button type="button" class="chip num" data-v="0.5" aria-pressed="false">0.50m</button>
+  <!-- ==================== 页面 2：底盘导航（宽松 60/40 两栏） ==================== -->
+  <main class="wrap" id="navPage" hidden>
+    <div class="nav-grid">
+      <!-- 左 60%：交互式 2D 场地画布 -->
+      <section class="card" aria-label="2D 实时场地与路径视图">
+        <div class="canvas-bar">
+          <div class="row" style="flex-wrap:wrap">
+            <span class="badge" id="navStatePill"><span class="dot" id="navStateDot"></span> <span id="navStateTxt">等待读取</span></span>
+            <span class="num" style="font-size:13px;font-weight:700" id="poseReadout">X 0.000m · Y 0.000m · 朝向 0.0°</span>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            <button type="button" class="btn sm" id="btnSetOrigin" title="将机器人当前位置设为局部原点 (0,0,0°)">设为原点 (0,0,0°)</button>
+            <button type="button" class="btn sm" id="btnResetOrigin" hidden title="恢复为底盘默认硬件原点">重置原点</button>
+            <div class="seg" id="canvasToolSeg" role="group" aria-label="画布工具">
+              <button type="button" data-tool="view" aria-pressed="true">查看</button>
+              <button type="button" data-tool="pin" aria-pressed="false">+ 标点</button>
+              <button type="button" data-tool="zone" aria-pressed="false">▢ 画桌子</button>
+            </div>
           </div>
         </div>
-        <div class="step-row">
-          <label>转向步幅</label>
-          <div class="chip-group" id="stepTurnChips" role="group" aria-label="转向步幅">
-            <button type="button" class="chip num" data-v="5" aria-pressed="true">5°</button>
-            <button type="button" class="chip num" data-v="15" aria-pressed="false">15°</button>
-            <button type="button" class="chip num" data-v="30" aria-pressed="false">30°</button>
-            <button type="button" class="chip num" data-v="45" aria-pressed="false">45°</button>
+
+        <div class="canvas-stage" id="canvasStage">
+          <svg id="mapSvg" viewBox="0 0 800 520" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="routeArrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" fill="#114232"/>
+              </marker>
+            </defs>
+            <g id="layerGrid"></g>
+            <g id="layerZones"></g>
+            <g id="layerRoute"></g>
+            <g id="layerPlaces"></g>
+            <g id="layerRobot"></g>
+          </svg>
+          <div class="canvas-hint" id="canvasHint">滚轮缩放 · 拖拽平移 · 画布上方为原点正前（0°），右为 -Y</div>
+          <div class="canvas-tools">
+            <span class="muted num" id="scaleLabel" style="padding-inline:4px">1格=0.5m</span>
+            <button type="button" class="btn sm" id="zoomOut">−</button>
+            <button type="button" class="btn sm" id="zoomIn">+</button>
+            <button type="button" class="btn sm" id="zoomFit">自适应</button>
           </div>
+          <!-- 画布浮动弹框（标点 / 改名 / 改朝向 / 桌子编辑） -->
+          <div class="popover" id="mapPopover" hidden></div>
         </div>
-      </div>
 
-      <div class="dpad" aria-label="方向微调">
-        <button type="button" class="nav-move" data-dir="turnL"><span>↶ 左转</span><small class="num" id="lblTurnL">+5°</small></button>
-        <button type="button" class="nav-move" data-dir="fwd"><span>↑ 前进</span><small class="num" id="lblFwd">+0.05m</small></button>
-        <button type="button" class="nav-move" data-dir="turnR"><span>↷ 右转</span><small class="num" id="lblTurnR">-5°</small></button>
-        <button type="button" class="nav-move" data-dir="left"><span>← 左移</span><small class="num" id="lblLeft">+0.05m</small></button>
-        <button type="button" class="estop" id="navCancel"><span>■ 急停</span><small>CANCEL</small></button>
-        <button type="button" class="nav-move" data-dir="right"><span>→ 右移</span><small class="num" id="lblRight">-0.05m</small></button>
-        <div></div>
-        <button type="button" class="nav-move" data-dir="back"><span>↓ 后退</span><small class="num" id="lblBack">-0.05m</small></button>
-        <div></div>
-      </div>
+        <div class="log-strip">
+          <div class="row-between">
+            <span id="latestLog" class="muted">等待底盘状态…</span>
+            <button type="button" class="btn sm" id="toggleLogs">展开记录 (0) ▾</button>
+          </div>
+          <div class="log-list" id="logList" hidden></div>
+        </div>
+      </section>
 
-      <form id="navComboForm" class="combo-box">
-        <label>自定义组合微调（机体系 REP-103：+前 / +左 / +左转）</label>
-        <div class="combo-grid">
-          <div><label for="navFwd">前进 (m)</label><input id="navFwd" class="num" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
-          <div><label for="navLeft">左移 (m)</label><input id="navLeft" class="num" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
-          <div><label for="navTurn">左转 (°)</label><input id="navTurn" class="num" type="number" step="1" min="-45" max="45" value="0"></div>
-        </div>
-        <button class="btn-primary" id="navComboRun" type="submit"><span>执行组合微调</span><span aria-hidden="true">→</span></button>
-      </form>
-      <div class="status-line" id="navMsg">点击方向盘或输入数值下发 POST /move_relative</div>
-    </section>
+      <!-- 右 40%：常驻急停 + 双速度滑块 + 键盘微调 / 点位折线双标签 -->
+      <aside style="display:flex;flex-direction:column;gap:16px">
+        <section class="card safety-card">
+          <button type="button" class="estop-btn" id="navCancel"><span>■ 紧急刹停 STOP</span><span class="kbd-tag">空格 Space</span></button>
+          <div>
+            <div class="row-between" style="margin-bottom:6px">
+              <span class="muted" style="font-weight:700">速度调节（随时拖动，松手生效）</span>
+              <button type="button" class="btn sm" id="btnSpeedReset">恢复默认</button>
+            </div>
+            <div class="slider-row">
+              <span>线速度</span>
+              <input id="spdLin" type="range" min="0.03" max="0.30" step="0.01" value="0.15">
+              <strong id="spdLinVal" class="num">0.15 m/s</strong>
+            </div>
+            <div class="slider-row" style="margin-top:6px">
+              <span>转向速</span>
+              <input id="spdAng" type="range" min="3" max="30" step="1" value="15">
+              <strong id="spdAngVal" class="num">15 °/s</strong>
+            </div>
+          </div>
+        </section>
 
-    <section class="card pad" aria-labelledby="navStatusTitle">
-      <div class="card-head">
-        <h2 id="navStatusTitle">底盘实时遥测</h2>
-        <div class="row"><span class="pill warn" id="navModeTag" hidden>dry-run 模拟</span><button type="button" class="btn-ghost" id="navRefresh">刷新状态</button></div>
-      </div>
-      <div class="hero" role="status">
-        <div class="hero-text">
-          <span class="kicker" id="navKicker">8002 导航状态</span>
-          <h3 id="navStateTitle">等待读取</h3>
-          <p id="navStateDetail">切换到本页后自动读取底盘实时状态与坐标。</p>
-        </div>
-        <div class="compass" title="当前车头朝向">
-          <svg id="compassArrow" width="32" height="32" viewBox="0 0 24 24" fill="none"><polygon points="12 2 18 20 12 16 6 20 12 2" fill="#ecc888"/></svg>
-        </div>
-      </div>
-      <div class="telemetry-grid">
-        <div class="metric"><small>X 坐标 (m)</small><strong id="poseX" class="num">—</strong></div>
-        <div class="metric"><small>Y 坐标 (m)</small><strong id="poseY" class="num">—</strong></div>
-        <div class="metric"><small>车头朝向 (°)</small><strong id="poseYaw" class="num">—</strong></div>
-      </div>
-      <div class="section-gap">
-        <h3>最近微调记录</h3>
-        <div class="table-wrap"><table class="nav-log-table"><thead><tr><th>时间</th><th>动作</th><th>结果</th><th>到达坐标 (x, y, °)</th><th>耗时 / 说明</th></tr></thead><tbody id="navLogBody"><tr><td colspan="5" class="empty">暂无微调记录</td></tr></tbody></table></div>
-      </div>
-    </section>
+        <section class="card" style="overflow:hidden">
+          <div class="subtabs" role="tablist">
+            <button id="subTabJog" type="button" role="tab" aria-selected="true">键盘与微调</button>
+            <button id="subTabRoute" type="button" role="tab" aria-selected="false">点位与折线导航</button>
+          </div>
+
+          <!-- 子标签 1：键盘与微调 -->
+          <div class="sub-body" id="paneJog">
+            <div class="switch-row">
+              <div><strong style="font-size:13px">键盘操控</strong><div class="muted">WASD 前后左右 · QE 左右转 · 空格急停</div></div>
+              <button type="button" class="toggle" id="kbdToggle" aria-pressed="true" aria-label="开启键盘操控"></button>
+            </div>
+            <div class="step-line">
+              <span>平移步幅</span>
+              <div class="chips" id="stepDistChips">
+                <button type="button" class="chip num" data-v="0.05" aria-pressed="true">0.05m</button>
+                <button type="button" class="chip num" data-v="0.1" aria-pressed="false">0.10m</button>
+                <button type="button" class="chip num" data-v="0.2" aria-pressed="false">0.20m</button>
+                <button type="button" class="chip num" data-v="0.3" aria-pressed="false">0.30m</button>
+                <button type="button" class="chip num" data-v="0.5" aria-pressed="false">0.50m</button>
+              </div>
+            </div>
+            <div class="step-line">
+              <span>转向步幅</span>
+              <div class="chips" id="stepTurnChips">
+                <button type="button" class="chip num" data-v="5" aria-pressed="true">5°</button>
+                <button type="button" class="chip num" data-v="15" aria-pressed="false">15°</button>
+                <button type="button" class="chip num" data-v="30" aria-pressed="false">30°</button>
+                <button type="button" class="chip num" data-v="45" aria-pressed="false">45°</button>
+              </div>
+            </div>
+
+            <div class="keygrid">
+              <button type="button" class="keycap nav-move" data-dir="turnL" data-key="q"><span class="k">Q</span><span class="d">↶ 左转</span><small class="num" id="lblTurnL">+5°</small></button>
+              <button type="button" class="keycap nav-move" data-dir="fwd" data-key="w"><span class="k">W</span><span class="d">↑ 前进</span><small class="num" id="lblFwd">+0.05m</small></button>
+              <button type="button" class="keycap nav-move" data-dir="turnR" data-key="e"><span class="k">E</span><span class="d">↷ 右转</span><small class="num" id="lblTurnR">-5°</small></button>
+              <button type="button" class="keycap nav-move" data-dir="left" data-key="a"><span class="k">A</span><span class="d">← 左移</span><small class="num" id="lblLeft">+0.05m</small></button>
+              <button type="button" class="keycap nav-move" data-dir="back" data-key="s"><span class="k">S</span><span class="d">↓ 后退</span><small class="num" id="lblBack">-0.05m</small></button>
+              <button type="button" class="keycap nav-move" data-dir="right" data-key="d"><span class="k">D</span><span class="d">→ 右移</span><small class="num" id="lblRight">-0.05m</small></button>
+            </div>
+
+            <details style="border-top:1px solid var(--line);padding-top:10px">
+              <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--brand)">自定义组合微调（负数 = 反方向，单次 ±0.50m / ±45°）</summary>
+              <form id="navComboForm" style="margin-top:10px">
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px">
+                  <div><div class="muted">前进 (m)</div><input id="navFwd" class="num" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
+                  <div><div class="muted">左移 (m)</div><input id="navLeft" class="num" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
+                  <div><div class="muted">左转 (°)</div><input id="navTurn" class="num" type="number" step="1" min="-45" max="45" value="0"></div>
+                </div>
+                <button class="btn primary full" id="navComboRun" type="submit">执行组合微调 →</button>
+              </form>
+            </details>
+            <div class="warn-mini">直线插值、无激光避障，移动前确认通道清空；单次微调限幅 ±0.50m / ±45°。</div>
+          </div>
+
+          <!-- 子标签 2：点位与折线导航 -->
+          <div class="sub-body" id="paneRoute" hidden>
+            <form id="savePlaceForm" class="row" style="gap:8px">
+              <input id="newPlaceName" type="text" placeholder="输入点位名称（如 A 取杯区）" maxlength="80">
+              <button type="submit" class="btn primary" id="btnSaveHere">+ 保存当前位置</button>
+            </form>
+
+            <div class="wp-list" id="wpList"></div>
+
+            <div class="builder">
+              <div class="row-between">
+                <h3>自由折线编排（任意顺序 / 任意段数）</h3>
+                <button type="button" class="btn sm" id="btnClearChain">清空</button>
+              </div>
+              <div class="chain" id="routeChain"><span class="muted">点击上方点位旁的「+ 路线」按顺序拼装路径</span></div>
+              <div class="row" style="gap:8px;margin-top:8px">
+                <input id="routeNameInput" type="text" placeholder="路线名（可留空自动命名）" maxlength="120">
+                <label class="row" style="gap:5px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer">
+                  <input id="routeBidir" type="checkbox" checked> 双向返程
+                </label>
+              </div>
+              <div class="row" style="gap:8px;margin-top:10px">
+                <button type="button" class="btn primary" id="btnRunRoute" style="flex:1" disabled>按路线出发 →</button>
+                <button type="button" class="btn" id="btnSaveRoute" disabled>保存路线</button>
+              </div>
+            </div>
+
+            <div style="margin-top:14px">
+              <div class="row-between"><h3>已保存路线（routes.json）</h3><span class="muted" id="routeCount">0 条</span></div>
+              <div class="rt-list" id="rtList"></div>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </div>
   </main>
 
 <script>
   const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const options = ['size', 'serving', 'sweetness'];
-  const phases = {receiving:'已接单', planning:'生成步骤', navigating:'底盘导航中', executing:'执行动作',
-    waiting:'动作执行中', waiting_frame:'读取相机', verifying:'视觉验收中', finishing:'结束当前指令', recovering:'恢复中', done:'本杯完成', aborted:'已中止'};
+  const phases = {receiving:'已接单', planning:'生成制作步骤', navigating:'正在导航', executing:'下发动作',
+    waiting:'动作执行中', waiting_frame:'读取相机画面', verifying:'视觉 API 验收中', finishing:'结束当前指令', recovering:'恢复中', done:'本杯完成', aborted:'本杯已中止'};
   const verdicts = {pass:'已完成', fail:'失败', unknown:'待确认'};
-  const observations = {completed:'视觉确认完成', candidate:'二次确认中', incomplete:'动作进行中', camera_unavailable:'相机无图', verifier_error:'识别异常'};
+  const obsText = {completed:'已识别完成', candidate:'候选完成（二次确认）', incomplete:'尚未识别完成', camera_unavailable:'相机无图', verifier_error:'识别请求异常'};
   const stepNames = {accept_order:'接单',prepare_cup:'取杯贴标',brew:'接浓缩',add_syrup:'加糖浆',add_milk:'倒奶',add_ice:'加冰',pour_coffee:'倒入浓缩',seal_lid:'压盖'};
-  const ringCircumference = 2 * Math.PI * 34;
+  const RING_C = 2 * Math.PI * 34;
 
-  let drinks = [], selectedDrink = null, custom = false, navigationEnabled = false;
+  // -------------------- 全局与点单状态 --------------------
+  let drinks = [], selectedDrink = null, selectedOpts = {size:'', serving:'', sweetness:''}, custom = false, navigationEnabled = false;
   let menuReady = false, connected = false, serverRunning = false, stopping = false, liveStatus = false;
   let requestPending = false, statusPolling = false, generation = 0;
   let lastRunId = null, knownResult = null, runBeforeSubmit = null, lastProgress = '';
-  let activeTab = 'order', navStepDist = 0.05, navStepTurn = 5, navBusy = false, navPolling = false;
-  const navLogs = [], navStates = {ready:'空闲 · 可移动', idle:'空闲 · 可移动', navigating:'底盘移动中', stopping:'急停执行中', error:'未连接 / 异常'};
+  let activeMainTab = 'order', activeSubTab = 'jog';
 
-  function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function stepName(s) { return stepNames[s] || s || '—'; }
   function drinkSvg(id) {
-    if (id === 'latte') return '<svg width="26" height="26" viewBox="0 0 28 28"><circle cx="14" cy="14" r="11" fill="#b47b49"/><circle cx="14" cy="14" r="8.5" fill="#ebd0a5"/><path d="M14 8c2.2 2.4 3.4 4.2 3.4 6.2a3.4 3.4 0 1 1-6.8 0C10.6 12.2 11.8 10.4 14 8Z" fill="#fff8ea"/></svg>';
-    return '<svg width="26" height="26" viewBox="0 0 28 28"><circle cx="14" cy="14" r="11" fill="#3a2318"/><circle cx="14" cy="14" r="8.2" fill="#6f4128"/><ellipse cx="11.5" cy="11" rx="3.2" ry="1.8" transform="rotate(-25 11.5 11)" fill="#b87e4f" opacity=".65"/></svg>';
+    if (id === 'latte') return '<svg width="44" height="44" viewBox="0 0 48 48"><ellipse cx="24" cy="36" rx="16" ry="5" fill="#e6ece8"/><path d="M10 18h24v8a12 12 0 0 1-24 0v-8Z" fill="#fff" stroke="#181b19" stroke-width="2"/><path d="M34 20h3a4 4 0 0 1 0 8h-3" fill="none" stroke="#181b19" stroke-width="2"/><ellipse cx="22" cy="18" rx="12" ry="5" fill="#c78e52" stroke="#181b19" stroke-width="1.8"/><path d="M22 14.5c2 1.8 3 3 3 4.3a3 3 0 1 1-6 0c0-1.3 1-2.5 3-4.3Z" fill="#fff7e6"/></svg>';
+    return '<svg width="44" height="44" viewBox="0 0 48 48"><ellipse cx="24" cy="36" rx="16" ry="5" fill="#e6ece8"/><path d="M11 17h22l-2 15a4 4 0 0 1-4 3.5H17a4 4 0 0 1-4-3.5l-2-15Z" fill="#fff" stroke="#181b19" stroke-width="2"/><path d="M13 21h18l-1.4 10a2.5 2.5 0 0 1-2.5 2.2h-10.2a2.5 2.5 0 0 1-2.5-2.2L13 21Z" fill="#4a2c1d"/><ellipse cx="22" cy="21" rx="9" ry="2.6" fill="#9b6236"/></svg>';
   }
   function orderParts() {
-    return [...options.map(k => selectedDrink?.labels?.[k]?.[$(k).value] ?? $(k).value), selectedDrink?.name].filter(Boolean);
+    return [...options.map(k => selectedDrink?.labels?.[k]?.[selectedOpts[k]] ?? selectedOpts[k]), selectedDrink?.name].filter(Boolean);
   }
   function preview() {
-    $('orderSummary').textContent = custom ? ($('customOrder').value.trim() || '请输入订单内容') : orderParts().join(' · ');
-    if ($('cups').validity.valid && Number($('cups').value) > 1) $('orderSummary').textContent += ' × ' + $('cups').value;
-    $('minusCup').disabled = Number($('cups').value) <= 1;
-    $('plusCup').disabled = Number($('cups').value) >= 20;
+    const txt = custom ? ($('customOrder').value.trim() || '请输入订单内容') : orderParts().join(' · ');
+    const n = Number($('cups').value) || 1;
+    $('orderSummary').textContent = txt + (n > 1 ? ` × ${n}` : ' × 1');
+    $('minusCup').disabled = n <= 1;
+    $('plusCup').disabled = n >= 20;
+  }
+  function renderOptionChips() {
+    if (!selectedDrink) return;
+    for (const key of options) {
+      const box = $('chips_' + key), values = selectedDrink.options?.[key] || [];
+      box.innerHTML = values.map(v => {
+        const lbl = selectedDrink.labels?.[key]?.[v] ?? v;
+        return `<button type="button" class="chip" data-k="${key}" data-v="${esc(v)}" aria-pressed="${String(selectedOpts[key] === String(v))}">${esc(lbl)}</button>`;
+      }).join('');
+      box.querySelectorAll('.chip').forEach(btn => btn.onclick = () => {
+        selectedOpts[key] = btn.dataset.v;
+        renderOptionChips();
+        preview();
+      });
+    }
   }
   function applyDrink(id) {
     selectedDrink = drinks.find(d => d.id === id) || drinks[0];
     if (!selectedDrink) return;
     for (const key of options) {
-      const values = selectedDrink.options?.[key] || [];
-      $(key).replaceChildren(...values.map(v => new Option(selectedDrink.labels?.[key]?.[v] ?? v, v)));
-      $(key).disabled = !values.length || custom;
-      if (selectedDrink.defaults?.[key] != null) $(key).value = String(selectedDrink.defaults[key]);
+      const vals = selectedDrink.options?.[key] || [];
+      const def = selectedDrink.defaults?.[key];
+      selectedOpts[key] = def != null ? String(def) : (vals[0] != null ? String(vals[0]) : '');
     }
-    document.querySelectorAll('.menu-card').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.id === selectedDrink.id)));
+    document.querySelectorAll('.drink-card').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.id === selectedDrink.id)));
+    renderOptionChips();
     preview();
   }
-  function mode(useText) {
+  function setOrderMode(useText) {
     custom = useText;
     $('customFields').hidden = !custom;
     $('customOrder').disabled = !custom;
     $('customOrder').required = custom;
     $('menuGrid').hidden = custom;
-    document.querySelectorAll('.spec').forEach(f => f.hidden = custom);
+    document.querySelectorAll('.spec').forEach(el => el.hidden = custom);
     $('menuMode').setAttribute('aria-pressed', String(!custom));
     $('textMode').setAttribute('aria-pressed', String(custom));
-    options.forEach(k => { $(k).disabled = custom || !selectedDrink?.options?.[k]?.length; });
     preview();
     if (custom) $('customOrder').focus();
   }
-  $('menuMode').onclick = () => mode(false);
-  $('textMode').onclick = () => mode(true);
+  $('menuMode').onclick = () => setOrderMode(false);
+  $('textMode').onclick = () => setOrderMode(true);
   $('cups').oninput = $('customOrder').oninput = preview;
   $('minusCup').onclick = () => { $('cups').stepDown(); preview(); };
   $('plusCup').onclick = () => { $('cups').stepUp(); preview(); };
-  options.forEach(id => $(id).onchange = preview);
 
-  function navControls() {
-    const blocked = navBusy || serverRunning;
-    document.querySelectorAll('.nav-move').forEach(b => { b.disabled = blocked; });
-    $('navComboRun').disabled = blocked;
-    if (serverRunning && activeTab === 'nav') $('navMsg').textContent = '订单制作中，已锁定底盘微调（急停随时可用）。';
-  }
-  function controls() {
+  function syncControls() {
     $('run').disabled = !menuReady || !connected || requestPending || serverRunning;
+    $('stop').hidden = !serverRunning;
     $('stop').disabled = !serverRunning || stopping;
-    $('stopBar').hidden = !serverRunning;
-    $('layout').dataset.running = String(serverRunning);
-    navControls();
+    syncNavButtons();
   }
-  function showBoard(kicker, title, detail, done=0, total=0, unit='步骤', badge='待命', badgeCls='brand') {
+  function setHero(kicker, title, detail, done=0, total=0, badge='待命', badgeCls='') {
     $('boardKicker').textContent = kicker;
     $('boardTitle').textContent = title;
     $('boardDetail').textContent = detail;
     $('meterValue').textContent = total ? `${done}/${total}` : '—';
-    $('meterUnit').textContent = unit;
     const ratio = total ? Math.max(0, Math.min(1, done / total)) : 0;
-    $('ringFg').style.strokeDashoffset = String(ringCircumference * (1 - ratio));
-    const tag = $('runPhaseTag');
-    tag.textContent = badge;
-    tag.className = 'pill ' + badgeCls;
+    $('ringFg').style.strokeDashoffset = String(RING_C * (1 - ratio));
+    $('cupBadge').textContent = badge;
+    $('cupBadge').className = 'badge' + (badgeCls ? ' ' + badgeCls : '');
   }
-  function network(state) {
-    connected = state;
-    $('network').textContent = state ? 'Agent 已连接' : '连接中断';
-    $('network').dataset.state = state ? 'ok' : 'error';
-    $('connection').hidden = state;
-    $('connection').textContent = state ? '' : '与 Agent 连接暂时中断，正在自动重试…';
+  function setNetwork(ok) {
+    connected = ok;
+    $('netDot').className = 'dot ' + (ok ? 'ok' : 'fail');
+    $('netTxt').textContent = ok ? 'Agent 已连接' : '连接中断';
+    $('connection').hidden = ok;
+    $('connection').textContent = ok ? '' : '与 Agent 暂时断开，正在自动重连…';
   }
-  function message(title, detail, raw=null, badge='待命', badgeCls='brand') {
+  function clearOrderView(title, detail, raw=null, badge='待命', cls='') {
     lastProgress = '';
-    showBoard('当前任务', title, detail, 0, 0, '步骤', badge, badgeCls);
-    for (const id of ['summary','tables']) $(id).replaceChildren();
-    $('raw').textContent = raw ? JSON.stringify(raw,null,2) : '等待订单';
+    setHero('当前任务', title, detail, 0, 0, badge, cls);
+    $('apiStrip').hidden = true;
+    $('timeline').replaceChildren();
+    $('resultTables').replaceChildren();
+    $('raw').textContent = raw ? JSON.stringify(raw, null, 2) : '等待订单';
   }
-  function progress(data) {
+  function renderProgress(data) {
     const key = JSON.stringify([data.run_id, data.stopping, data.progress]);
     if (key === lastProgress) return;
     const p = data.progress;
-    if (!p) message(data.stopping ? '正在停止' : '已接单', '等待 Agent 下发制作步骤…', null, data.stopping ? '停止中' : '运行中', 'warn');
-    else {
-      const steps = p.steps || [], index = p.step_index, current = steps[index];
-      const phase = data.stopping ? '正在停止' : (phases[p.phase] || '制作中');
-      const count = steps.filter(s => s.verdict === 'pass').length;
-      showBoard(p.order || '当前订单', phase, current ? current.instruction || stepName(current.id) : '', count, steps.length, '步骤', data.stopping ? '停止中' : '制作中', 'warn');
-      const tags = [];
-      if (p.cup_number && p.cups) tags.push(`第 ${p.cup_number} / ${p.cups} 杯`);
-      if (Number.isInteger(index) && current) tags.push(`第 ${index + 1} / ${steps.length} 步`);
-      if (p.polls > 0) tags.push(`视觉验收 ${p.polls} 轮`);
-      if (observations[p.last_poll]) tags.push(observations[p.last_poll]);
-      $('summary').innerHTML = tags.map(t => `<span class="pill">${esc(t)}</span>`).join('');
-      $('tables').innerHTML = steps.length ? '<h3>执行步骤</h3><ol class="steps-list">' + steps.map((s,i) => {
-        const active = index === i && !s.verdict;
-        const mark = s.verdict === 'pass' ? '✓' : s.verdict === 'fail' ? '✕' : String(i + 1);
-        return `<li${active ? ' aria-current="step"' : ''}${s.verdict ? ` data-verdict="${esc(s.verdict)}"` : ''}><span class="idx num">${mark}</span><span>${esc(s.instruction || stepName(s.id))}</span><span class="step-badge">${esc(verdicts[s.verdict] || (active ? '执行中' : '待执行'))}</span></li>`;
-      }).join('') + '</ol>' : '';
-      $('raw').textContent = JSON.stringify(p,null,2);
+    if (!p) {
+      clearOrderView(data.stopping ? '正在停止' : '已接单', '等待 Agent 生成并下发制作步骤…', null, data.stopping ? '停止中' : '运行中', 'warn');
+    } else {
+      const steps = p.steps || [], idx = p.step_index, cur = steps[idx];
+      const doneCount = steps.filter(s => s.verdict === 'pass').length;
+      const cupStr = (p.cup_number && p.cups) ? `第 ${p.cup_number}/${p.cups} 杯 · ${p.order || ''}` : (p.order || '制作中');
+      const kicker = Number.isInteger(idx) ? `当前步骤 · 第 ${idx + 1} / ${steps.length} 步` : '制作中';
+      const title = cur ? stepName(cur.id) : (phases[p.phase] || '制作中');
+      const detail = cur?.instruction || phases[p.phase] || '';
+      setHero(kicker, title, detail, doneCount, steps.length, data.stopping ? '停止中' : cupStr, 'warn');
+
+      const showApi = p.polls > 0 || p.phase === 'verifying' || p.phase === 'waiting_frame';
+      $('apiStrip').hidden = !showApi;
+      if (showApi) {
+        const pollTxt = p.polls > 0 ? `第 ${p.polls} 次识别` : '等待首帧';
+        $('apiMain').textContent = (p.phase === 'waiting_frame' ? '读取相机帧 · ' : '视觉 API 识别中 · ') + pollTxt;
+        const tags = [];
+        if (p.confirm_required > 1) tags.push(`连续确认 ${p.confirm_streak || 0} / ${p.confirm_required}`);
+        if (obsText[p.last_poll]) tags.push('上轮：' + obsText[p.last_poll] + (p.last_vision_ms ? ` (${p.last_vision_ms} ms)` : ''));
+        if (p.vision_reason) tags.push(p.vision_reason);
+        $('apiTags').innerHTML = tags.map(t => `<span class="badge warn">${esc(t)}</span>`).join('');
+      }
+
+      $('timeline').innerHTML = steps.map((s, i) => {
+        const active = idx === i && !s.verdict;
+        const mark = s.verdict === 'pass' ? '✓' : s.verdict === 'fail' ? '✕' : active ? '●' : String(i + 1);
+        const st = s.verdict === 'pass'
+          ? ('已完成' + (s.elapsed_s != null ? ` · ${s.elapsed_s}s` : ''))
+          : s.verdict ? (verdicts[s.verdict] || s.verdict)
+          : active ? (p.polls > 0 ? `API 识别第 ${p.polls} 次` : (phases[p.phase] || '执行中'))
+          : '待执行';
+        return `<li${active ? ' aria-current="step"' : ''}${s.verdict ? ` data-verdict="${esc(s.verdict)}"` : ''}><span class="node num">${mark}</span><span>${i + 1}. ${esc(stepName(s.id))} <span class="muted" style="margin-left:6px">${esc(s.instruction || '')}</span></span><span class="st num">${esc(st)}</span></li>`;
+      }).join('');
+      $('resultTables').replaceChildren();
+      $('raw').textContent = JSON.stringify(p, null, 2);
     }
     lastProgress = key;
   }
-  function finished(data) {
+  function renderFinished(data) {
     lastProgress = '';
+    $('apiStrip').hidden = true;
     if (data.error) {
-      message('流程出错', data.error, data, '异常', 'fail');
+      clearOrderView('流程出错', data.error, data, '异常', 'fail');
       $('status').textContent = '请查看运行结果。';
       return;
     }
     const cups = data.summaries || [];
-    const limit = cups.flatMap(c => c.steps || []).find(s => s.error === 'visual_poll_limit_reached');
-    const title = limit ? '待人工确认' : data.stopped ? '已手动停止' : data.ok ? '制作完成' : '制作异常';
-    const cls = data.ok ? 'ok' : (data.stopped || limit ? 'warn' : 'fail');
-    const count = cups.filter(c => c.ok).length;
+    const okCups = cups.filter(c => c.ok).length;
     const total = Math.max(cups.length, Object.keys(data.queue?.orders || {}).length);
-    const detail = limit ? `「${limit.instruction || stepName(limit.step)}」已验收 ${limit.completion_polls} 轮，请核查现场。`
-      : `${cups[0]?.order || '当前订单'} · 完成 ${count} / ${total} 杯`;
-    showBoard('订单结果', title, detail, count, total, '杯', title, cls);
+    const title = data.stopped ? '已手动停止' : data.ok ? '制作完成' : '制作异常';
+    const cls = data.ok ? 'ok' : (data.stopped ? 'warn' : 'fail');
+    setHero('订单结果', title, `${cups[0]?.order || '当前订单'} · 完成 ${okCups} / ${total} 杯`, okCups, total, title, cls);
     $('status').textContent = title;
-    $('summary').replaceChildren();
+    const lastCup = cups[cups.length - 1];
+    $('timeline').innerHTML = (lastCup?.steps || []).map((s, i) => {
+      const mark = s.verdict === 'pass' ? '✓' : s.verdict === 'fail' ? '✕' : String(i + 1);
+      const st = (verdicts[s.verdict] || s.verdict) + ` · ${Number(s.elapsed_s || 0).toFixed(1)}s` + (s.completion_polls ? ` · 识别${s.completion_polls}次` : '');
+      return `<li data-verdict="${esc(s.verdict)}"><span class="node num">${mark}</span><span>${i + 1}. ${esc(stepName(s.step))}</span><span class="st num">${esc(st)}</span></li>`;
+    }).join('');
     const timings = a => a?.length ? a.map(x => Number(x).toFixed(0)).join(', ') + ' ms' : '—';
-    $('tables').innerHTML = cups.map((cup,i) => `<details${cups.length === 1 || !cup.ok ? ' open' : ''}><summary>第 ${i+1} 杯 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap" tabindex="0"><table><thead><tr><th>步骤</th><th>动作指令</th><th>判定</th><th>视觉轮数</th><th>总耗时</th><th>验收耗时</th><th>工位</th><th>备注</th></tr></thead><tbody>${(cup.steps || []).map(s =>
-      `<tr><td>${esc(stepName(s.step))}</td><td>${esc(s.instruction || '—')}</td><td class="${esc(s.verdict)}">${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${esc(s.completion_polls || 0)}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || s.vision_reason || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
-    $('raw').textContent = JSON.stringify(data,null,2);
+    $('resultTables').innerHTML = cups.map((cup, i) => `<details style="margin-top:12px"${!cup.ok ? ' open' : ''}><summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--brand)">第 ${i + 1} 杯明细 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap"><table><thead><tr><th>步骤</th><th>判定</th><th>识别次数</th><th>总耗时</th><th>单轮识别</th><th>工位</th><th>说明</th></tr></thead><tbody>${(cup.steps || []).map(s => `<tr><td>${esc(stepName(s.step))}</td><td>${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${s.completion_polls || 0}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || s.vision_reason || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
+    $('raw').textContent = JSON.stringify(data, null, 2);
   }
   function applyRunState(data) {
     const wasRunning = serverRunning;
     serverRunning = Boolean(data.running);
     stopping = Boolean(data.stopping);
     liveStatus = 'run_id' in data;
-    controls();
+    syncControls();
     lastRunId = data.run_id ?? null;
     if (serverRunning) {
-      progress(data);
+      renderProgress(data);
       $('status').textContent = stopping ? '正在停止，等待当前步骤收尾…' : '订单正在制作中…';
     } else if (requestPending && lastRunId === runBeforeSubmit) {
       return;
     } else if (data.result && knownResult !== lastRunId) {
-      finished(data.result);
+      renderFinished(data.result);
       knownResult = lastRunId;
     } else if (!liveStatus && wasRunning && lastProgress && !requestPending) {
-      message('流程已结束','可在提交这笔订单的页面查看结果。');
+      clearOrderView('流程已结束', '请查看结果。');
       $('status').textContent = '可以下单';
     } else if (liveStatus && !data.run_id && (lastProgress || knownResult)) {
       knownResult = null;
-      message('等待订单','提交饮品后，这里会实时展示机器人当前的执行步骤与视觉验收状态。');
+      clearOrderView('等待订单', '提交饮品后，这里会实时展示当前步骤与视觉 API 验收状态。');
       $('status').textContent = '可以下单';
     } else if (!requestPending && !data.run_id && $('status').textContent === '等待连接') {
       $('status').textContent = '可以下单';
@@ -474,19 +623,19 @@
   async function refreshRunState() {
     if (statusPolling) return;
     statusPolling = true;
-    const version = generation;
+    const ver = generation;
     try {
-      const query = knownResult ? '?known_result=' + encodeURIComponent(knownResult) : '';
-      const res = await fetch('/api/status' + query, {cache:'no-store', signal:AbortSignal.timeout(5000)});
+      const q = knownResult ? '?known_result=' + encodeURIComponent(knownResult) : '';
+      const res = await fetch('/api/status' + q, {cache:'no-store', signal:AbortSignal.timeout(5000)});
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '状态查询失败');
-      if (version !== generation) return;
-      network(true);
+      if (!res.ok) throw new Error(data.error || '查询失败');
+      if (ver !== generation) return;
+      setNetwork(true);
       applyRunState(data);
     } catch {
-      if (version !== generation) return;
-      network(false);
-      controls();
+      if (ver !== generation) return;
+      setNetwork(false);
+      syncControls();
     } finally { statusPolling = false; }
   }
   $('stop').onclick = async () => {
@@ -495,59 +644,107 @@
     try {
       const res = await fetch('/api/stop', {method:'POST'});
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '停止请求失败');
+      if (!res.ok) throw new Error(data.error || '停止失败');
       ++generation;
       serverRunning = Boolean(data.running);
       stopping = Boolean(data.stopping);
-      controls();
-      if (stopping) $('status').textContent = '正在停止，等待当前请求结束…';
-    } catch (e) {
-      $('status').textContent = '停止请求失败：' + e.message;
-    } finally { await refreshRunState(); }
+      syncControls();
+    } catch (e) { $('status').textContent = '停止失败：' + e.message; }
+    finally { await refreshRunState(); }
   };
-  $('orderForm').onsubmit = async event => {
-    event.preventDefault();
+  $('orderForm').onsubmit = async e => {
+    e.preventDefault();
     if ($('run').disabled || !$('orderForm').reportValidity()) return;
     const order = custom ? $('customOrder').value.trim() : orderParts().join('');
     if (!order) { $('customOrder').focus(); return; }
     ++generation;
     runBeforeSubmit = lastRunId;
     requestPending = true;
-    controls();
-    $('status').textContent = '正在提交订单…';
-    message('正在提交', order, null, '提交中', 'warn');
+    syncControls();
+    $('status').textContent = '正在提交…';
+    clearOrderView('正在提交', order, null, '提交中', 'warn');
     try {
-      const res = await fetch('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order,cups:Number($('cups').value)})});
+      const res = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({order, cups:Number($('cups').value)})});
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '下单请求失败');
-      if (!liveStatus) finished(data);
+      if (!res.ok) throw new Error(data.error || '下单失败');
+      if (!liveStatus) renderFinished(data);
     } catch (e) {
       $('status').textContent = '下单异常：' + e.message;
-      if (!serverRunning) message('下单异常', e.message, null, '异常', 'fail');
+      if (!serverRunning) clearOrderView('下单异常', e.message, null, '异常', 'fail');
     } finally { ++generation; requestPending = false; await refreshRunState(); }
   };
 
-  // ---------- 底盘微调控制台 ----------
-  function fmtPose(p) {
-    if (!Array.isArray(p) || p.length < 3) return '—';
-    return `${Number(p[0]).toFixed(3)}, ${Number(p[1]).toFixed(3)}, ${(Number(p[2]) * 180 / Math.PI).toFixed(1)}°`;
+  // ==================== 底盘导航与 2D 交互画布 ====================
+  let navBusy = false, navPolling = false, navPollTimer = null, navOnline = false, hasAutoFit = false;
+  let navState = 'error', navPose = [0, 0, 0], navStation = '', originCalibrated = false, kbdEnabled = true;
+  let navStepDist = 0.05, navStepTurn = 5;
+  let places = {}, routes = [], zones = [], routeDraft = [], hoveredRoute = null, selectedZoneId = null;
+  let canvasTool = 'view'; // 'view' | 'pin' | 'zone'
+  const navLogs = [];
+  // 视图参数：画布中心对应的世界坐标 (cx, cy)，以及缩放像素/米 (ppm)。
+  // 坐标系固定朝向：原点 0° 朝上（+X 向上，+Y 向左，-Y 向右）。
+  const view = {cx: 0.4, cy: 0.0, ppm: 140};
+  const SVG_W = 800, SVG_H = 520;
+  const w2s = (wx, wy) => [SVG_W / 2 - (wy - view.cy) * view.ppm, SVG_H / 2 - (wx - view.cx) * view.ppm];
+  const s2w = (sx, sy) => [view.cx - (sy - SVG_H / 2) / view.ppm, view.cy - (sx - SVG_W / 2) / view.ppm];
+
+  function switchMainTab(tab) {
+    activeMainTab = tab;
+    $('orderPage').hidden = tab !== 'order';
+    $('navPage').hidden = tab !== 'nav';
+    $('tabOrder').setAttribute('aria-selected', String(tab === 'order'));
+    $('tabNav').setAttribute('aria-selected', String(tab === 'nav'));
+    $('navReadyBadge').hidden = tab !== 'nav';
+    closePopover();
+    if (tab === 'nav') { refreshNavScene(); refreshNavStatus(); scheduleNavPoll(); }
+    else if (navPollTimer) { clearTimeout(navPollTimer); navPollTimer = null; }
   }
+  $('tabOrder').onclick = () => switchMainTab('order');
+  $('tabNav').onclick = () => switchMainTab('nav');
+
+  function switchSubTab(sub) {
+    activeSubTab = sub;
+    $('paneJog').hidden = sub !== 'jog';
+    $('paneRoute').hidden = sub !== 'route';
+    $('subTabJog').setAttribute('aria-selected', String(sub === 'jog'));
+    $('subTabRoute').setAttribute('aria-selected', String(sub === 'route'));
+  }
+  $('subTabJog').onclick = () => switchSubTab('jog');
+  $('subTabRoute').onclick = () => switchSubTab('route');
+
+  function syncNavButtons() {
+    const blocked = navBusy || serverRunning || navState === 'navigating' || navState === 'stopping';
+    document.querySelectorAll('.nav-move,.wp-go,.rt-go').forEach(b => { b.disabled = blocked; });
+    $('navComboRun').disabled = blocked;
+    $('btnSetOrigin').disabled = blocked;
+    $('btnResetOrigin').disabled = blocked;
+    $('spdLin').disabled = blocked;
+    $('spdAng').disabled = blocked;
+    $('btnSpeedReset').disabled = blocked;
+    $('btnRunRoute').disabled = blocked || routeDraft.length === 0;
+    $('btnSaveRoute').disabled = routeDraft.length < 2;
+  }
+  function pushLog(action, ok, pose, note) {
+    const t = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+    const pStr = Array.isArray(pose) && pose.length >= 3 ? `${Number(pose[0]).toFixed(2)}, ${Number(pose[1]).toFixed(2)}, ${(Number(pose[2])*180/Math.PI).toFixed(0)}°` : '—';
+    navLogs.unshift({t, action, ok, pStr, note});
+    if (navLogs.length > 20) navLogs.pop();
+    $('latestLog').innerHTML = `最近：<strong>${esc(action)}</strong> · <span style="color:${ok ? 'var(--ok)' : 'var(--red)'};font-weight:700">${ok ? '成功' : '失败'}</span> · <span class="num">${esc(note)}</span>`;
+    $('toggleLogs').textContent = ($('logList').hidden ? '展开记录' : '收起记录') + ` (${navLogs.length}) ▾`;
+    $('logList').innerHTML = navLogs.map(r => `<div class="log-item"><span class="num">${esc(r.t)} · ${esc(r.action)}</span><span class="num" style="color:${r.ok ? 'var(--ok)' : 'var(--red)'}">${r.ok ? '成功' : '失败'} (${esc(r.pStr)}) ${esc(r.note)}</span></div>`).join('');
+  }
+  $('toggleLogs').onclick = () => {
+    $('logList').hidden = !$('logList').hidden;
+    $('toggleLogs').textContent = ($('logList').hidden ? '展开记录' : '收起记录') + ` (${navLogs.length}) ▾`;
+  };
+
+  // -------------------- 步幅、速度滑块与键盘操控 --------------------
   function updateStepLabels() {
     const d = navStepDist.toFixed(2) + 'm', t = navStepTurn + '°';
     $('lblFwd').textContent = '+' + d; $('lblBack').textContent = '-' + d;
     $('lblLeft').textContent = '+' + d; $('lblRight').textContent = '-' + d;
     $('lblTurnL').textContent = '+' + t; $('lblTurnR').textContent = '-' + t;
   }
-  function switchTab(tab) {
-    activeTab = tab;
-    $('layout').hidden = tab !== 'order';
-    $('navLayout').hidden = tab !== 'nav';
-    $('tabOrder').setAttribute('aria-selected', String(tab === 'order'));
-    $('tabNav').setAttribute('aria-selected', String(tab === 'nav'));
-    if (tab === 'nav') refreshNavStatus();
-  }
-  $('tabOrder').onclick = () => switchTab('order');
-  $('tabNav').onclick = () => switchTab('nav');
   $('stepDistChips').querySelectorAll('.chip').forEach(btn => btn.onclick = () => {
     navStepDist = Number(btn.dataset.v);
     $('stepDistChips').querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
@@ -558,68 +755,175 @@
     $('stepTurnChips').querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     updateStepLabels();
   });
-  function pushNavLog(action, ok, pose, note) {
-    const t = new Date().toLocaleTimeString('zh-CN', {hour12:false});
-    navLogs.unshift({t, action, ok, pose:fmtPose(pose), note});
-    if (navLogs.length > 12) navLogs.pop();
-    $('navLogBody').innerHTML = navLogs.map(r =>
-      `<tr><td class="num">${esc(r.t)}</td><td>${esc(r.action)}</td><td class="${r.ok ? 'pass' : 'fail'}">${r.ok ? '成功' : '失败'}</td><td class="num">${esc(r.pose)}</td><td>${esc(r.note)}</td></tr>`
-    ).join('');
+  $('kbdToggle').onclick = () => {
+    kbdEnabled = !kbdEnabled;
+    $('kbdToggle').setAttribute('aria-pressed', String(kbdEnabled));
+  };
+
+  function syncSpeedUI(spd) {
+    if (!spd) return;
+    if (spd.linear_mps != null) { $('spdLin').value = Number(spd.linear_mps).toFixed(2); $('spdLinVal').textContent = Number(spd.linear_mps).toFixed(2) + ' m/s'; }
+    if (spd.angular_deg_s != null) { $('spdAng').value = Math.round(Number(spd.angular_deg_s)); $('spdAngVal').textContent = Math.round(Number(spd.angular_deg_s)) + ' °/s'; }
+  }
+  $('spdLin').oninput = () => { $('spdLinVal').textContent = Number($('spdLin').value).toFixed(2) + ' m/s'; };
+  $('spdAng').oninput = () => { $('spdAngVal').textContent = Math.round(Number($('spdAng').value)) + ' °/s'; };
+  async function applySpeed(linear, angular) {
+    try {
+      const res = await fetch('/api/nav/speed', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({linear_mps:linear, angular_deg_s:angular})});
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '调速失败');
+      syncSpeedUI(data.speed);
+      pushLog(`调速 ${Number(data.speed.linear_mps).toFixed(2)}m/s · ${Math.round(data.speed.angular_deg_s)}°/s`, true, navPose, '已生效');
+    } catch (e) {
+      pushLog('调速', false, [], e.message);
+      await refreshNavStatus();
+    }
+  }
+  $('spdLin').onchange = () => applySpeed(Number($('spdLin').value), Number($('spdAng').value));
+  $('spdAng').onchange = () => applySpeed(Number($('spdLin').value), Number($('spdAng').value));
+  $('btnSpeedReset').onclick = () => applySpeed(0.15, 15);
+
+  // -------------------- 网络调用：状态 / 场景 / 原点 / 微调 / 急停 / 折线 --------------------
+  function scheduleNavPoll() {
+    if (navPollTimer) clearTimeout(navPollTimer);
+    if (activeMainTab !== 'nav') return;
+    const ms = (navBusy || navState === 'navigating' || navState === 'stopping') ? 250 : 1200;
+    navPollTimer = setTimeout(async () => { await refreshNavStatus(); scheduleNavPoll(); }, ms);
   }
   async function refreshNavStatus() {
     if (navPolling) return;
     navPolling = true;
     try {
-      const res = await fetch('/api/nav/status', {cache:'no-store', signal:AbortSignal.timeout(4000)});
+      const res = await fetch('/api/nav/status', {cache:'no-store', signal:AbortSignal.timeout(3500)});
       const data = await res.json();
-      $('navEndpoint').textContent = (data.url || '8002').replace(/^https?:\/\//, '');
-      $('navModeTag').hidden = !data.dry_run;
-      $('navStateTitle').textContent = navStates[data.state] || data.state || '未知';
-      $('navStateDetail').textContent = data.ok
-        ? ('当前点位：' + (data.station || '未命名位置（实时坐标已连接）'))
-        : ('导航服务未就绪：' + (data.error || '请检查 8002 服务'));
+      const prevStation = navStation;
+      navOnline = Boolean(data.ok);
+      navState = data.state || 'error';
+      navStation = data.station || '';
+      originCalibrated = Boolean(data.origin_calibrated);
+      $('btnResetOrigin').hidden = !originCalibrated;
+      $('btnSetOrigin').textContent = originCalibrated ? '重设原点 (已标定)' : '设为原点 (0,0,0°)';
+      if (data.speed && !$('spdLin').matches(':active') && !$('spdAng').matches(':active')) syncSpeedUI(data.speed);
+      const stateMap = {ready:'空闲 · 可移动', idle:'空闲 · 可移动', navigating:'底盘移动中', stopping:'急停中', error:'未连接'};
+      $('navStateTxt').textContent = (stateMap[navState] || navState) + (data.dry_run ? ' [模拟]' : '');
+      $('navStateDot').className = 'dot ' + (navState === 'ready' || navState === 'idle' ? 'ok' : navState === 'error' ? 'fail' : 'pulse');
+      $('navReadyBadge').textContent = navOnline ? '8002 已就绪' : '8002 离线';
+      $('navReadyBadge').className = 'badge ' + (navOnline ? 'ok' : 'fail');
       if (Array.isArray(data.pose) && data.pose.length >= 3) {
-        const deg = Number(data.pose[2]) * 180 / Math.PI;
-        $('poseX').textContent = Number(data.pose[0]).toFixed(3);
-        $('poseY').textContent = Number(data.pose[1]).toFixed(3);
-        $('poseYaw').textContent = deg.toFixed(1) + '°';
-        $('compassArrow').style.transform = `rotate(${-deg}deg)`;
-      } else {
-        $('poseX').textContent = $('poseY').textContent = $('poseYaw').textContent = '—';
+        navPose = data.pose.map(Number);
+        const deg = navPose[2] * 180 / Math.PI;
+        $('poseReadout').textContent = `X ${navPose[0].toFixed(3)}m · Y ${navPose[1].toFixed(3)}m · 朝向 ${deg.toFixed(1)}°` + (navStation ? ` · ${navStation}` : '');
       }
-    } catch (e) {
-      $('navStateTitle').textContent = '查询失败';
-      $('navStateDetail').textContent = e.message;
+      syncNavButtons();
+      if (prevStation !== navStation) renderPlacesAndRoutes();
+      renderMap();
+    } catch {
+      navOnline = false; navState = 'error';
+      $('navStateTxt').textContent = '连接失败';
+      $('navStateDot').className = 'dot fail';
+      $('navReadyBadge').textContent = '8002 离线';
+      $('navReadyBadge').className = 'badge fail';
     } finally { navPolling = false; }
   }
-  async function sendRelative(delta, label) {
-    if (navBusy || serverRunning) return;
-    navBusy = true;
-    navControls();
-    $('navMsg').textContent = '正在执行：' + label + '（可随时点击中央急停）…';
+  async function refreshNavScene() {
     try {
-      const res = await fetch('/api/nav/move_relative', {
-        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(delta),
-      });
+      const res = await fetch('/api/nav/scene', {cache:'no-store', signal:AbortSignal.timeout(4000)});
       const data = await res.json();
-      const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)} ms` : (data.error || ('HTTP ' + res.status));
-      pushNavLog(label, Boolean(data.ok), data.pose, note);
-      $('navMsg').textContent = data.ok ? `已完成：${label}（${note}）` : `执行失败：${note}`;
-    } catch (e) {
-      pushNavLog(label, false, [], e.message);
-      $('navMsg').textContent = '请求异常：' + e.message;
-    } finally { navBusy = false; navControls(); await refreshNavStatus(); }
+      if (!res.ok || !data.ok) return;
+      places = data.places || {};
+      routes = data.routes || [];
+      zones = data.zones || [];
+      originCalibrated = Boolean(data.origin_calibrated);
+      if (data.speed) syncSpeedUI(data.speed);
+      routeDraft = routeDraft.filter(name => name in places);
+      renderPlacesAndRoutes();
+      if (!hasAutoFit && (Object.keys(places).length || zones.length)) {
+        hasAutoFit = true;
+        fitView();
+      } else {
+        renderMap();
+      }
+      syncNavButtons();
+    } catch {}
   }
-  document.querySelectorAll('.nav-move').forEach(btn => btn.onclick = () => {
-    const d = navStepDist, t = navStepTurn, map = {
+
+  $('btnSetOrigin').onclick = async () => {
+    try {
+      const res = await fetch('/api/nav/origin', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'set'})});
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '设置原点失败');
+      pushLog('设为软原点 (0,0,0°)', true, data.pose, '已标定');
+      await Promise.all([refreshNavStatus(), refreshNavScene()]);
+      fitView();
+    } catch (e) { pushLog('设为原点', false, [], e.message); }
+  };
+  $('btnResetOrigin').onclick = async () => {
+    try {
+      const res = await fetch('/api/nav/origin', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'reset'})});
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '重置失败');
+      pushLog('重置为底盘默认原点', true, data.pose, '已重置');
+      await Promise.all([refreshNavStatus(), refreshNavScene()]);
+    } catch (e) { pushLog('重置原点', false, [], e.message); }
+  };
+
+  async function sendRelative(delta, label) {
+    if (navBusy || serverRunning || navState === 'navigating' || navState === 'stopping') return;
+    document.activeElement?.blur?.();
+    navBusy = true;
+    syncNavButtons();
+    scheduleNavPoll();
+    $('latestLog').textContent = `正在执行：${label}（按空格或点红色急停可随时刹停）…`;
+    try {
+      const res = await fetch('/api/nav/move_relative', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(delta)});
+      const data = await res.json();
+      const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)}ms` : (data.error || `HTTP ${res.status}`);
+      if (Array.isArray(data.pose) && data.pose.length >= 3) navPose = data.pose.map(Number);
+      pushLog(label, Boolean(data.ok), data.pose, note);
+    } catch (e) { pushLog(label, false, [], e.message); }
+    finally { navBusy = false; await refreshNavStatus(); scheduleNavPoll(); }
+  }
+  async function sendGoTo(payload, label) {
+    if (navBusy || serverRunning || navState === 'navigating' || navState === 'stopping') return;
+    document.activeElement?.blur?.();
+    navBusy = true;
+    syncNavButtons();
+    scheduleNavPoll();
+    $('latestLog').textContent = `正在导航：${label}（按空格可立即急停）…`;
+    try {
+      const res = await fetch('/api/nav/go_to', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+      const data = await res.json();
+      const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)}ms` : (data.error || `HTTP ${res.status}`);
+      if (Array.isArray(data.pose) && data.pose.length >= 3) navPose = data.pose.map(Number);
+      pushLog(label, Boolean(data.ok), data.pose, note);
+    } catch (e) { pushLog(label, false, [], e.message); }
+    finally { navBusy = false; await refreshNavStatus(); scheduleNavPoll(); }
+  }
+  async function sendCancel() {
+    document.activeElement?.blur?.();
+    $('latestLog').textContent = '正在下发急停 POST /cancel …';
+    try {
+      const res = await fetch('/api/nav/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+      const data = await res.json();
+      pushLog('紧急刹停 /cancel', Boolean(data.ok), navPose, data.ok ? '已刹停' : '下发失败');
+    } catch (e) { pushLog('急停失败', false, [], e.message); }
+    finally { await refreshNavStatus(); }
+  }
+  $('navCancel').onclick = sendCancel;
+
+  const dirPayload = dir => {
+    const d = navStepDist, t = navStepTurn;
+    return ({
       fwd:[{forward_m:d,left_m:0,turn_deg:0}, `前进 ${d.toFixed(2)}m`],
       back:[{forward_m:-d,left_m:0,turn_deg:0}, `后退 ${d.toFixed(2)}m`],
       left:[{forward_m:0,left_m:d,turn_deg:0}, `左移 ${d.toFixed(2)}m`],
       right:[{forward_m:0,left_m:-d,turn_deg:0}, `右移 ${d.toFixed(2)}m`],
       turnL:[{forward_m:0,left_m:0,turn_deg:t}, `左转 ${t}°`],
       turnR:[{forward_m:0,left_m:0,turn_deg:-t}, `右转 ${t}°`],
-    };
-    const [delta, label] = map[btn.dataset.dir];
+    })[dir];
+  };
+  document.querySelectorAll('.nav-move').forEach(btn => btn.onclick = () => {
+    const [delta, label] = dirPayload(btn.dataset.dir);
     sendRelative(delta, label);
   });
   $('navComboForm').onsubmit = e => {
@@ -627,39 +931,557 @@
     const f = Number($('navFwd').value || 0), l = Number($('navLeft').value || 0), t = Number($('navTurn').value || 0);
     sendRelative({forward_m:f, left_m:l, turn_deg:t}, `组合(${f}m, ${l}m, ${t}°)`);
   };
-  $('navCancel').onclick = async () => {
-    $('navMsg').textContent = '正在下发底盘急停 POST /cancel …';
-    try {
-      const res = await fetch('/api/nav/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-      const data = await res.json();
-      pushNavLog('急停 /cancel', Boolean(data.ok), [], data.ok ? '已下发停机' : '下发失败');
-      $('navMsg').textContent = data.ok ? '急停指令已送达 8002 导航服务' : '急停下发失败，请立刻拍物理急停！';
-    } catch (e) {
-      pushNavLog('急停 /cancel', false, [], e.message);
-      $('navMsg').textContent = '急停请求异常：' + e.message;
-    } finally { await refreshNavStatus(); }
-  };
-  $('navRefresh').onclick = refreshNavStatus;
-  updateStepLabels();
 
+  // 键盘事件：WASD / QE / Space（文本输入自动屏蔽 WASD；空格急停最高优先级，滑块/按钮聚焦不阻挡，移动中无条件刹停）
+  const keyMap = {w:'fwd', s:'back', a:'left', d:'right', q:'turnL', e:'turnR'};
+  const isTypingField = el => {
+    if (!el) return false;
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+    return el.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'button', 'submit'].includes((el.type || 'text').toLowerCase());
+  };
+  window.addEventListener('keydown', e => {
+    if (activeMainTab !== 'nav') return;
+    const typing = isTypingField(document.activeElement);
+    const moving = navBusy || navState === 'navigating' || navState === 'stopping';
+    if (e.code === 'Space') {
+      if (typing && !moving) return;
+      e.preventDefault();
+      if (!e.repeat) sendCancel();
+      return;
+    }
+    if (typing || !kbdEnabled || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const dir = keyMap[e.key.toLowerCase()];
+    if (!dir) return;
+    e.preventDefault();
+    const btn = document.querySelector(`.keycap[data-dir="${dir}"]`);
+    if (btn) { btn.classList.add('pressed'); setTimeout(() => btn.classList.remove('pressed'), 160); }
+    const [delta, label] = dirPayload(dir);
+    sendRelative(delta, label);
+  }, true);
+  window.addEventListener('keyup', e => {
+    if (activeMainTab === 'nav' && e.code === 'Space' && !isTypingField(document.activeElement)) e.preventDefault();
+  }, true);
+
+  // -------------------- 点位与任意折线路线管理 --------------------
+  async function savePlaceHere(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    const res = await fetch('/api/nav/places', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'save', name:clean})});
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || '保存点位失败');
+    pushLog(`保存点位 ${clean}`, true, [data.pose.x, data.pose.y, data.pose.yaw_rad], '已写入');
+    await Promise.all([refreshNavScene(), refreshNavStatus()]);
+  }
+  async function savePlaceAt(name, x, y, yawDeg) {
+    const res = await fetch('/api/nav/places', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'save_at', name, x, y, yaw_rad: yawDeg * Math.PI / 180})});
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || '标点失败');
+    pushLog(`画布标点 ${name}`, true, [data.pose.x, data.pose.y, data.pose.yaw_rad], `${yawDeg}°`);
+    await refreshNavScene();
+  }
+  async function renamePlace(oldName, newName) {
+    const res = await fetch('/api/nav/places', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'rename', old_name:oldName, new_name:newName})});
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || '重命名失败');
+    routeDraft = routeDraft.map(n => n === oldName ? newName : n);
+    pushLog(`重命名 ${oldName} → ${newName}`, true, [], '完成');
+    await Promise.all([refreshNavScene(), refreshNavStatus()]);
+  }
+  async function deletePlace(name) {
+    const res = await fetch('/api/nav/places', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'delete', name})});
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || '删除失败');
+    routeDraft = routeDraft.filter(n => n !== name);
+    pushLog(`删除点位 ${name}`, true, [], '已删除');
+    await Promise.all([refreshNavScene(), refreshNavStatus()]);
+  }
+  $('savePlaceForm').onsubmit = async e => {
+    e.preventDefault();
+    const name = $('newPlaceName').value.trim();
+    if (!name) { $('newPlaceName').focus(); return; }
+    try { await savePlaceHere(name); $('newPlaceName').value = ''; }
+    catch (err) { pushLog('保存点位', false, [], err.message); }
+  };
+  function addToDraft(name) {
+    if (routeDraft[routeDraft.length - 1] === name) return;
+    routeDraft.push(name);
+    renderRouteBuilder();
+    renderMap();
+    syncNavButtons();
+  }
+  function renderRouteBuilder() {
+    if (!routeDraft.length) {
+      $('routeChain').innerHTML = '<span class="muted">点击点位旁的「+ 路线」或点画布点位按顺序拼装</span>';
+    } else {
+      $('routeChain').innerHTML = routeDraft.map((name, i) =>
+        (i ? '<span class="muted">→</span>' : '') +
+        `<span class="chain-pill">${esc(name)}<button type="button" data-rm="${i}" title="移除">×</button></span>`
+      ).join('');
+      $('routeChain').querySelectorAll('button[data-rm]').forEach(b => b.onclick = () => {
+        routeDraft.splice(Number(b.dataset.rm), 1);
+        renderRouteBuilder();
+        renderMap();
+        syncNavButtons();
+      });
+    }
+    syncNavButtons();
+  }
+  $('btnClearChain').onclick = () => { routeDraft = []; renderRouteBuilder(); renderMap(); };
+  $('btnRunRoute').onclick = () => {
+    if (!routeDraft.length) return;
+    sendGoTo({station: routeDraft[routeDraft.length - 1], waypoints: [...routeDraft]}, '折线 ' + routeDraft.join(' → '));
+  };
+  $('btnSaveRoute').onclick = async () => {
+    if (routeDraft.length < 2) return;
+    try {
+      const res = await fetch('/api/nav/routes', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'save', name:$('routeNameInput').value.trim(), waypoints:[...routeDraft], bidirectional:$('routeBidir').checked}),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || '保存路线失败');
+      $('routeNameInput').value = '';
+      pushLog(`保存路线 ${data.name}`, true, [], `${data.waypoints.length} 个点`);
+      await refreshNavScene();
+    } catch (e) { pushLog('保存路线', false, [], e.message); }
+  };
+
+  function renderPlacesAndRoutes() {
+    const names = Object.keys(places);
+    $('wpList').innerHTML = names.length ? names.map(name => {
+      const p = places[name], deg = (Number(p.yaw_rad || 0) * 180 / Math.PI).toFixed(0);
+      return `<div class="wp-row${navStation === name ? ' active' : ''}">
+        <div class="wp-meta"><strong>${esc(name)}</strong><small>${Number(p.x).toFixed(2)}m, ${Number(p.y).toFixed(2)}m, ${deg}°</small></div>
+        <div class="row" style="gap:4px;flex:none">
+          <button type="button" class="btn sm primary wp-go" data-go="${esc(name)}">前往</button>
+          <button type="button" class="btn sm" data-add="${esc(name)}" title="加入折线">+路线</button>
+          <button type="button" class="btn sm" data-upd="${esc(name)}" title="用当前位置覆盖">更新</button>
+          <button type="button" class="btn sm danger" data-del="${esc(name)}" title="删除">删</button>
+        </div></div>`;
+    }).join('') : '<div class="muted" style="padding:10px 4px">尚未保存任何点位：输入名称点击「+ 保存当前位置」，或在左侧画布用「+ 标点」添加。</div>';
+
+    $('wpList').querySelectorAll('[data-go]').forEach(b => b.onclick = () => sendGoTo({station: b.dataset.go}, `前往 ${b.dataset.go}`));
+    $('wpList').querySelectorAll('[data-add]').forEach(b => b.onclick = () => addToDraft(b.dataset.add));
+    $('wpList').querySelectorAll('[data-upd]').forEach(b => b.onclick = () => savePlaceHere(b.dataset.upd).catch(e => pushLog('更新失败', false, [], e.message)));
+    $('wpList').querySelectorAll('[data-del]').forEach(b => b.onclick = () => { if (confirm(`确定删除点位「${b.dataset.del}」？`)) deletePlace(b.dataset.del).catch(e => pushLog('删除失败', false, [], e.message)); });
+
+    $('routeCount').textContent = `${routes.length} 条`;
+    $('rtList').innerHTML = routes.length ? routes.map(rt => {
+      const wps = rt.waypoints || [];
+      return `<div class="rt-row" data-rtid="${esc(rt.id)}">
+        <div class="wp-meta"><strong>${esc(rt.name)}</strong><small>${esc(wps.join(' → '))}</small></div>
+        <div class="row" style="gap:4px;flex:none">
+          <button type="button" class="btn sm primary rt-go" data-run="${esc(rt.id)}">出发</button>
+          ${rt.bidirectional ? `<button type="button" class="btn sm rt-go" data-rev="${esc(rt.id)}">返程</button>` : ''}
+          <button type="button" class="btn sm danger" data-rtdel="${esc(rt.id)}">删</button>
+        </div></div>`;
+    }).join('') : '<div class="muted" style="padding:6px 4px">暂无已保存路线</div>';
+
+    $('rtList').querySelectorAll('.rt-row').forEach(row => {
+      const rt = routes.find(x => x.id === row.dataset.rtid);
+      row.onmouseenter = () => { hoveredRoute = rt?.waypoints || null; renderMap(); };
+      row.onmouseleave = () => { hoveredRoute = null; renderMap(); };
+    });
+    $('rtList').querySelectorAll('[data-run]').forEach(b => b.onclick = () => {
+      const rt = routes.find(x => x.id === b.dataset.run);
+      if (rt) sendGoTo({station: rt.waypoints[rt.waypoints.length - 1], waypoints: [...rt.waypoints]}, `路线 ${rt.name}`);
+    });
+    $('rtList').querySelectorAll('[data-rev]').forEach(b => b.onclick = () => {
+      const rt = routes.find(x => x.id === b.dataset.rev);
+      if (!rt) return;
+      const rev = [...rt.waypoints].reverse();
+      sendGoTo({station: rev[rev.length - 1], waypoints: rev}, `返程 ${rev.join(' → ')}`);
+    });
+    $('rtList').querySelectorAll('[data-rtdel]').forEach(b => b.onclick = async () => {
+      try {
+        const res = await fetch('/api/nav/routes', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'delete', id:b.dataset.rtdel})});
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        hoveredRoute = null;
+        pushLog('删除路线', true, [], '已删除');
+        await refreshNavScene();
+      } catch (e) { pushLog('删路线', false, [], e.message); }
+    });
+    renderRouteBuilder();
+  }
+
+  // -------------------- 2D SVG 画布绘制与交互（缩放/平移/标点/画桌子/缩放桌子） --------------------
+  function gridStep() {
+    const targetPx = 72, raw = targetPx / view.ppm;
+    for (const s of [0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10]) if (s >= raw) return s;
+    return 10;
+  }
+  function fitView() {
+    const pts = [[0, 0], [navPose[0] || 0, navPose[1] || 0]];
+    Object.values(places).forEach(p => pts.push([Number(p.x), Number(p.y)]));
+    zones.forEach(z => { pts.push([z.x1, z.y1], [z.x2, z.y2]); });
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const minX = Math.min(...xs) - 0.8, maxX = Math.max(...xs) + 0.8;
+    const minY = Math.min(...ys) - 0.8, maxY = Math.max(...ys) + 0.8;
+    view.cx = (minX + maxX) / 2;
+    view.cy = (minY + maxY) / 2;
+    view.ppm = Math.max(30, Math.min(300, Math.min((SVG_W - 80) / Math.max(1.5, maxY - minY), (SVG_H - 80) / Math.max(1.5, maxX - minX))));
+    renderMap();
+  }
+  $('zoomIn').onclick = () => { view.ppm = Math.min(450, view.ppm * 1.25); renderMap(); };
+  $('zoomOut').onclick = () => { view.ppm = Math.max(18, view.ppm / 1.25); renderMap(); };
+  $('zoomFit').onclick = fitView;
+
+  function renderMap() {
+    const step = gridStep();
+    $('scaleLabel').textContent = `1格=${step}m`;
+    const [topX, leftY] = s2w(0, 0), [botX, rightY] = s2w(SVG_W, SVG_H);
+    const minX = Math.floor(Math.min(topX, botX) / step) * step, maxX = Math.ceil(Math.max(topX, botX) / step) * step;
+    const minY = Math.floor(Math.min(leftY, rightY) / step) * step, maxY = Math.ceil(Math.max(leftY, rightY) / step) * step;
+
+    let grid = '';
+    for (let x = minX; x <= maxX + 1e-6; x += step) {
+      const [, sy] = w2s(x, 0);
+      const zero = Math.abs(x) < 1e-6;
+      grid += `<line x1="0" y1="${sy}" x2="${SVG_W}" y2="${sy}" stroke="${zero ? '#b7c7be' : '#e7ebe8'}" stroke-width="${zero ? 1.5 : 1}"/>`;
+      grid += `<text x="6" y="${sy - 3}" font-size="10" fill="#8b9690">${x.toFixed(step < 1 ? 1 : 0)}m</text>`;
+    }
+    for (let y = minY; y <= maxY + 1e-6; y += step) {
+      const [sx] = w2s(0, y);
+      const zero = Math.abs(y) < 1e-6;
+      grid += `<line x1="${sx}" y1="0" x2="${sx}" y2="${SVG_H}" stroke="${zero ? '#b7c7be' : '#e7ebe8'}" stroke-width="${zero ? 1.5 : 1}"/>`;
+      grid += `<text x="${sx + 4}" y="14" font-size="10" fill="#8b9690">${y.toFixed(step < 1 ? 1 : 0)}m</text>`;
+    }
+    const [ox, oy] = w2s(0, 0);
+    grid += `<g transform="translate(${ox},${oy})"><line x1="-8" y1="0" x2="8" y2="0" stroke="#114232" stroke-width="1.8"/><line x1="0" y1="-8" x2="0" y2="8" stroke="#114232" stroke-width="1.8"/><text x="10" y="-6" font-size="11" font-weight="700" fill="#114232">${originCalibrated ? '(0,0) 软原点' : '(0,0) 原点'}</text></g>`;
+    $('layerGrid').innerHTML = grid;
+
+    // 桌子 / 障碍区域
+    let zHtml = '';
+    for (const z of zones) {
+      const [sx1, sy1] = w2s(z.x2, z.y2), [sx2, sy2] = w2s(z.x1, z.y1);
+      const rx = Math.min(sx1, sx2), ry = Math.min(sy1, sy2), rw = Math.abs(sx2 - sx1), rh = Math.abs(sy2 - sy1);
+      const sel = z.id === selectedZoneId;
+      const wM = (z.y2 - z.y1).toFixed(2), hM = (z.x2 - z.x1).toFixed(2);
+      zHtml += `<g class="zone-g" data-zid="${esc(z.id)}" style="cursor:${canvasTool === 'zone' ? 'move' : 'pointer'}">
+        <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="8" fill="#efe6d7" fill-opacity=".85" stroke="${sel ? '#114232' : '#c9b493'}" stroke-width="${sel ? 2.2 : 1.5}"/>
+        <text x="${rx + rw / 2}" y="${ry + rh / 2}" text-anchor="middle" dominant-baseline="middle" font-size="12" font-weight="700" fill="#5b462a">${esc(z.name)}</text>
+        <text x="${rx + rw / 2}" y="${ry + rh / 2 + 15}" text-anchor="middle" font-size="10" fill="#8b7352">${wM}m × ${hM}m</text>`;
+      if (sel) {
+        const corners = [['nw', rx, ry], ['ne', rx + rw, ry], ['sw', rx, ry + rh], ['se', rx + rw, ry + rh]];
+        for (const [c, cx, cy] of corners) {
+          const cur = (c === 'ne' || c === 'sw') ? 'nesw-resize' : 'nwse-resize';
+          zHtml += `<rect class="zone-handle" data-zid="${esc(z.id)}" data-corner="${c}" x="${cx - 5}" y="${cy - 5}" width="10" height="10" rx="2" fill="#fff" stroke="#114232" stroke-width="2" style="cursor:${cur}"/>`;
+        }
+      }
+      zHtml += '</g>';
+    }
+    if (dragZonePreview) {
+      const {rx, ry, rw, rh} = dragZonePreview;
+      zHtml += `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="6" fill="#efe6d7" fill-opacity=".55" stroke="#114232" stroke-width="2" stroke-dasharray="5 4"/>`;
+    }
+    $('layerZones').innerHTML = zHtml;
+
+    // 折线路径预览（优先显示悬停路线，其次当前编排路线）
+    const activeWps = hoveredRoute || (routeDraft.length ? routeDraft : null);
+    let rHtml = '';
+    if (activeWps && activeWps.length) {
+      const pts = [];
+      if (!hoveredRoute) pts.push([navPose[0] || 0, navPose[1] || 0]);
+      for (const name of activeWps) if (places[name]) pts.push([Number(places[name].x), Number(places[name].y)]);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [x1, y1] = w2s(pts[i][0], pts[i][1]), [x2, y2] = w2s(pts[i + 1][0], pts[i + 1][1]);
+        if (Math.hypot(x2 - x1, y2 - y1) < 2) continue;
+        rHtml += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#114232" stroke-width="2.6" stroke-dasharray="7 5" marker-end="url(#routeArrow)"/>`;
+      }
+    }
+    $('layerRoute').innerHTML = rHtml;
+
+    // 已保存点位
+    let pHtml = '';
+    for (const [name, p] of Object.entries(places)) {
+      const [sx, sy] = w2s(Number(p.x), Number(p.y));
+      const deg = Number(p.yaw_rad || 0) * 180 / Math.PI;
+      const inDraft = routeDraft.includes(name), atHere = navStation === name;
+      const pinClr = inDraft ? '#c88a32' : atHere ? '#1e7b4c' : '#114232';
+      pHtml += `<g class="pin-g" data-pin="${esc(name)}" transform="translate(${sx},${sy})" style="cursor:pointer">
+        <circle r="${atHere ? 13 : 10}" fill="${pinClr}" fill-opacity="${atHere ? '.24' : '.16'}"/>
+        <circle r="5.5" fill="${pinClr}" stroke="#fff" stroke-width="2"/>
+        <g transform="rotate(${-deg})"><line x1="0" y1="0" x2="0" y2="-15" stroke="${pinClr}" stroke-width="2" stroke-linecap="round"/></g>
+        <text x="11" y="4" font-size="12" font-weight="700" fill="#181b19">${esc(name)} <tspan font-size="10" fill="#647069">(${deg.toFixed(0)}°)</tspan></text>
+      </g>`;
+    }
+    $('layerPlaces').innerHTML = pHtml;
+
+    // 实时机器人箭头
+    const [rx, ry] = w2s(navPose[0] || 0, navPose[1] || 0);
+    const rdeg = (navPose[2] || 0) * 180 / Math.PI;
+    $('layerRobot').innerHTML = `<g transform="translate(${rx},${ry}) rotate(${-rdeg})">
+      <circle r="16" fill="#114232" fill-opacity=".12"/>
+      <polygon points="0,-14 10,11 0,6 -10,11" fill="#114232" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+    </g>`;
+  }
+
+  // -------------------- 画布工具与鼠标交互 --------------------
+  function closePopover() { $('mapPopover').hidden = true; $('mapPopover').innerHTML = ''; }
+  function showPopover(sx, sy, html) {
+    const pop = $('mapPopover'), stage = $('canvasStage');
+    pop.innerHTML = html;
+    pop.hidden = false;
+    const left = Math.max(10, Math.min(stage.clientWidth - 275, sx * (stage.clientWidth / SVG_W) + 10));
+    const top = Math.max(10, Math.min(stage.clientHeight - 200, sy * (stage.clientHeight / SVG_H) - 20));
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+  function setCanvasTool(tool) {
+    canvasTool = tool;
+    closePopover();
+    if (tool !== 'zone') selectedZoneId = null;
+    $('canvasToolSeg').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === tool)));
+    const hints = {
+      view: '查看模式：滚轮缩放 · 拖空白平移 · 点点位前往/改名/加入路线 · 点桌子选中编辑',
+      pin: '标点模式：在画布任意位置点击，即可输入点位名并选择朝向角度保存',
+      zone: '画桌子模式：拖空白框出新桌子；点已有桌子可拖动平移、拖拽四角自由调大小',
+    };
+    $('canvasHint').textContent = hints[tool];
+    renderMap();
+  }
+  $('canvasToolSeg').querySelectorAll('button').forEach(b => b.onclick = () => setCanvasTool(b.dataset.tool));
+
+  function openPinCreator(sx, sy, wx, wy, presetName='', presetYaw=null) {
+    const defYaw = presetYaw != null ? Math.round(presetYaw) : Math.round((navPose[2] || 0) * 180 / Math.PI);
+    showPopover(sx, sy, `
+      <h4>${presetName ? `编辑点位「${esc(presetName)}」` : '画布新增点位'}</h4>
+      <div class="muted num" style="margin-bottom:6px">坐标：X ${wx.toFixed(2)}m, Y ${wy.toFixed(2)}m</div>
+      <input id="popName" type="text" placeholder="点位名称" value="${esc(presetName)}" maxlength="80">
+      <div class="muted" style="margin-top:8px">车头朝向（°）</div>
+      <div class="yaw-chips">
+        <button type="button" data-y="0">0° 前</button>
+        <button type="button" data-y="90">90° 左</button>
+        <button type="button" data-y="-90">-90° 右</button>
+        <button type="button" data-y="180">180° 后</button>
+      </div>
+      <input id="popYaw" class="num" type="number" step="1" min="-180" max="180" value="${defYaw}">
+      <div class="row" style="margin-top:10px;justify-content:flex-end">
+        <button type="button" class="btn sm" id="popCancel">取消</button>
+        <button type="button" class="btn sm primary" id="popSave">保存</button>
+      </div>`);
+    const updateYawActive = () => {
+      const cur = Number($('popYaw').value);
+      $('mapPopover').querySelectorAll('[data-y]').forEach(b => b.classList.toggle('active', Number(b.dataset.y) === cur));
+    };
+    $('mapPopover').querySelectorAll('[data-y]').forEach(b => b.onclick = () => { $('popYaw').value = b.dataset.y; updateYawActive(); });
+    $('popYaw').oninput = updateYawActive;
+    updateYawActive();
+    $('popCancel').onclick = closePopover;
+    $('popSave').onclick = async () => {
+      const name = $('popName').value.trim(), yaw = Number($('popYaw').value || 0);
+      if (!name) { $('popName').focus(); return; }
+      try {
+        if (presetName && presetName !== name) await renamePlace(presetName, name);
+        await savePlaceAt(name, wx, wy, yaw);
+        closePopover();
+      } catch (e) { pushLog('保存点位', false, [], e.message); }
+    };
+    $('popName').focus();
+  }
+  function openPinActions(name, sx, sy) {
+    const p = places[name];
+    if (!p) return;
+    const deg = (Number(p.yaw_rad || 0) * 180 / Math.PI).toFixed(1);
+    showPopover(sx, sy, `
+      <h4>${esc(name)}</h4>
+      <div class="muted num" style="margin-bottom:8px">(${Number(p.x).toFixed(2)}m, ${Number(p.y).toFixed(2)}m, ${deg}°)</div>
+      <div class="row" style="flex-wrap:wrap;gap:6px">
+        <button type="button" class="btn sm primary" id="paGo">前往 go_to</button>
+        <button type="button" class="btn sm" id="paRoute">+ 加入路线</button>
+        <button type="button" class="btn sm" id="paEdit">改名 / 朝向</button>
+        <button type="button" class="btn sm" id="paUpd">用当前位置更新</button>
+        <button type="button" class="btn sm danger" id="paDel">删除</button>
+        <button type="button" class="btn sm" id="paClose">关闭</button>
+      </div>`);
+    $('paGo').onclick = () => { closePopover(); sendGoTo({station: name}, `前往 ${name}`); };
+    $('paRoute').onclick = () => { addToDraft(name); switchSubTab('route'); closePopover(); };
+    $('paEdit').onclick = () => openPinCreator(sx, sy, Number(p.x), Number(p.y), name, Number(p.yaw_rad || 0) * 180 / Math.PI);
+    $('paUpd').onclick = () => { closePopover(); savePlaceHere(name).catch(e => pushLog('更新点位', false, [], e.message)); };
+    $('paDel').onclick = () => { if (confirm(`确定删除点位「${name}」？`)) { closePopover(); deletePlace(name).catch(e => pushLog('删除失败', false, [], e.message)); } };
+    $('paClose').onclick = closePopover;
+  }
+  function openZoneActions(z, sx, sy) {
+    showPopover(sx, sy, `
+      <h4>${esc(z.name)}</h4>
+      <div class="muted num" style="margin-bottom:8px">宽 ${(z.y2 - z.y1).toFixed(2)}m × 长 ${(z.x2 - z.x1).toFixed(2)}m（可拖动平移或拖四角缩放）</div>
+      <input id="znName" type="text" value="${esc(z.name)}" maxlength="80">
+      <div class="row" style="margin-top:8px;justify-content:space-between">
+        <button type="button" class="btn sm danger" id="znDel">删除</button>
+        <div class="row" style="gap:6px"><button type="button" class="btn sm" id="znClose">关闭</button><button type="button" class="btn sm primary" id="znSave">保存名称</button></div>
+      </div>`);
+    $('znClose').onclick = closePopover;
+    $('znSave').onclick = async () => {
+      const name = $('znName').value.trim() || z.name;
+      await persistZone({...z, name});
+      closePopover();
+    };
+    $('znDel').onclick = async () => {
+      try {
+        const res = await fetch('/api/nav/zones', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'delete', id:z.id})});
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        selectedZoneId = null;
+        closePopover();
+        pushLog(`删除区域 ${z.name}`, true, [], '已删除');
+        await refreshNavScene();
+      } catch (e) { pushLog('删除区域', false, [], e.message); }
+    };
+  }
+  async function persistZone(z) {
+    const res = await fetch('/api/nav/zones', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'save', id:z.id, name:z.name, x1:z.x1, y1:z.y1, x2:z.x2, y2:z.y2}),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || '保存区域失败');
+    await refreshNavScene();
+  }
+
+  let drag = null, dragZonePreview = null;
+  function svgPt(e) {
+    const rect = $('mapSvg').getBoundingClientRect();
+    return [(e.clientX - rect.left) * (SVG_W / rect.width), (e.clientY - rect.top) * (SVG_H / rect.height)];
+  }
+  $('mapSvg').addEventListener('wheel', e => {
+    e.preventDefault();
+    const [sx, sy] = svgPt(e), [wx, wy] = s2w(sx, sy);
+    view.ppm = Math.max(18, Math.min(450, view.ppm * (e.deltaY < 0 ? 1.15 : 0.87)));
+    const [nx, ny] = s2w(sx, sy);
+    view.cx += wx - nx; view.cy += wy - ny;
+    renderMap();
+  }, {passive: false});
+
+  $('mapSvg').addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const [sx, sy] = svgPt(e);
+    const handle = e.target.closest('.zone-handle');
+    if (handle) {
+      const z = zones.find(item => item.id === handle.dataset.zid);
+      if (z) {
+        drag = {type:'resize-zone', z: {...z}, corner: handle.dataset.corner, sx, sy, moved:false};
+        $('mapSvg').setPointerCapture(e.pointerId);
+      }
+      return;
+    }
+    const pin = e.target.closest('.pin-g');
+    if (pin && canvasTool !== 'zone') {
+      openPinActions(pin.dataset.pin, sx, sy);
+      return;
+    }
+    const zoneEl = e.target.closest('.zone-g');
+    if (zoneEl && canvasTool !== 'pin') {
+      const z = zones.find(item => item.id === zoneEl.dataset.zid);
+      if (z) {
+        selectedZoneId = z.id;
+        renderMap();
+        drag = {type:'move-zone', z: {...z}, orig: {...z}, startW: s2w(sx, sy), sx, sy, moved:false};
+        $('mapSvg').setPointerCapture(e.pointerId);
+      }
+      return;
+    }
+    closePopover();
+    if (canvasTool === 'pin') {
+      const [wx, wy] = s2w(sx, sy);
+      openPinCreator(sx, sy, wx, wy);
+      return;
+    }
+    if (canvasTool === 'zone') {
+      selectedZoneId = null;
+      drag = {type:'new-zone', sx, sy, startW: s2w(sx, sy), moved:false};
+      $('mapSvg').setPointerCapture(e.pointerId);
+      return;
+    }
+    selectedZoneId = null;
+    drag = {type:'pan', sx, sy, origCx: view.cx, origCy: view.cy};
+    $('mapSvg').setPointerCapture(e.pointerId);
+    renderMap();
+  });
+
+  $('mapSvg').addEventListener('pointermove', e => {
+    if (!drag) return;
+    const [sx, sy] = svgPt(e);
+    if (Math.hypot(sx - drag.sx, sy - drag.sy) > 4) drag.moved = true;
+    if (drag.type === 'pan') {
+      view.cy = drag.origCy + (sx - drag.sx) / view.ppm;
+      view.cx = drag.origCx + (sy - drag.sy) / view.ppm;
+      renderMap();
+    } else if (drag.type === 'new-zone') {
+      dragZonePreview = {rx: Math.min(drag.sx, sx), ry: Math.min(drag.sy, sy), rw: Math.abs(sx - drag.sx), rh: Math.abs(sy - drag.sy)};
+      renderMap();
+    } else if (drag.type === 'move-zone') {
+      const [wx, wy] = s2w(sx, sy), dx = wx - drag.startW[0], dy = wy - drag.startW[1];
+      const target = zones.find(item => item.id === drag.z.id);
+      if (target) {
+        target.x1 = drag.orig.x1 + dx; target.x2 = drag.orig.x2 + dx;
+        target.y1 = drag.orig.y1 + dy; target.y2 = drag.orig.y2 + dy;
+        renderMap();
+      }
+    } else if (drag.type === 'resize-zone') {
+      const [wx, wy] = s2w(sx, sy);
+      const target = zones.find(item => item.id === drag.z.id);
+      if (target) {
+        // nw=(x2,y2), ne=(x2,y1), sw=(x1,y2), se=(x1,y1)
+        const c = drag.corner;
+        if (c.includes('n')) target.x2 = Math.max(target.x1 + 0.08, wx);
+        if (c.includes('s')) target.x1 = Math.min(target.x2 - 0.08, wx);
+        if (c.includes('w')) target.y2 = Math.max(target.y1 + 0.08, wy);
+        if (c.includes('e')) target.y1 = Math.min(target.y2 - 0.08, wy);
+        renderMap();
+      }
+    }
+  });
+
+  $('mapSvg').addEventListener('pointerup', async e => {
+    if (!drag) return;
+    const cur = drag; drag = null;
+    const [sx, sy] = svgPt(e);
+    if (cur.type === 'new-zone') {
+      dragZonePreview = null;
+      const [wx2, wy2] = s2w(sx, sy);
+      const [wx1, wy1] = cur.startW;
+      if (Math.abs(wx2 - wx1) >= 0.08 && Math.abs(wy2 - wy1) >= 0.08) {
+        const name = prompt('请输入该桌子 / 障碍区域名称：', '咖啡制作桌');
+        if (name && name.trim()) {
+          try { await persistZone({name: name.trim(), x1: wx1, y1: wy1, x2: wx2, y2: wy2}); }
+          catch (err) { pushLog('新建桌子', false, [], err.message); }
+        }
+      }
+      renderMap();
+    } else if (cur.type === 'move-zone') {
+      const z = zones.find(item => item.id === cur.z.id);
+      if (z && cur.moved) {
+        try { await persistZone(z); } catch (err) { pushLog('移动桌子', false, [], err.message); }
+      } else if (z) {
+        openZoneActions(z, sx, sy);
+      }
+    } else if (cur.type === 'resize-zone') {
+      const z = zones.find(item => item.id === cur.z.id);
+      if (z && cur.moved) {
+        try { await persistZone(z); } catch (err) { pushLog('缩放桌子', false, [], err.message); }
+      }
+    }
+  });
+  $('mapSvg').addEventListener('pointercancel', () => { drag = null; dragZonePreview = null; renderMap(); });
+
+  // -------------------- 启动初始化 --------------------
+  updateStepLabels();
   refreshRunState();
   setInterval(refreshRunState, 1000);
-  setInterval(() => { if (activeTab === 'nav') refreshNavStatus(); }, 1500);
   fetch('/api/meta').then(async r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(meta => {
     navigationEnabled = meta.runtime?.navigation_enabled !== false;
     $('sceneMode').hidden = false;
     $('sceneMode').textContent = navigationEnabled ? '多点位导航' : '单桌制作';
-    drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name,name}));
+    drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name, name}));
     if (!drinks.length) throw new Error('没有饮品配置');
     const subMap = {latte:'意式浓缩 · 鲜奶融合', americano:'经典意式 · 清爽醇厚'};
     $('menuGrid').innerHTML = drinks.map(d =>
-      `<button type="button" class="menu-card" data-id="${esc(d.id)}" aria-pressed="false"><span class="cup-art" aria-hidden="true">${drinkSvg(d.id)}</span><span><strong>${esc(d.name)}</strong><span class="sub">${esc(subMap[d.id] || '现磨现制')}</span></span></button>`
+      `<button type="button" class="drink-card" data-id="${esc(d.id)}" aria-pressed="false"><span class="check">✓</span>${drinkSvg(d.id)}<strong>${esc(d.name)}</strong><span class="muted">${esc(subMap[d.id] || '现磨现制')}</span></button>`
     ).join('');
-    document.querySelectorAll('.menu-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
+    document.querySelectorAll('.drink-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
     applyDrink(drinks[0].id);
     menuReady = true;
-    controls();
-  }).catch(e => { $('orderSummary').textContent = '菜单加载失败，请刷新页面。' + e.message; });
+    syncControls();
+  }).catch(e => { $('orderSummary').textContent = '菜单加载失败，请刷新页面：' + e.message; });
 </script>
 </body>
 </html>

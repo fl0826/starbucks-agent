@@ -16,7 +16,7 @@ from .mapping import (
     RosLaserScanProvider,
     Scan2D,
 )
-from .places import WaypointStore
+from .places import RouteStore, WaypointStore, ZoneStore
 from .visual_localization import VisualRelocalizer
 
 __all__ = [
@@ -33,5 +33,7 @@ __all__ = [
     "RosLaserScanProvider",
     "Scan2D",
     "WaypointStore",
+    "RouteStore",
+    "ZoneStore",
     "VisualRelocalizer",
 ]

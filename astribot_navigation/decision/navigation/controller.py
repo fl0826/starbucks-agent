@@ -188,6 +188,45 @@ class Navigator:
         with self._lock:
             return self._active
 
+    def _speed_dict_locked(self) -> dict[str, float]:
+        return {
+            "linear_mps": round(self.max_linear_speed_mps, 4),
+            "angular_deg_s": round(math.degrees(self.max_angular_speed_rps), 2),
+        }
+
+    def speed(self) -> dict[str, float]:
+        with self._lock:
+            return self._speed_dict_locked()
+
+    def set_speed(
+        self,
+        *,
+        linear_mps: Optional[float] = None,
+        angular_deg_s: Optional[float] = None,
+    ) -> dict[str, float]:
+        with self._lock:
+            if self._active:
+                raise RuntimeError("cannot change speed while navigation is active")
+            new_lin = self.max_linear_speed_mps
+            new_ang = self.max_angular_speed_rps
+            if linear_mps is not None:
+                if isinstance(linear_mps, bool):
+                    raise ValueError("linear_mps must be a number")
+                val = float(linear_mps)
+                if not math.isfinite(val) or not (0.03 <= val <= 0.30):
+                    raise ValueError("linear_mps must be within [0.03, 0.30] m/s")
+                new_lin = val
+            if angular_deg_s is not None:
+                if isinstance(angular_deg_s, bool):
+                    raise ValueError("angular_deg_s must be a number")
+                val = float(angular_deg_s)
+                if not math.isfinite(val) or not (3.0 <= val <= 30.0):
+                    raise ValueError("angular_deg_s must be within [3.0, 30.0] deg/s")
+                new_ang = math.radians(val)
+            self.max_linear_speed_mps = new_lin
+            self.max_angular_speed_rps = new_ang
+            return self._speed_dict_locked()
+
     def status(self) -> dict[str, Any]:
         pose = self.backend.get_pose()
         with self._lock:
@@ -199,6 +238,7 @@ class Navigator:
                     "y": self._last_goal.y,
                     "yaw_rad": self._last_goal.yaw,
                 },
+                "speed": self._speed_dict_locked(),
                 "last_result": self._last_result,
                 "last_error": self._last_error,
                 "dry_run": bool(self.backend.is_dry_run),

@@ -31,7 +31,7 @@ from decision.navigation.controller import (  # noqa: E402
     Pose2D,
 )
 from decision.navigation.exploration import ExplorationController  # noqa: E402
-from decision.navigation.http_api import NavigationApi  # noqa: E402
+from decision.navigation.http_api import CAPABILITIES, NavigationApi  # noqa: E402
 from decision.navigation.mapping import (  # noqa: E402
     MapBuilder,
     MappingSession,
@@ -112,6 +112,13 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        if not isinstance(payload, dict):
+            raise TypeError("JSON body must be an object")
+        return payload
+
     def do_GET(self) -> None:
         if self.path in ("/", "/index.html"):
             data = INDEX_HTML.encode("utf-8")
@@ -129,6 +136,15 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/places":
             self._reply(200, self.places.list())
+            return
+        if self.path == "/routes":
+            self._reply(200, self.navigation_api.routes.list())
+            return
+        if self.path == "/zones":
+            self._reply(200, self.navigation_api.zones.list())
+            return
+        if self.path == "/scene":
+            self._reply(200, self.navigation_api.scene_snapshot())
             return
         if self.path == "/exploration/status":
             self._reply(200, self.exploration.status())
@@ -170,7 +186,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
                 "request_id": "",
                 "error": str(exc),
                 "meta": {
-                    "capabilities": ["go_to", "move_relative", "cancel"],
+                    "capabilities": list(CAPABILITIES),
                     "dry_run": bool(getattr(self.navigator.backend, "is_dry_run", False)),
                     "last_result": "error",
                 },
@@ -185,10 +201,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
         if self.path in ("/go_to", "/move_relative", "/cancel"):
             req_id = ""
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length) or b"{}")
-                if not isinstance(payload, dict):
-                    raise TypeError("JSON body must be an object")
+                payload = self._read_json()
                 req_id = str(payload.get("request_id") or "").strip()
                 if self.path == "/go_to":
                     result = self.navigation_api.go_to(payload)
@@ -206,32 +219,100 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._reply(500, {"ok": False, "request_id": req_id, "error": str(exc)})
             return
+        if self.path in ("/origin/set", "/origin/reset"):
+            try:
+                res = (
+                    self.navigation_api.set_origin()
+                    if self.path == "/origin/set"
+                    else self.navigation_api.reset_origin()
+                )
+                self._reply(200, res)
+            except RuntimeError as exc:
+                self._reply(409, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._reply(500, {"ok": False, "error": str(exc)})
+            return
+        if self.path == "/speed":
+            try:
+                self._reply(200, self.navigation_api.set_speed(self._read_json()))
+            except RuntimeError as exc:
+                self._reply(409, {"ok": False, "error": str(exc)})
+            except (KeyError, TypeError, ValueError) as exc:
+                self._reply(400, {"ok": False, "error": str(exc)})
+            return
         if self.path == "/places/save":
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length))
-                pose = self.navigator.backend.get_pose()
-                value = self.places.save(payload["name"], pose)
-                self._reply(200, {"name": str(payload["name"]).strip(), "pose": value})
+                payload = self._read_json()
+                self._reply(200, self.navigation_api.save_current_place(payload["name"]))
             except (KeyError, TypeError, ValueError) as exc:
                 self._reply(400, {"error": str(exc)})
             return
         if self.path == "/places/save-at":
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length))
-                pose = Pose2D(float(payload["x"]), float(payload["y"]), float(payload.get("yaw_rad", 0.0)))
-                value = self.places.save(payload["name"], pose)
-                self._reply(200, {"name": str(payload["name"]).strip(), "pose": value})
+                payload = self._read_json()
+                self._reply(200, self.navigation_api.save_place_at(
+                    payload["name"],
+                    float(payload["x"]),
+                    float(payload["y"]),
+                    float(payload.get("yaw_rad", 0.0)),
+                ))
+            except (KeyError, TypeError, ValueError) as exc:
+                self._reply(400, {"error": str(exc)})
+            return
+        if self.path == "/places/rename":
+            try:
+                payload = self._read_json()
+                self._reply(200, self.navigation_api.rename_place(payload["old_name"], payload["new_name"]))
             except (KeyError, TypeError, ValueError) as exc:
                 self._reply(400, {"error": str(exc)})
             return
         if self.path == "/places/delete":
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length))
-                self.places.delete(payload["name"])
+                payload = self._read_json()
+                self.navigation_api.delete_place(payload["name"])
                 self._reply(200, self.places.list())
+            except (KeyError, TypeError, ValueError) as exc:
+                self._reply(400, {"error": str(exc)})
+            return
+        if self.path == "/routes/save":
+            try:
+                payload = self._read_json()
+                saved = self.navigation_api.routes.save(
+                    payload["waypoints"],
+                    name=str(payload.get("name") or ""),
+                    bidirectional=bool(payload.get("bidirectional", True)),
+                    route_id=payload.get("id"),
+                )
+                self._reply(200, saved)
+            except (KeyError, TypeError, ValueError) as exc:
+                self._reply(400, {"error": str(exc)})
+            return
+        if self.path == "/routes/delete":
+            try:
+                payload = self._read_json()
+                self._reply(200, self.navigation_api.routes.delete(payload["id"]))
+            except (KeyError, TypeError, ValueError) as exc:
+                self._reply(400, {"error": str(exc)})
+            return
+        if self.path == "/zones/save":
+            try:
+                payload = self._read_json()
+                saved = self.navigation_api.zones.save(
+                    str(payload.get("name") or "障碍区域"),
+                    float(payload["x1"]),
+                    float(payload["y1"]),
+                    float(payload["x2"]),
+                    float(payload["y2"]),
+                    zone_id=payload.get("id"),
+                )
+                self._reply(200, saved)
+            except (KeyError, TypeError, ValueError) as exc:
+                self._reply(400, {"error": str(exc)})
+            return
+        if self.path == "/zones/delete":
+            try:
+                payload = self._read_json()
+                self._reply(200, self.navigation_api.zones.delete(payload["id"]))
             except (KeyError, TypeError, ValueError) as exc:
                 self._reply(400, {"error": str(exc)})
             return

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from decision.navigation.controller import DryRunBackend, Navigator, Pose2D
 from decision.navigation.exploration import ExplorationController
-from decision.navigation.http_api import NavigationApi
+from decision.navigation.http_api import CAPABILITIES, NavigationApi
 from decision.navigation.mapping import MappingSession, NullScanProvider
 from decision.navigation.places import WaypointStore
 from decision.navigation.visual_localization import VisualRelocalizer
@@ -109,7 +109,7 @@ class NavigationApiTest(unittest.TestCase):
         self.assertIsNone(initial_status["error"])
         self.assertEqual(
             initial_status["meta"]["capabilities"],
-            ["go_to", "move_relative", "cancel"],
+            CAPABILITIES,
         )
 
         initial_loc = api.location()
@@ -321,7 +321,7 @@ class NavigationApiTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body["state"], "ready")
         self.assertIsInstance(body["pose"], list)
-        self.assertEqual(body["meta"]["capabilities"], ["go_to", "move_relative", "cancel"])
+        self.assertEqual(body["meta"]["capabilities"], CAPABILITIES)
 
         code, body = _dispatch_http(handler_cls, "POST", "/go_to", {
             "station": "咖啡机旁",
@@ -464,6 +464,211 @@ class NavigationApiTest(unittest.TestCase):
         next_move = api2.go_to({"station": "咖啡机旁", "request_id": "nav-c2", "timeout_s": 5.0})
         self.assertTrue(next_move["ok"])
         self.assertEqual(next_move["station"], "咖啡机旁")
+
+    def test_soft_origin_calibration_and_reset_roundtrip(self):
+        backend = DryRunBackend(Pose2D(1.0, -0.5, math.pi / 2))
+        api, handler_cls, _, _ = self.make_env(backend)
+
+        # Default startup never reuses stale offsets
+        self.assertFalse(api.status()["meta"]["origin_calibrated"])
+        self.assertAlmostEqual(api.location()["pose"][0], 1.0, places=5)
+
+        code, origin = _dispatch_http(handler_cls, "POST", "/origin/set", {})
+        self.assertEqual(code, 200)
+        self.assertTrue(origin["calibrated"])
+        self.assertAlmostEqual(origin["pose"][0], 0.0, places=5)
+        self.assertAlmostEqual(origin["pose"][1], 0.0, places=5)
+        self.assertAlmostEqual(origin["pose"][2], 0.0, places=5)
+        self.assertTrue(api.status()["meta"]["origin_calibrated"])
+
+        # Save A at logical origin and B at logical (0.3, 0.2, 45 deg)
+        code, saved_a = _dispatch_http(handler_cls, "POST", "/places/save", {"name": "A"})
+        self.assertEqual(code, 200)
+        self.assertAlmostEqual(saved_a["pose"]["x"], 0.0, places=5)
+
+        code, _ = _dispatch_http(
+            handler_cls,
+            "POST",
+            "/places/save-at",
+            {"name": "B", "x": 0.3, "y": 0.2, "yaw_rad": math.radians(45.0)},
+        )
+        self.assertEqual(code, 200)
+
+        res_b = api.go_to({"station": "B", "request_id": "orig-b"})
+        self.assertTrue(res_b["ok"])
+        self.assertAlmostEqual(res_b["pose"][0], 0.3, places=4)
+        self.assertAlmostEqual(res_b["pose"][1], 0.2, places=4)
+        self.assertAlmostEqual(res_b["pose"][2], math.radians(45.0), places=4)
+
+        # Relative nudge moves accurately in logical frame too
+        nudge = api.move_relative({"forward_m": 0.10, "left_m": 0.0, "turn_deg": 0.0})
+        self.assertTrue(nudge["ok"])
+        self.assertAlmostEqual(nudge["pose"][0], 0.3 + 0.10 * math.cos(math.radians(45.0)), places=4)
+        self.assertAlmostEqual(nudge["pose"][1], 0.2 + 0.10 * math.sin(math.radians(45.0)), places=4)
+
+        # Return to A restores logical (0,0,0) and exact original raw pose
+        res_a = api.go_to({"station": "A", "request_id": "orig-a"})
+        self.assertTrue(res_a["ok"])
+        self.assertAlmostEqual(res_a["pose"][0], 0.0, places=4)
+        self.assertAlmostEqual(res_a["pose"][1], 0.0, places=4)
+        self.assertAlmostEqual(res_a["pose"][2], 0.0, places=4)
+        self.assertAlmostEqual(backend.pose.x, 1.0, places=4)
+        self.assertAlmostEqual(backend.pose.y, -0.5, places=4)
+        self.assertAlmostEqual(backend.pose.yaw, math.pi / 2, places=4)
+
+        code, reset = _dispatch_http(handler_cls, "POST", "/origin/reset", {})
+        self.assertEqual(code, 200)
+        self.assertFalse(reset["calibrated"])
+        self.assertAlmostEqual(reset["pose"][0], 1.0, places=4)
+
+    def test_dynamic_speed_bounds_and_busy_lock(self):
+        slow = SlowBackend(delay_s=0.015)
+        api, handler_cls, _, _ = self.make_env(slow)
+
+        st_code, st_body = _dispatch_http(handler_cls, "GET", "/status")
+        self.assertEqual(st_code, 200)
+        self.assertAlmostEqual(st_body["meta"]["speed"]["linear_mps"], 0.15, places=4)
+        self.assertAlmostEqual(st_body["meta"]["speed"]["angular_deg_s"], 15.0, places=4)
+
+        code, body = _dispatch_http(
+            handler_cls, "POST", "/speed", {"linear_mps": 0.08, "angular_deg_s": 8.0}
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+        self.assertAlmostEqual(body["speed"]["linear_mps"], 0.08, places=4)
+        self.assertAlmostEqual(body["speed"]["angular_deg_s"], 8.0, places=4)
+
+        for bad in (
+            {"linear_mps": 0.01},
+            {"linear_mps": 0.50},
+            {"angular_deg_s": 1.0},
+            {"angular_deg_s": 40.0},
+        ):
+            bad_code, bad_body = _dispatch_http(handler_cls, "POST", "/speed", bad)
+            self.assertEqual(bad_code, 400)
+            self.assertFalse(bad_body["ok"])
+
+        # Changing speed while moving is rejected with 409
+        t = threading.Thread(
+            target=lambda: api.go_to({"station": "出杯口", "request_id": "spd-busy"})
+        )
+        t.start()
+        try:
+            self.assertTrue(slow.started_motion.wait(2.0))
+            busy_code, busy_body = _dispatch_http(
+                handler_cls, "POST", "/speed", {"linear_mps": 0.10}
+            )
+            self.assertEqual(busy_code, 409)
+            self.assertFalse(busy_body["ok"])
+        finally:
+            api.cancel({"request_id": "spd-busy"})
+            t.join(timeout=3.0)
+
+    def test_polyline_go_to_explicit_saved_route_and_midroute_cancel(self):
+        api, handler_cls, _, places = self.make_env(DryRunBackend())
+        places.save("A", Pose2D(0.0, 0.0, 0.0))
+        places.save("B", Pose2D(0.3, 0.0, 0.0))
+        places.save("C", Pose2D(0.3, 0.3, math.pi / 2))
+
+        code, saved_rt = _dispatch_http(
+            handler_cls,
+            "POST",
+            "/routes/save",
+            {"name": "取杯到出杯", "waypoints": ["A", "B", "C"], "bidirectional": True},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(saved_rt["waypoints"], ["A", "B", "C"])
+
+        # Explicit polyline waypoints from A -> B -> C
+        res_explicit = api.go_to({"station": "C", "waypoints": ["A", "B", "C"], "request_id": "poly-1"})
+        self.assertTrue(res_explicit["ok"])
+        self.assertEqual(res_explicit["station"], "C")
+        self.assertEqual(res_explicit["route"], ["B", "C"])
+        self.assertEqual(res_explicit["completed_waypoints"], ["B", "C"])
+        self.assertAlmostEqual(res_explicit["pose"][0], 0.3, places=4)
+        self.assertAlmostEqual(res_explicit["pose"][1], 0.3, places=4)
+        self.assertAlmostEqual(res_explicit["pose"][2], math.pi / 2, places=4)
+
+        # Standing at C, plain go_to("A") auto-matches reverse bidirectional route C -> B -> A
+        res_rev = api.go_to({"station": "A", "request_id": "poly-rev"})
+        self.assertTrue(res_rev["ok"])
+        self.assertEqual(res_rev["station"], "A")
+        self.assertEqual(res_rev["route"], ["B", "A"])
+        self.assertEqual(res_rev["completed_waypoints"], ["B", "A"])
+        self.assertAlmostEqual(res_rev["pose"][2], 0.0, places=4)
+
+        # Standing off-route does not falsely trigger A -> B -> C
+        api.navigator.backend.pose = Pose2D(0.6, 0.6, 0.0)
+        api._current_station = ""
+        res_direct = api.go_to({"station": "C", "request_id": "poly-direct"})
+        self.assertTrue(res_direct["ok"])
+        self.assertEqual(res_direct["route"], ["C"])
+
+        # Mid-route cancel immediately stops and aborts remaining segments
+        slow = SlowBackend(delay_s=0.015)
+        slow_api, _, _, slow_places = self.make_env(slow)
+        slow_places.save("A", Pose2D(0.0, 0.0, 0.0))
+        slow_places.save("B", Pose2D(0.5, 0.0, 0.0))
+        slow_places.save("C", Pose2D(0.5, 0.5, 0.0))
+        box: dict = {}
+        t = threading.Thread(
+            target=lambda: box.__setitem__(
+                "res",
+                slow_api.go_to({"station": "C", "waypoints": ["B", "C"], "request_id": "poly-cancel"}),
+            )
+        )
+        t.start()
+        self.assertTrue(slow.started_motion.wait(2.0))
+        self.assertTrue(slow_api.cancel({"request_id": "poly-cancel"})["ok"])
+        t.join(timeout=3.0)
+        self.assertFalse(box["res"]["ok"])
+        self.assertEqual(box["res"]["error"], "cancelled")
+        self.assertLess(len(box["res"]["completed_waypoints"]), 2)
+
+    def test_http_handler_scene_places_routes_zones_endpoints(self):
+        _, handler_cls, _, _ = self.make_env(DryRunBackend())
+
+        code, _ = _dispatch_http(handler_cls, "POST", "/places/save-at", {"name": "点1", "x": 0.5, "y": 0.0, "yaw_rad": 0.0})
+        self.assertEqual(code, 200)
+        code, _ = _dispatch_http(handler_cls, "POST", "/places/save-at", {"name": "点2", "x": 0.5, "y": 0.5, "yaw_rad": 1.57})
+        self.assertEqual(code, 200)
+        code, rt = _dispatch_http(handler_cls, "POST", "/routes/save", {"waypoints": ["点1", "点2"]})
+        self.assertEqual(code, 200)
+
+        code, renamed = _dispatch_http(handler_cls, "POST", "/places/rename", {"old_name": "点1", "new_name": "取杯点"})
+        self.assertEqual(code, 200)
+        self.assertEqual(renamed["name"], "取杯点")
+
+        code, zone = _dispatch_http(
+            handler_cls,
+            "POST",
+            "/zones/save",
+            {"name": "咖啡桌", "x1": 0.1, "y1": -0.4, "x2": 1.1, "y2": 0.4},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(zone["name"], "咖啡桌")
+
+        code, scene = _dispatch_http(handler_cls, "GET", "/scene")
+        self.assertEqual(code, 200)
+        self.assertTrue(scene["ok"])
+        self.assertIn("取杯点", scene["places"])
+        self.assertEqual(scene["routes"][0]["waypoints"], ["取杯点", "点2"])
+        self.assertEqual(len(scene["zones"]), 1)
+
+        code, _ = _dispatch_http(handler_cls, "POST", "/places/delete", {"name": "取杯点"})
+        self.assertEqual(code, 200)
+        code, scene_after_del = _dispatch_http(handler_cls, "GET", "/scene")
+        self.assertEqual(code, 200)
+        self.assertNotIn("取杯点", scene_after_del["places"])
+        self.assertEqual(scene_after_del["routes"], [])
+
+        code, _ = _dispatch_http(handler_cls, "POST", "/zones/delete", {"id": zone["id"]})
+        self.assertEqual(code, 200)
+        code, _ = _dispatch_http(handler_cls, "POST", "/routes/delete", {"id": rt["id"]})
+        self.assertEqual(code, 200)
+        code, scene2 = _dispatch_http(handler_cls, "GET", "/scene")
+        self.assertEqual(code, 200)
+        self.assertEqual(scene2["zones"], [])
 
 
 if __name__ == "__main__":

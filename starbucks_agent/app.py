@@ -19,6 +19,8 @@ from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+import urllib.error
+import urllib.request
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -335,9 +337,15 @@ class Handler(BaseHTTPRequestHandler):
                 "pose": list(loc.pose) if loc and loc.pose else [],
                 "request_id": st.request_id,
                 "dry_run": bool(st.meta.get("dry_run", False)),
+                "origin_calibrated": bool(st.meta.get("origin_calibrated", False)),
+                "speed": st.meta.get("speed") or {},
                 "capabilities": list(st.meta.get("capabilities", [])),
                 "error": st.error or (loc.error if loc and not loc.ok else None),
             })
+            return
+        if self.path == "/api/nav/scene":
+            code, data = self._nav_proxy("GET", "/scene", timeout_s=2.0)
+            self._json(code, data)
             return
         if self.path in {"/", "/index.html"}:
             body = (WEB_DIR / "index.html").read_bytes()
@@ -348,6 +356,41 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         self._json(404, {"error": "not_found"})
+
+    def _nav_proxy(self, method: str, path: str, payload: dict[str, Any] | None = None,
+                   *, timeout_s: float | None = None) -> tuple[int, dict[str, Any]]:
+        """将网页导航控制请求薄转发至 services.nav.url，不泄露堆栈。"""
+        cfg = self.config()
+        url = cfg.endpoints.nav.rstrip("/") + path
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with clients.open_robot_url(req, timeout=timeout_s or cfg.timeout_s) as resp:
+                parsed = json.loads(resp.read().decode("utf-8") or "{}")
+                return resp.status, (parsed if isinstance(parsed, dict) else {"ok": True, "data": parsed})
+        except urllib.error.HTTPError as exc:
+            try:
+                parsed = json.loads(exc.read().decode("utf-8", errors="replace") or "{}")
+                if isinstance(parsed, dict):
+                    return exc.code, parsed
+            except ValueError:
+                pass
+            return exc.code, {"ok": False, "error": f"http_{exc.code}"}
+        except (OSError, ValueError, TypeError) as exc:
+            return 503, {"ok": False, "error": f"导航服务不可用（{type(exc).__name__}）"}
+
+    @staticmethod
+    def _nav_timeout(body: dict[str, Any], fallback_s: float) -> float:
+        req_timeout = body.get("timeout_s")
+        if (
+            isinstance(req_timeout, (int, float))
+            and not isinstance(req_timeout, bool)
+            and math.isfinite(float(req_timeout))
+            and float(req_timeout) > 0
+        ):
+            return float(req_timeout)
+        return fallback_s
 
     def _read_json(self, *, strict: bool = True) -> dict[str, Any]:
         """读取并解析 POST JSON 请求体；strict=False 时解析失败返回空字典。"""
@@ -403,14 +446,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not any(vals.values()):
                     raise ValueError("位移与转向不能全为 0")
                 cfg = self.config()
-                req_timeout = body.get("timeout_s")
-                valid_timeout = (
-                    isinstance(req_timeout, (int, float))
-                    and not isinstance(req_timeout, bool)
-                    and math.isfinite(float(req_timeout))
-                    and float(req_timeout) > 0
-                )
-                timeout_s = float(req_timeout) if valid_timeout else max(cfg.nav_timeout_s, 15.0)
+                timeout_s = self._nav_timeout(body, max(cfg.nav_timeout_s, 30.0))
             except ValueError as exc:
                 self._json(400, {"ok": False, "error": str(exc)})
                 return
@@ -431,6 +467,88 @@ class Handler(BaseHTTPRequestHandler):
                 "latency_ms": round(res.latency_ms, 1),
                 "error": res.error,
             })
+            return
+        if self.path == "/api/nav/origin":
+            if cls.run_lock.locked():
+                self._json(409, {"ok": False, "error": "订单制作中，禁止修改坐标系原点"})
+                return
+            try:
+                body = self._read_json(strict=False)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            action = str(body.get("action") or "set").strip().lower()
+            target = "/origin/reset" if action == "reset" else "/origin/set"
+            code, data = self._nav_proxy("POST", target, {}, timeout_s=4.0)
+            self._json(code, data)
+            return
+        if self.path == "/api/nav/speed":
+            if cls.run_lock.locked():
+                self._json(409, {"ok": False, "error": "订单制作中，禁止调节底盘速度"})
+                return
+            try:
+                body = self._read_json(strict=True)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            code, data = self._nav_proxy("POST", "/speed", body, timeout_s=4.0)
+            self._json(code, data)
+            return
+        if self.path == "/api/nav/places":
+            try:
+                body = self._read_json(strict=True)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            action = str(body.get("action") or "save").strip().lower()
+            route_map = {
+                "save": "/places/save",
+                "save_at": "/places/save-at",
+                "rename": "/places/rename",
+                "delete": "/places/delete",
+            }
+            if action not in route_map:
+                self._json(400, {"ok": False, "error": "不支持的 action"})
+                return
+            code, data = self._nav_proxy("POST", route_map[action], body, timeout_s=4.0)
+            self._json(code, data)
+            return
+        if self.path == "/api/nav/routes":
+            try:
+                body = self._read_json(strict=True)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            action = str(body.get("action") or "save").strip().lower()
+            target = "/routes/delete" if action == "delete" else "/routes/save"
+            code, data = self._nav_proxy("POST", target, body, timeout_s=4.0)
+            self._json(code, data)
+            return
+        if self.path == "/api/nav/zones":
+            try:
+                body = self._read_json(strict=True)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            action = str(body.get("action") or "save").strip().lower()
+            target = "/zones/delete" if action == "delete" else "/zones/save"
+            code, data = self._nav_proxy("POST", target, body, timeout_s=4.0)
+            self._json(code, data)
+            return
+        if self.path == "/api/nav/go_to":
+            if cls.run_lock.locked():
+                self._json(409, {"ok": False, "error": "订单制作中，禁止同时移动底盘"})
+                return
+            try:
+                body = self._read_json(strict=True)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            cfg = self.config()
+            timeout_s = self._nav_timeout(body, max(cfg.nav_timeout_s, 180.0))
+            payload = {**body, "step": "web_manual", "timeout_s": timeout_s, "deadline_ms": 0}
+            code, data = self._nav_proxy("POST", "/go_to", payload, timeout_s=timeout_s + 5.0)
+            self._json(code, data)
             return
         if self.path != "/api/run":
             self._json(404, {"error": "not_found"})

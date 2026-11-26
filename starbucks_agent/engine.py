@@ -375,7 +375,14 @@ class Orchestrator:
                 _append_history(history_buffer, frame.timestamp_ms, head)
                 continue
             poll_index += 1
-            ctx.report("verifying", poll_index, last_poll)
+            lat_list = outcome.meta.get("completion_latency_ms") or []
+            ctx.report(
+                "verifying", poll_index, last_poll,
+                confirm_streak=completed_streak,
+                confirm_required=ctx.completion_confirmations,
+                last_vision_ms=(lat_list[-1] if lat_list else None),
+                vision_reason=str(outcome.meta.get("vision_reason") or ""),
+            )
             outcome.meta.setdefault("frame_latency_ms", []).append(
                 round((time.perf_counter() - cycle_started) * 1000.0, 3)
             )
@@ -463,7 +470,13 @@ class Orchestrator:
                 outcome.meta["frame_latency_ms"][-1], outcome.meta["completion_latency_ms"][-1],
                 detail_text, json.dumps(payload["instruction"], ensure_ascii=False),
             )
-            ctx.report("verifying", poll_index, last_poll)
+            ctx.report(
+                "verifying", poll_index, last_poll,
+                confirm_streak=completed_streak,
+                confirm_required=ctx.completion_confirmations,
+                last_vision_ms=outcome.meta["completion_latency_ms"][-1],
+                vision_reason=outcome.meta["vision_reason"],
+            )
             if self.rt.stop_event.is_set():
                 break
             limit_reached = max_polls > 0 and poll_index >= max_polls

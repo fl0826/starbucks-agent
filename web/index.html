@@ -3,168 +3,206 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#114232">
+  <meta name="theme-color" content="#0b7a5c">
   <title>咖啡工作台 · Astribot S1</title>
   <style>
     :root{
       color-scheme:light;
       font-family:"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",Inter,system-ui,-apple-system,sans-serif;
-      --bg:#f5f6f4;--card:#ffffff;--soft:#f7f8f6;--ink:#181b19;--muted:#647069;
-      --line:#e4e7e3;--line2:#cfd5ce;--brand:#114232;--brand2:#1b5c47;--brand-soft:#ebf4ef;
-      --gold:#c88a32;--gold-soft:#fdf5e6;--red:#d93829;--red-soft:#fdeceb;--ok:#1e7b4c;--ok-soft:#e8f5ee;
-      --shadow:0 1px 2px rgba(17,45,34,.04),0 8px 24px rgba(17,45,34,.05);
-      --r:16px;
+      --bg:#eef3f8;--bg-grad:radial-gradient(960px 520px at 8% -6%,rgba(16,185,129,.12),transparent 62%),radial-gradient(880px 520px at 94% 0%,rgba(59,130,246,.11),transparent 60%),#eef3f8;
+      --card:#ffffff;--soft:#f6f9fc;--soft2:#edf2f7;
+      --ink:#0f172a;--ink2:#334155;--muted:#64748b;
+      --line:#dfe7f0;--line2:#cbd5e1;
+      /* 三语义亮色体系：翡翠青(咖啡/在线) + 工程蓝(底盘/画布/参数) + 暖琥珀(当前步骤/视觉API/桌子) + 信号红(急停) */
+      --brand:#0b7a5c;--brand2:#0e9670;--brand-soft:#e6f7f1;--brand-line:#a7e3ce;
+      --blue:#2563eb;--blue2:#1d4ed8;--blue-soft:#eff6ff;--blue-line:#bfdbfe;
+      --amber:#d97706;--amber-soft:#fffbeb;--amber-line:#fde68a;
+      --red:#ef4444;--red2:#dc2626;--red-soft:#fef2f2;--red-line:#fecaca;
+      --ok:#059669;--ok-soft:#ecfdf5;
+      --shadow:0 2px 6px rgba(15,23,42,.04),0 14px 32px -10px rgba(15,23,42,.08);
+      --r:18px;
     }
     *{box-sizing:border-box}
-    body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+    body{margin:0;min-height:100vh;background:var(--bg-grad);background-attachment:fixed;color:var(--ink);-webkit-font-smoothing:antialiased;display:flex;flex-direction:column}
     button,input,select{font:inherit}button{cursor:pointer}
-    :focus-visible{outline:2px solid var(--gold);outline-offset:2px}[hidden]{display:none!important}
+    :focus-visible{outline:2px solid var(--blue);outline-offset:2px}[hidden]{display:none!important}
     .num{font-variant-numeric:tabular-nums}
 
-    /* 顶栏：清爽浅色毛玻璃 */
-    .topbar{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
-    .bar,.wrap{max-width:1360px;margin:auto;padding-inline:clamp(14px,2.6vw,32px)}
-    .bar{min-height:62px;display:flex;align-items:center;justify-content:space-between;gap:14px}
+    /* 顶栏：通透高质感磨砂导航栏 */
+    .topbar{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.88);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+    .bar,.wrap{max-width:1420px;width:100%;margin-inline:auto;padding-inline:clamp(16px,2.8vw,34px)}
+    .bar{min-height:66px;display:flex;align-items:center;justify-content:space-between;gap:14px}
     .row{display:flex;align-items:center;gap:10px}.row-between{display:flex;align-items:center;justify-content:space-between;gap:10px}
-    .logo{width:34px;height:34px;border-radius:10px;background:var(--brand);color:#f2d7a4;display:grid;place-items:center;flex:none}
-    .bar h1{margin:0;font-size:17px;font-weight:750;letter-spacing:.01em}
-    .badge{font-size:12px;font-weight:650;padding:4px 10px;border-radius:999px;background:var(--soft);border:1px solid var(--line);color:var(--muted)}
-    .badge.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
-    .badge.warn{background:var(--gold-soft);border-color:transparent;color:#8f5e14}
-    .badge.fail{background:var(--red-soft);border-color:transparent;color:var(--red)}
-    .tabs{display:inline-flex;gap:4px;padding:4px;border-radius:12px;background:var(--soft);border:1px solid var(--line)}
-    .tabs button{border:0;border-radius:9px;padding:7px 16px;background:transparent;color:var(--muted);font-size:13px;font-weight:650;transition:.15s}
-    .tabs button[aria-selected=true]{background:var(--brand);color:#fff;box-shadow:0 2px 8px rgba(17,66,50,.22)}
-    .dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--gold)}
-    .dot.ok{background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.2)}
-    .dot.fail{background:var(--red);box-shadow:0 0 0 3px rgba(217,56,41,.2)}
-    .dot.pulse{animation:pulse 1.5s infinite}
-    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+    .logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,#059669,#0f766e);color:#fff;display:grid;place-items:center;flex:none;box-shadow:0 6px 14px rgba(5,150,105,.26)}
+    .bar h1{margin:0;font-size:17px;font-weight:800;letter-spacing:-.01em}
+    .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:650;padding:5px 11px;border-radius:999px;background:var(--soft);border:1px solid var(--line);color:var(--ink2)}
+    .badge.ok{background:var(--ok-soft);border-color:var(--brand-line);color:var(--ok)}
+    .badge.blue{background:var(--blue-soft);border-color:var(--blue-line);color:var(--blue)}
+    .badge.warn{background:var(--amber-soft);border-color:var(--amber-line);color:#b45309}
+    .badge.fail{background:var(--red-soft);border-color:var(--red-line);color:var(--red2)}
+    .tabs{display:inline-flex;gap:4px;padding:4px;border-radius:13px;background:var(--soft2);border:1px solid var(--line)}
+    .tabs button{border:0;border-radius:9px;padding:8px 20px;background:transparent;color:var(--muted);font-size:13px;font-weight:700;transition:.16s}
+    .tabs button:hover{color:var(--ink)}
+    .tabs button[aria-selected=true]{background:linear-gradient(135deg,#0b7a5c,#0e9670);color:#fff;box-shadow:0 4px 12px rgba(11,122,92,.28)}
+    #tabNav[aria-selected=true]{background:linear-gradient(135deg,#2563eb,#1d4ed8);box-shadow:0 4px 12px rgba(37,99,235,.28)}
+    .dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--amber)}
+    .dot.ok{background:#10b981;box-shadow:0 0 0 3px rgba(16,185,129,.22)}
+    .dot.fail{background:var(--red);box-shadow:0 0 0 3px rgba(239,68,68,.22)}
+    .dot.pulse{animation:pulse 1.4s infinite}
+    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.32}}
 
-    /* 通用布局与卡片 */
-    .wrap{padding-block:20px 36px}
-    .order-grid{display:grid;grid-template-columns:minmax(360px,43%) minmax(0,57%);gap:22px;align-items:start}
-    .nav-grid{display:grid;grid-template-columns:minmax(0,60%) minmax(340px,40%);gap:20px;align-items:start}
+    /* 主容器与卡片 */
+    .wrap{padding-block:24px 40px;flex:1}
+    .order-grid{display:grid;grid-template-columns:minmax(380px,43%) minmax(0,57%);gap:24px;align-items:stretch}
+    .nav-grid{display:grid;grid-template-columns:minmax(0,61%) minmax(360px,39%);gap:22px;align-items:start}
     .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);min-width:0}
-    .pad{padding:22px}
-    h2{margin:0;font-size:18px;font-weight:750}h3{margin:0;font-size:14px;font-weight:700}p{margin:0}
+    .pad{padding:24px}
+    .order-card{display:flex;flex-direction:column}
+    .order-card form{flex:1;display:flex;flex-direction:column}
+    h2{margin:0;font-size:18px;font-weight:800;letter-spacing:-.01em}h3{margin:0;font-size:14px;font-weight:750}p{margin:0}
     .muted{font-size:12px;color:var(--muted);line-height:1.55}
-    .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;border:1px solid var(--line2);background:#fff;color:var(--ink);padding:7px 12px;font-size:13px;font-weight:650;transition:.14s;white-space:nowrap}
-    .btn:hover:enabled{background:var(--soft);border-color:var(--brand2)}.btn:disabled{opacity:.42;cursor:not-allowed}
-    .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}.btn.primary:hover:enabled{background:var(--brand2)}
-    .btn.danger{background:var(--red-soft);border-color:rgba(217,56,41,.25);color:var(--red)}.btn.danger:hover:enabled{background:#fad7d3}
-    .btn.sm{padding:5px 9px;font-size:12px;border-radius:8px}
-    .btn.full{width:100%;padding:12px 16px;font-size:14px;border-radius:12px}
-    input[type=text],input[type=number]{width:100%;min-width:0;min-height:38px;padding:7px 10px;border-radius:10px;border:1px solid var(--line2);background:#fff;color:var(--ink)}
-    input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(17,66,50,.1);outline:none}
-    .seg{display:inline-flex;gap:3px;padding:3px;border-radius:10px;background:var(--soft);border:1px solid var(--line)}
-    .seg button{border:0;border-radius:7px;padding:5px 11px;background:transparent;color:var(--muted);font-size:12px;font-weight:650;transition:.14s}
-    .seg button[aria-pressed=true],.seg button[aria-selected=true]{background:#fff;color:var(--brand);box-shadow:0 1px 4px rgba(0,0,0,.1)}
+    .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;border:1px solid var(--line2);background:#fff;color:var(--ink);padding:7px 13px;font-size:13px;font-weight:650;transition:.14s;white-space:nowrap}
+    .btn:hover:enabled{background:var(--soft);border-color:var(--blue);color:var(--blue)}.btn:disabled{opacity:.44;cursor:not-allowed}
+    .btn.primary{background:linear-gradient(135deg,#0b7a5c,#0e9670);border-color:transparent;color:#fff;box-shadow:0 4px 12px rgba(11,122,92,.22)}.btn.primary:hover:enabled{filter:brightness(1.06);color:#fff}
+    .btn.blue{background:linear-gradient(135deg,#2563eb,#1d4ed8);border-color:transparent;color:#fff;box-shadow:0 4px 12px rgba(37,99,235,.22)}.btn.blue:hover:enabled{filter:brightness(1.06);color:#fff}
+    .btn.soft-blue{background:var(--blue-soft);border-color:var(--blue-line);color:var(--blue)}.btn.soft-blue:hover:enabled{background:#dbeafe;color:var(--blue2)}
+    .btn.danger{background:var(--red-soft);border-color:var(--red-line);color:var(--red2)}.btn.danger:hover:enabled{background:#fee2e2;color:#b91c1c}
+    .btn.sm{padding:5px 10px;font-size:12px;border-radius:8px}
+    .btn.full{width:100%;padding:13px 18px;font-size:14px;font-weight:750;border-radius:12px}
+    input[type=text],input[type=number]{width:100%;min-width:0;min-height:40px;padding:8px 12px;border-radius:10px;border:1px solid var(--line2);background:#fff;color:var(--ink);transition:.14s}
+    input[type=text]:focus,input[type=number]:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.12);outline:none}
+    .seg{display:inline-flex;gap:3px;padding:3px;border-radius:10px;background:var(--soft2);border:1px solid var(--line)}
+    .seg button{border:0;border-radius:7px;padding:5px 12px;background:transparent;color:var(--muted);font-size:12px;font-weight:700;transition:.14s}
+    .seg button[aria-pressed=true],.seg button[aria-selected=true]{background:#fff;color:var(--blue);box-shadow:0 2px 6px rgba(15,23,42,.08)}
 
-    /* 点单页：1-tap 胶囊 + 醒目视觉 API 监控 */
-    .menu-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0 18px}
-    .drink-card{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;padding:18px 12px;border-radius:14px;border:1.5px solid var(--line);background:#fff;transition:.15s}
-    .drink-card:hover{border-color:var(--brand2)}.drink-card[aria-pressed=true]{background:var(--brand-soft);border-color:var(--brand)}
-    .drink-card strong{font-size:15px}.drink-card .check{position:absolute;top:10px;left:10px;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--line2);display:grid;place-items:center;font-size:11px;color:transparent}
+    /* 点单页：清爽翡翠青 + 暖琥珀金 + 紧凑控件 + 待命流程预览 */
+    .menu-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:18px 0 20px}
+    .drink-card{position:relative;display:flex;flex-direction:column;align-items:center;gap:7px;padding:20px 14px;border-radius:16px;border:1.5px solid var(--line);background:linear-gradient(180deg,#ffffff,#fafcfe);transition:.16s}
+    .drink-card:hover{border-color:var(--brand2);transform:translateY(-1px);box-shadow:0 8px 18px rgba(11,122,92,.08)}
+    .drink-card[aria-pressed=true]{background:linear-gradient(180deg,#ecfdf5,#f7fefb);border-color:var(--brand);box-shadow:0 6px 18px rgba(11,122,92,.12)}
+    .drink-card strong{font-size:16px;font-weight:800}.drink-card .check{position:absolute;top:11px;left:11px;width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line2);background:#fff;display:grid;place-items:center;font-size:12px;color:transparent;transition:.15s}
     .drink-card[aria-pressed=true] .check{background:var(--brand);border-color:var(--brand);color:#fff}
-    .opt-row{display:grid;grid-template-columns:76px 1fr;align-items:center;gap:10px;margin-top:13px}
-    .opt-row .opt-lbl{font-size:13px;font-weight:650;color:var(--muted)}
-    .chips{display:flex;flex-wrap:wrap;gap:6px}
-    .chip{border:1px solid var(--line2);background:#fff;color:var(--ink);border-radius:999px;padding:6px 13px;font-size:12px;font-weight:650;transition:.13s}
-    .chip:hover{border-color:var(--brand)}.chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff}
-    .qty{display:inline-flex;align-items:center;border:1px solid var(--line2);border-radius:999px;overflow:hidden;background:#fff}
-    .qty button{width:34px;height:34px;border:0;background:transparent;color:var(--brand);font-size:17px;font-weight:700}.qty button:hover:enabled{background:var(--brand-soft)}
-    .qty input{width:44px;min-height:34px;border:0;text-align:center;font-weight:700;padding:0;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}
-    .preview-line{margin:18px 0 12px;padding-top:14px;border-top:1px dashed var(--line2);font-size:14px;font-weight:650;color:var(--ink)}
+    .opt-row{display:grid;grid-template-columns:82px 1fr;align-items:center;gap:12px;margin-top:14px}
+    .opt-row .opt-lbl{font-size:13px;font-weight:700;color:var(--ink2)}
+    .chips{display:flex;flex-wrap:wrap;gap:7px}
+    .chip{border:1px solid var(--line2);background:#fff;color:var(--ink2);border-radius:999px;padding:6px 14px;font-size:12px;font-weight:650;transition:.14s}
+    .chip:hover{border-color:var(--brand);color:var(--brand)}
+    .chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 3px 8px rgba(11,122,92,.22)}
+    /* 修复杯数控件被拉宽：固定紧凑胶囊 */
+    .qty{display:inline-flex;align-items:center;justify-self:start;width:fit-content;border:1px solid var(--line2);border-radius:999px;overflow:hidden;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+    .qty button{width:38px;height:36px;border:0;background:var(--soft);color:var(--brand);font-size:17px;font-weight:800;transition:.12s}.qty button:hover:enabled{background:var(--brand-soft)}
+    .qty input{width:50px;min-height:36px;border:0;text-align:center;font-weight:800;font-size:14px;padding:0;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}
+    .order-cta-box{margin-top:auto;padding-top:20px}
+    .preview-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:12px;background:var(--soft);border:1px solid var(--line);margin-bottom:14px}
+    .preview-bar strong{font-size:14px;color:var(--ink)}
+    .meta-strip{margin-top:14px;padding-top:12px;border-top:1px dashed var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 
-    .hero{display:flex;align-items:center;gap:18px;padding:20px 22px;border-radius:14px;background:linear-gradient(135deg,#0f3a2c,#1a5642);color:#fff}
-    .ring-wrap{position:relative;width:76px;height:76px;flex:none}
-    .ring-wrap svg{width:76px;height:76px;transform:rotate(-90deg)}
-    .ring-bg{fill:none;stroke:rgba(255,255,255,.16);stroke-width:6}.ring-fg{fill:none;stroke:#e5b262;stroke-width:6;stroke-linecap:round;transition:stroke-dashoffset .3s}
-    .ring-val{position:absolute;inset:0;display:grid;place-content:center;font-size:18px;font-weight:750;color:#fff}
-    .hero .kicker{font-size:12px;color:#ebc483;font-weight:650}.hero h3{font-size:22px;margin:4px 0 6px;font-weight:750}.hero p{font-size:13px;color:#d6e7df;line-height:1.55}
-    .api-strip{margin-top:14px;padding:11px 14px;border-radius:12px;background:var(--gold-soft);border:1px solid #efd8ae;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:#784d10}
-    .api-strip strong{font-weight:750;color:#5f3b08}
-    .timeline{list-style:none;padding:0;margin:16px 0 0;position:relative}
-    .timeline li{position:relative;display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:12px;padding:10px 12px;border-radius:11px;font-size:14px;margin-bottom:4px;border:1px solid transparent}
-    .timeline li:not(:last-child):before{content:"";position:absolute;left:23px;top:33px;bottom:-12px;width:2px;background:var(--line)}
-    .timeline .node{width:22px;height:22px;border-radius:50%;border:2px solid var(--line2);background:#fff;display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--muted);z-index:1}
+    .hero{position:relative;overflow:hidden;display:flex;align-items:center;gap:20px;padding:22px 24px;border-radius:16px;background:linear-gradient(135deg,#065f46 0%,#0b7a5c 52%,#0f766e 100%);color:#fff;box-shadow:0 10px 26px rgba(6,95,70,.22)}
+    .hero:after{content:"";position:absolute;right:-40px;top:-40px;width:190px;height:190px;border-radius:50%;background:radial-gradient(circle,rgba(251,191,36,.22),transparent 70%);pointer-events:none}
+    .ring-wrap{position:relative;width:78px;height:78px;flex:none}
+    .ring-wrap svg{width:78px;height:78px;transform:rotate(-90deg)}
+    .ring-bg{fill:none;stroke:rgba(255,255,255,.18);stroke-width:6.5}.ring-fg{fill:none;stroke:#fbbf24;stroke-width:6.5;stroke-linecap:round;transition:stroke-dashoffset .3s}
+    .ring-val{position:absolute;inset:0;display:grid;place-content:center;font-size:18px;font-weight:800;color:#fff}
+    .hero .kicker{font-size:12px;color:#fde68a;font-weight:700;letter-spacing:.02em}.hero h3{font-size:22px;margin:4px 0 6px;font-weight:800}.hero p{font-size:13px;color:#d1fae5;line-height:1.55}
+    .api-strip{margin-top:14px;padding:12px 15px;border-radius:13px;background:linear-gradient(90deg,#fffbeb,#fef3c7);border:1px solid #fcd34d;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:#92400e}
+    .api-strip strong{font-weight:800;color:#78350f}
+    .timeline-head{display:flex;align-items:center;justify-content:space-between;margin:18px 0 8px}
+    .timeline{list-style:none;padding:0;margin:0;position:relative}
+    .timeline li{position:relative;display:grid;grid-template-columns:26px 1fr auto;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;font-size:13.5px;margin-bottom:5px;border:1px solid transparent;transition:.14s}
+    .timeline li:not(:last-child):before{content:"";position:absolute;left:24px;top:34px;bottom:-13px;width:2px;background:var(--line)}
+    .timeline .node{width:24px;height:24px;border-radius:50%;border:2px solid var(--line2);background:#fff;display:grid;place-content:center;font-size:11px;font-weight:800;color:var(--muted);z-index:1}
+    .timeline li[data-verdict=pass]{background:#f8fdfb}
     .timeline li[data-verdict=pass] .node{background:var(--ok);border-color:var(--ok);color:#fff}
+    .timeline li[data-verdict=fail]{background:var(--red-soft);border-color:var(--red-line)}
     .timeline li[data-verdict=fail] .node{background:var(--red);border-color:var(--red);color:#fff}
-    .timeline li[aria-current=step]{background:var(--gold-soft);border-color:#efd8ae;font-weight:700}
-    .timeline li[aria-current=step] .node{border-color:var(--gold);background:#fff;box-shadow:0 0 0 3px rgba(200,138,50,.22);color:var(--gold)}
-    .timeline li[data-verdict=pass] .st{color:var(--ok);font-size:12px;font-weight:650}
-    .timeline li[data-verdict=fail] .st{color:var(--red);font-size:12px;font-weight:650}
-    .timeline li .st{color:var(--muted);font-size:12px;font-weight:600}
-    .order-foot{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .timeline li[aria-current=step]{background:var(--amber-soft);border-color:var(--amber-line);font-weight:750}
+    .timeline li[aria-current=step] .node{border-color:var(--amber);background:#fff;box-shadow:0 0 0 3px rgba(217,119,6,.2);color:var(--amber)}
+    .timeline li[data-verdict=pass] .st{color:var(--ok);font-size:12px;font-weight:700}
+    .timeline li[data-verdict=fail] .st{color:var(--red2);font-size:12px;font-weight:700}
+    .timeline li .st{color:var(--muted);font-size:12px;font-weight:650}
+    .timeline li[aria-current=step] .st{color:#b45309;font-weight:750}
+    .order-foot{margin-top:auto;padding-top:16px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
     .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:10px}
     table{border-collapse:collapse;width:100%;min-width:520px;font-size:12px}
-    th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line)}th{background:var(--soft);color:var(--muted);font-weight:650}
-    pre{margin:10px 0 0;padding:12px;border-radius:10px;background:#14231d;color:#dcece4;font:12px/1.55 Consolas,monospace;max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+    th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line)}th{background:var(--soft);color:var(--ink2);font-weight:700}
+    pre{margin:10px 0 0;padding:13px;border-radius:12px;background:#0f172a;color:#cbd5e1;font:12px/1.55 Consolas,monospace;max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 
-    /* 底盘导航页：60% 2D交互画布 + 40% 右侧控制台 */
-    .canvas-bar{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-    .canvas-stage{position:relative;height:520px;background:#fafbf9;overflow:hidden;user-select:none}
+    /* 底盘导航页：层次丰富的机器人工程控制台 */
+    .canvas-bar{padding:14px 18px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#ffffff,#f8fbff);border-radius:var(--r) var(--r) 0 0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .pose-pill{padding:5px 12px;border-radius:10px;background:var(--blue-soft);border:1px solid var(--blue-line);color:#1e3a8a;font-size:12.5px;font-weight:750}
+    .canvas-stage{position:relative;height:556px;background:radial-gradient(circle at 50% 45%,#ffffff 0%,#f3f7fc 100%);overflow:hidden;user-select:none}
     .canvas-stage svg{width:100%;height:100%;display:block}
-    .canvas-tools{position:absolute;right:12px;bottom:12px;display:flex;gap:6px;align-items:center;background:rgba(255,255,255,.94);padding:5px 7px;border-radius:10px;border:1px solid var(--line);box-shadow:0 4px 12px rgba(0,0,0,.06)}
-    .canvas-hint{position:absolute;left:12px;bottom:12px;background:rgba(255,255,255,.92);padding:5px 10px;border-radius:8px;border:1px solid var(--line);font-size:11px;color:var(--muted)}
-    .popover{position:absolute;z-index:15;background:#fff;border:1px solid var(--line2);border-radius:12px;padding:12px;box-shadow:0 12px 32px rgba(17,45,34,.18);width:262px}
-    .popover h4{margin:0 0 8px;font-size:13px}.popover .yaw-chips{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:7px 0}
-    .popover .yaw-chips button{border:1px solid var(--line2);background:var(--soft);border-radius:7px;padding:5px 2px;font-size:11px;font-weight:650;color:var(--ink)}
-    .popover .yaw-chips button:hover,.popover .yaw-chips button.active{background:var(--brand);border-color:var(--brand);color:#fff}
-    .log-strip{padding:11px 18px;border-top:1px solid var(--line);background:var(--soft);font-size:12px}
-    .log-list{margin-top:8px;max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:4px}
-    .log-item{display:flex;justify-content:space-between;gap:10px;padding:5px 8px;border-radius:7px;background:#fff;border:1px solid var(--line)}
+    .compass-badge{position:absolute;right:14px;top:14px;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:rgba(255,255,255,.92);border:1px solid var(--blue-line);color:var(--blue2);font-size:11px;font-weight:750;box-shadow:0 4px 10px rgba(37,99,235,.08);pointer-events:none}
+    .canvas-tools{position:absolute;right:14px;bottom:14px;display:flex;gap:6px;align-items:center;background:rgba(255,255,255,.95);padding:5px 8px;border-radius:11px;border:1px solid var(--line);box-shadow:0 6px 16px rgba(15,23,42,.08)}
+    .canvas-hint{position:absolute;left:14px;bottom:14px;background:rgba(255,255,255,.94);padding:6px 11px;border-radius:9px;border:1px solid var(--line);font-size:11.5px;color:var(--ink2);box-shadow:0 4px 12px rgba(15,23,42,.05)}
+    .popover{position:absolute;z-index:15;background:#fff;border:1px solid var(--blue-line);border-radius:14px;padding:14px;box-shadow:0 16px 36px rgba(15,23,42,.18);width:268px}
+    .popover h4{margin:0 0 8px;font-size:13.5px;color:var(--ink)}.popover .yaw-chips{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:8px 0}
+    .popover .yaw-chips button{border:1px solid var(--line2);background:var(--soft);border-radius:8px;padding:6px 2px;font-size:11px;font-weight:700;color:var(--ink2);transition:.12s}
+    .popover .yaw-chips button:hover,.popover .yaw-chips button.active{background:var(--blue);border-color:var(--blue);color:#fff}
+    .log-strip{padding:12px 18px;border-top:1px solid var(--line);background:var(--soft);border-radius:0 0 var(--r) var(--r);font-size:12px}
+    .log-list{margin-top:8px;max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:5px}
+    .log-item{display:flex;justify-content:space-between;gap:10px;padding:6px 10px;border-radius:8px;background:#fff;border:1px solid var(--line)}
 
-    /* 右侧控制台：常驻红急停 + 双速度滑块 + 双标签 */
-    .safety-card{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
-    .estop-btn{width:100%;padding:14px 18px;border:0;border-radius:12px;background:linear-gradient(135deg,#e03c2c,#b82618);color:#fff;font-size:15px;font-weight:750;display:flex;align-items:center;justify-content:center;gap:10px;box-shadow:0 6px 18px rgba(217,56,41,.3);transition:.12s}
-    .estop-btn:hover{background:linear-gradient(135deg,#eb4434,#a51f12);transform:translateY(-1px)}.estop-btn:active{transform:translateY(0)}
-    .kbd-tag{font-size:11px;font-weight:700;padding:3px 7px;border-radius:6px;background:rgba(255,255,255,.22);color:#fff}
-    .slider-row{display:grid;grid-template-columns:62px 1fr 68px;align-items:center;gap:8px;font-size:12px}
-    .slider-row input[type=range]{width:100%;accent-color:var(--brand);cursor:pointer;margin:0}
-    .slider-row strong{text-align:right;color:var(--brand);font-family:Consolas,monospace}
+    /* 右侧控制台：鲜明红急停 + 双彩条调速 + 质感键盘/折线 */
+    .safety-card{padding:18px;display:flex;flex-direction:column;gap:14px;border-top:3px solid var(--red)}
+    .estop-btn{width:100%;padding:15px 18px;border:0;border-radius:13px;background:linear-gradient(135deg,#ef4444 0%,#dc2626 100%);color:#fff;font-size:15.5px;font-weight:800;letter-spacing:.02em;display:flex;align-items:center;justify-content:center;gap:10px;box-shadow:0 8px 20px rgba(239,68,68,.34);transition:.13s}
+    .estop-btn:hover{background:linear-gradient(135deg,#f87171,#dc2626);transform:translateY(-1px);box-shadow:0 10px 24px rgba(239,68,68,.4)}.estop-btn:active{transform:translateY(0)}
+    .kbd-tag{font-size:11px;font-weight:750;padding:3px 8px;border-radius:7px;background:rgba(255,255,255,.22);border:1px solid rgba(255,255,255,.26);color:#fff}
+    .speed-box{padding:12px 14px;border-radius:13px;background:var(--soft);border:1px solid var(--line)}
+    .slider-row{display:grid;grid-template-columns:54px 1fr 78px;align-items:center;gap:10px;font-size:12.5px}
+    .slider-row .lbl{font-weight:700;color:var(--ink2)}
+    .slider-row input[type=range]{width:100%;height:6px;accent-color:var(--blue);cursor:pointer;margin:0}
+    .slider-row.ang input[type=range]{accent-color:var(--brand)}
+    .speed-val{text-align:center;font-size:12px;font-weight:800;padding:3px 7px;border-radius:7px;background:var(--blue-soft);color:var(--blue2);border:1px solid var(--blue-line)}
+    .slider-row.ang .speed-val{background:var(--brand-soft);color:var(--brand);border-color:var(--brand-line)}
 
     .subtabs{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line);background:var(--soft)}
-    .subtabs button{border:0;background:transparent;padding:12px;font-size:13px;font-weight:700;color:var(--muted);border-bottom:2.5px solid transparent}
-    .subtabs button[aria-selected=true]{background:#fff;color:var(--brand);border-bottom-color:var(--brand)}
+    .subtabs button{border:0;background:transparent;padding:13px;font-size:13.5px;font-weight:750;color:var(--muted);border-bottom:2.5px solid transparent;transition:.14s}
+    .subtabs button:hover{color:var(--ink)}
+    .subtabs button[aria-selected=true]{background:#fff;color:var(--blue);border-bottom-color:var(--blue)}
     .sub-body{padding:18px}
-    .switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:11px;background:var(--soft);border:1px solid var(--line);margin-bottom:14px}
-    .toggle{position:relative;width:42px;height:24px;border-radius:999px;border:0;background:#cbd3ce;transition:.16s;padding:0;flex:none}
-    .toggle:after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.16s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
-    .toggle[aria-pressed=true]{background:var(--brand)}.toggle[aria-pressed=true]:after{left:21px}
+    .switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;border-radius:12px;background:var(--blue-soft);border:1px solid var(--blue-line);margin-bottom:14px}
+    .toggle{position:relative;width:44px;height:24px;border-radius:999px;border:0;background:#cbd5e1;transition:.16s;padding:0;flex:none}
+    .toggle:after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.16s;box-shadow:0 1px 3px rgba(15,23,42,.22)}
+    .toggle[aria-pressed=true]{background:var(--blue)}.toggle[aria-pressed=true]:after{left:23px}
     .step-line{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
-    .step-line span{font-size:12px;font-weight:650;color:var(--muted)}
-    .step-line .chip{padding:4px 10px}
+    .step-line span{font-size:12.5px;font-weight:700;color:var(--ink2)}
+    .step-line .chip{padding:4px 11px}.step-line .chip[aria-pressed=true]{background:var(--blue);border-color:var(--blue);box-shadow:0 3px 8px rgba(37,99,235,.22)}
     .keygrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}
-    .keycap{min-height:74px;border-radius:13px;border:1px solid var(--line2);border-bottom:3px solid #c3cbc4;background:#fff;color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;transition:.1s}
-    .keycap:hover:enabled{background:var(--brand-soft);border-color:var(--brand)}.keycap:active:enabled,.keycap.pressed{transform:translateY(2px);border-bottom-width:1px;background:var(--brand);color:#fff}
-    .keycap:disabled{opacity:.4;cursor:not-allowed}
-    .keycap .k{font-size:16px;font-weight:800;line-height:1.1}.keycap .d{font-size:12px;font-weight:650}.keycap small{font-size:11px;color:var(--muted)}
-    .keycap.pressed small{color:#d8ece2}
+    .keycap{min-height:78px;border-radius:14px;border:1px solid var(--blue-line);border-bottom:3px solid #93c5fd;background:linear-gradient(180deg,#ffffff,#f4f8ff);color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;transition:.1s}
+    .keycap[data-dir=turnL],.keycap[data-dir=turnR]{border-color:var(--amber-line);border-bottom-color:#fcd34d;background:linear-gradient(180deg,#ffffff,#fffbeb)}
+    .keycap[data-dir=turnL] .k,.keycap[data-dir=turnR] .k{color:#b45309}
+    .keycap .k{font-size:17px;font-weight:850;line-height:1.1;color:var(--blue)}.keycap .d{font-size:12.5px;font-weight:700}.keycap small{font-size:11px;color:var(--muted)}
+    .keycap:hover:enabled{transform:translateY(-1px);box-shadow:0 6px 14px rgba(37,99,235,.12);border-color:var(--blue)}
+    .keycap:active:enabled,.keycap.pressed{transform:translateY(2px);border-bottom-width:1px;background:var(--blue);border-color:var(--blue);color:#fff}
+    .keycap:active:enabled .k,.keycap.pressed .k,.keycap:active:enabled small,.keycap.pressed small{color:#fff}
+    .keycap:disabled{opacity:.42;cursor:not-allowed}
 
     /* 点位与折线 */
     .wp-list,.rt-list{display:flex;flex-direction:column;gap:8px;margin-top:12px;max-height:220px;overflow:auto}
-    .wp-row,.rt-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:11px;border:1px solid var(--line);background:var(--soft)}
-    .wp-row.active,.rt-row:hover{border-color:var(--brand);background:var(--brand-soft)}
-    .wp-meta{min-width:0}.wp-meta strong{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .wp-meta small{font-size:11px;color:var(--muted);font-family:Consolas,monospace}
-    .builder{margin-top:16px;padding:13px;border-radius:12px;border:1px solid var(--line2);background:#fbfcfa}
-    .chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:34px;padding:7px 9px;border-radius:9px;background:#fff;border:1px dashed var(--line2);margin:8px 0}
-    .chain-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:var(--brand-soft);color:var(--brand);font-size:12px;font-weight:700}
-    .chain-pill button{border:0;background:transparent;color:var(--brand);padding:0;font-size:13px;line-height:1}
-    .warn-mini{margin-top:12px;padding:8px 10px;border-radius:9px;background:var(--gold-soft);color:#7b4f10;font-size:11px;line-height:1.5}
+    .wp-row,.rt-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--soft);transition:.14s}
+    .wp-row:hover,.rt-row:hover{border-color:var(--blue-line);background:var(--blue-soft)}
+    .wp-row.active{border-color:var(--brand-line);background:var(--brand-soft)}
+    .wp-meta{min-width:0}.wp-meta strong{display:block;font-size:13.5px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .wp-meta small{font-size:11.5px;color:var(--muted);font-family:Consolas,monospace}
+    .builder{margin-top:16px;padding:14px;border-radius:14px;border:1px solid var(--blue-line);background:linear-gradient(180deg,#f8fbff,#ffffff)}
+    .chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:38px;padding:8px 10px;border-radius:10px;background:#fff;border:1px dashed var(--blue-line);margin:10px 0}
+    .chain-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:var(--blue-soft);border:1px solid var(--blue-line);color:var(--blue2);font-size:12px;font-weight:750}
+    .chain-pill button{border:0;background:transparent;color:var(--blue2);padding:0;font-size:14px;line-height:1}
+    .warn-mini{margin-top:12px;padding:9px 11px;border-radius:10px;background:var(--amber-soft);border:1px solid var(--amber-line);color:#92400e;font-size:11.5px;line-height:1.5}
 
-    @media(max-width:1020px){.order-grid,.nav-grid{grid-template-columns:1fr}.canvas-stage{height:400px}}
+    @media(max-width:1060px){.order-grid,.nav-grid{grid-template-columns:1fr}.canvas-stage{height:420px}}
     @media(max-width:560px){.opt-row{grid-template-columns:1fr;gap:6px}.bar{flex-wrap:wrap;padding-block:8px}}
   </style>
 </head>
 <body>
   <header class="topbar"><div class="bar">
     <div class="row">
-      <span class="logo" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></svg></span>
-      <h1>咖啡工作台</h1>
-      <span class="badge">Astribot S1</span>
+      <span class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></svg></span>
+      <div>
+        <h1>咖啡工作台</h1>
+      </div>
+      <span class="badge blue">Astribot S1</span>
     </div>
     <nav class="tabs" role="tablist" aria-label="主功能切换">
       <button id="tabOrder" type="button" role="tab" aria-selected="true">点单制作</button>
@@ -180,7 +218,7 @@
   <!-- ==================== 页面 1：点单制作 ==================== -->
   <main class="wrap" id="orderPage">
     <div class="order-grid" id="layout">
-      <section class="card pad" aria-labelledby="orderTitle">
+      <section class="card pad order-card" aria-labelledby="orderTitle">
         <div class="row-between">
           <h2 id="orderTitle">选择饮品</h2>
           <div class="seg" role="group" aria-label="下单方式">
@@ -190,7 +228,7 @@
         </div>
         <form id="orderForm">
           <div class="menu-grid" id="menuGrid" role="group" aria-label="饮品"></div>
-          <div id="customFields" style="margin:16px 0" hidden>
+          <div id="customFields" style="margin:18px 0" hidden>
             <input id="customOrder" type="text" placeholder="例如：大杯少冰七分糖拿铁" disabled>
           </div>
           <div id="specRows">
@@ -206,13 +244,21 @@
               </div>
             </div>
           </div>
-          <div class="preview-line" id="orderSummary">正在读取饮品菜单…</div>
-          <button class="btn primary full" id="run" type="submit" disabled>提交制作 →</button>
+          <div class="order-cta-box">
+            <div class="preview-bar">
+              <strong id="orderSummary">正在读取饮品菜单…</strong>
+              <span class="badge ok num" id="estStepsBadge">6 步流程</span>
+            </div>
+            <button class="btn primary full" id="run" type="submit" disabled>提交制作 →</button>
+            <div class="meta-strip">
+              <span class="muted" id="status">等待连接</span>
+              <span class="muted">视觉多模态自动验收 · 全程可随时停止</span>
+            </div>
+          </div>
         </form>
-        <p class="muted" id="status" style="margin-top:10px">等待连接</p>
       </section>
 
-      <section class="card pad monitor" aria-labelledby="monitorTitle">
+      <section class="card pad order-card monitor" aria-labelledby="monitorTitle">
         <div class="row-between" style="margin-bottom:14px">
           <h2 id="monitorTitle">制作进度</h2>
           <span class="badge" id="cupBadge">待命</span>
@@ -222,27 +268,31 @@
             <svg viewBox="0 0 80 80"><circle class="ring-bg" cx="40" cy="40" r="34"/><circle class="ring-fg" id="ringFg" cx="40" cy="40" r="34" stroke-dasharray="213.6" stroke-dashoffset="213.6"/></svg>
             <div class="ring-val num" id="meterValue">—</div>
           </div>
-          <div style="min-width:0">
+          <div style="min-width:0;position:relative;z-index:1">
             <div class="kicker" id="boardKicker">当前任务</div>
             <h3 id="boardTitle">等待订单</h3>
-            <p id="boardDetail">提交饮品后，这里会实时展示当前步骤与视觉 API 验收状态。</p>
+            <p id="boardDetail">右侧已按当前饮品规格预览预计执行步骤；提交后将实时显示动作与视觉 API 验收状态。</p>
           </div>
         </div>
 
         <!-- 专属视觉 API 实时识别条 -->
         <div class="api-strip" id="apiStrip" hidden>
-          <div class="row"><span class="dot pulse" style="background:var(--gold)"></span><strong id="apiMain">视觉 API 识别中</strong></div>
+          <div class="row"><span class="dot pulse" style="background:var(--amber)"></span><strong id="apiMain">视觉 API 识别中</strong></div>
           <div class="row" id="apiTags" style="flex-wrap:wrap;gap:6px"></div>
         </div>
         <p id="connection" class="warn-mini" hidden></p>
 
+        <div class="timeline-head">
+          <h3 id="timelineTitle">预计制作流程</h3>
+          <span class="muted" id="timelineSub">切换冰量或加糖将实时更新步骤</span>
+        </div>
         <ol class="timeline" id="timeline"></ol>
         <div id="resultTables"></div>
 
         <div class="order-foot">
           <button class="btn danger" id="stop" type="button" hidden disabled>停止 Agent 流程</button>
           <details id="rawDetails" style="margin-left:auto;width:100%">
-            <summary style="cursor:pointer;font-size:12px;font-weight:650;color:var(--muted);text-align:right">步骤明细与原始 JSON</summary>
+            <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--muted);text-align:right">步骤明细与原始 JSON</summary>
             <pre id="raw">等待订单</pre>
           </details>
         </div>
@@ -250,18 +300,18 @@
     </div>
   </main>
 
-  <!-- ==================== 页面 2：底盘导航（宽松 60/40 两栏） ==================== -->
+  <!-- ==================== 页面 2：底盘导航（61/39 舒展两栏） ==================== -->
   <main class="wrap" id="navPage" hidden>
     <div class="nav-grid">
-      <!-- 左 60%：交互式 2D 场地画布 -->
+      <!-- 左 61%：交互式 2D 工程蓝图画布 -->
       <section class="card" aria-label="2D 实时场地与路径视图">
         <div class="canvas-bar">
           <div class="row" style="flex-wrap:wrap">
-            <span class="badge" id="navStatePill"><span class="dot" id="navStateDot"></span> <span id="navStateTxt">等待读取</span></span>
-            <span class="num" style="font-size:13px;font-weight:700" id="poseReadout">X 0.000m · Y 0.000m · 朝向 0.0°</span>
+            <span class="badge ok" id="navStatePill"><span class="dot ok" id="navStateDot"></span> <span id="navStateTxt">等待读取</span></span>
+            <span class="pose-pill num" id="poseReadout">X 0.000m · Y 0.000m · 朝向 0.0°</span>
           </div>
           <div class="row" style="flex-wrap:wrap;gap:6px">
-            <button type="button" class="btn sm" id="btnSetOrigin" title="将机器人当前位置设为局部原点 (0,0,0°)">设为原点 (0,0,0°)</button>
+            <button type="button" class="btn sm soft-blue" id="btnSetOrigin" title="将机器人当前位置设为局部原点 (0,0,0°)">设为原点 (0,0,0°)</button>
             <button type="button" class="btn sm" id="btnResetOrigin" hidden title="恢复为底盘默认硬件原点">重置原点</button>
             <div class="seg" id="canvasToolSeg" role="group" aria-label="画布工具">
               <button type="button" data-tool="view" aria-pressed="true">查看</button>
@@ -272,11 +322,14 @@
         </div>
 
         <div class="canvas-stage" id="canvasStage">
-          <svg id="mapSvg" viewBox="0 0 800 520" xmlns="http://www.w3.org/2000/svg">
+          <svg id="mapSvg" viewBox="0 0 800 540" xmlns="http://www.w3.org/2000/svg">
             <defs>
-              <marker id="routeArrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 1 1 L 9 5 L 1 9 z" fill="#114232"/>
+              <marker id="routeArrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" fill="#2563eb"/>
               </marker>
+              <pattern id="zoneHatch" width="10" height="10" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+                <line x1="0" y1="0" x2="0" y2="10" stroke="#f59e0b" stroke-opacity="0.16" stroke-width="2"/>
+              </pattern>
             </defs>
             <g id="layerGrid"></g>
             <g id="layerZones"></g>
@@ -284,12 +337,13 @@
             <g id="layerPlaces"></g>
             <g id="layerRobot"></g>
           </svg>
-          <div class="canvas-hint" id="canvasHint">滚轮缩放 · 拖拽平移 · 画布上方为原点正前（0°），右为 -Y</div>
+          <div class="compass-badge">↑ 原点正前 +X (0°) · 左 +Y</div>
+          <div class="canvas-hint" id="canvasHint">查看模式：滚轮缩放 · 拖空白平移 · 点点位前往/改名/加入路线 · 点桌子选中编辑</div>
           <div class="canvas-tools">
-            <span class="muted num" id="scaleLabel" style="padding-inline:4px">1格=0.5m</span>
+            <span class="muted num" id="scaleLabel" style="padding-inline:4px;font-weight:700">1格=0.5m</span>
             <button type="button" class="btn sm" id="zoomOut">−</button>
             <button type="button" class="btn sm" id="zoomIn">+</button>
-            <button type="button" class="btn sm" id="zoomFit">自适应</button>
+            <button type="button" class="btn sm soft-blue" id="zoomFit">自适应</button>
           </div>
           <!-- 画布浮动弹框（标点 / 改名 / 改朝向 / 桌子编辑） -->
           <div class="popover" id="mapPopover" hidden></div>
@@ -304,24 +358,24 @@
         </div>
       </section>
 
-      <!-- 右 40%：常驻急停 + 双速度滑块 + 键盘微调 / 点位折线双标签 -->
+      <!-- 右 39%：常驻鲜红急停 + 双彩条速度滑块 + 键盘微调 / 点位折线双标签 -->
       <aside style="display:flex;flex-direction:column;gap:16px">
         <section class="card safety-card">
           <button type="button" class="estop-btn" id="navCancel"><span>■ 紧急刹停 STOP</span><span class="kbd-tag">空格 Space</span></button>
-          <div>
-            <div class="row-between" style="margin-bottom:6px">
-              <span class="muted" style="font-weight:700">速度调节（随时拖动，松手生效）</span>
+          <div class="speed-box">
+            <div class="row-between" style="margin-bottom:9px">
+              <span style="font-size:12.5px;font-weight:750;color:var(--ink2)">速度调节（拖动松手即生效）</span>
               <button type="button" class="btn sm" id="btnSpeedReset">恢复默认</button>
             </div>
             <div class="slider-row">
-              <span>线速度</span>
+              <span class="lbl">线速度</span>
               <input id="spdLin" type="range" min="0.03" max="0.30" step="0.01" value="0.15">
-              <strong id="spdLinVal" class="num">0.15 m/s</strong>
+              <span id="spdLinVal" class="speed-val num">0.15 m/s</span>
             </div>
-            <div class="slider-row" style="margin-top:6px">
-              <span>转向速</span>
+            <div class="slider-row ang" style="margin-top:8px">
+              <span class="lbl">转向速</span>
               <input id="spdAng" type="range" min="3" max="30" step="1" value="15">
-              <strong id="spdAngVal" class="num">15 °/s</strong>
+              <span id="spdAngVal" class="speed-val num">15 °/s</span>
             </div>
           </div>
         </section>
@@ -335,7 +389,7 @@
           <!-- 子标签 1：键盘与微调 -->
           <div class="sub-body" id="paneJog">
             <div class="switch-row">
-              <div><strong style="font-size:13px">键盘操控</strong><div class="muted">WASD 前后左右 · QE 左右转 · 空格急停</div></div>
+              <div><strong style="font-size:13px;color:var(--blue2)">键盘操控</strong><div class="muted">WASD 前后左右 · QE 左右转 · 空格无条件急停</div></div>
               <button type="button" class="toggle" id="kbdToggle" aria-pressed="true" aria-label="开启键盘操控"></button>
             </div>
             <div class="step-line">
@@ -367,15 +421,15 @@
               <button type="button" class="keycap nav-move" data-dir="right" data-key="d"><span class="k">D</span><span class="d">→ 右移</span><small class="num" id="lblRight">-0.05m</small></button>
             </div>
 
-            <details style="border-top:1px solid var(--line);padding-top:10px">
-              <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--brand)">自定义组合微调（负数 = 反方向，单次 ±0.50m / ±45°）</summary>
+            <details style="border-top:1px solid var(--line);padding-top:11px">
+              <summary style="cursor:pointer;font-size:12.5px;font-weight:750;color:var(--blue)">自定义组合微调（负数 = 反方向，单次 ±0.50m / ±45°）</summary>
               <form id="navComboForm" style="margin-top:10px">
                 <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px">
                   <div><div class="muted">前进 (m)</div><input id="navFwd" class="num" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
                   <div><div class="muted">左移 (m)</div><input id="navLeft" class="num" type="number" step="0.01" min="-0.5" max="0.5" value="0"></div>
                   <div><div class="muted">左转 (°)</div><input id="navTurn" class="num" type="number" step="1" min="-45" max="45" value="0"></div>
                 </div>
-                <button class="btn primary full" id="navComboRun" type="submit">执行组合微调 →</button>
+                <button class="btn blue full" id="navComboRun" type="submit">执行组合微调 →</button>
               </form>
             </details>
             <div class="warn-mini">直线插值、无激光避障，移动前确认通道清空；单次微调限幅 ±0.50m / ±45°。</div>
@@ -392,24 +446,24 @@
 
             <div class="builder">
               <div class="row-between">
-                <h3>自由折线编排（任意顺序 / 任意段数）</h3>
+                <h3 style="color:var(--blue2)">自由折线编排（任意顺序 / 任意段数）</h3>
                 <button type="button" class="btn sm" id="btnClearChain">清空</button>
               </div>
-              <div class="chain" id="routeChain"><span class="muted">点击上方点位旁的「+ 路线」按顺序拼装路径</span></div>
+              <div class="chain" id="routeChain"><span class="muted">点击点位旁的「+ 路线」或点画布点位按顺序拼装</span></div>
               <div class="row" style="gap:8px;margin-top:8px">
                 <input id="routeNameInput" type="text" placeholder="路线名（可留空自动命名）" maxlength="120">
-                <label class="row" style="gap:5px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer">
+                <label class="row" style="gap:5px;font-size:12px;color:var(--ink2);white-space:nowrap;cursor:pointer;font-weight:650">
                   <input id="routeBidir" type="checkbox" checked> 双向返程
                 </label>
               </div>
               <div class="row" style="gap:8px;margin-top:10px">
-                <button type="button" class="btn primary" id="btnRunRoute" style="flex:1" disabled>按路线出发 →</button>
-                <button type="button" class="btn" id="btnSaveRoute" disabled>保存路线</button>
+                <button type="button" class="btn blue" id="btnRunRoute" style="flex:1" disabled>按路线出发 →</button>
+                <button type="button" class="btn soft-blue" id="btnSaveRoute" disabled>保存路线</button>
               </div>
             </div>
 
-            <div style="margin-top:14px">
-              <div class="row-between"><h3>已保存路线（routes.json）</h3><span class="muted" id="routeCount">0 条</span></div>
+            <div style="margin-top:15px">
+              <div class="row-between"><h3>已保存路线（routes.json）</h3><span class="badge blue num" id="routeCount">0 条</span></div>
               <div class="rt-list" id="rtList"></div>
             </div>
           </div>
@@ -427,6 +481,16 @@
   const verdicts = {pass:'已完成', fail:'失败', unknown:'待确认'};
   const obsText = {completed:'已识别完成', candidate:'候选完成（二次确认）', incomplete:'尚未识别完成', camera_unavailable:'相机无图', verifier_error:'识别请求异常'};
   const stepNames = {accept_order:'接单',prepare_cup:'取杯贴标',brew:'接浓缩',add_syrup:'加糖浆',add_milk:'倒奶',add_ice:'加冰',pour_coffee:'倒入浓缩',seal_lid:'压盖'};
+  const stepHints = {
+    accept_order:'确认饮品规格并生成动作计划',
+    prepare_cup:'杯架取饮用杯，贴标并放置工作区',
+    brew:'小杯置咖啡机出液口，按键萃取浓缩',
+    add_syrup:'按甜度规格泵入额外糖浆',
+    add_milk:'倒入牛奶并将奶盒放回桌面右侧原位',
+    add_ice:'按冰量规格铲入适量冰块',
+    pour_coffee:'将浓缩倒入饮用杯，小杯放回正前方',
+    seal_lid:'压紧杯盖并将成品杯移至出杯位置',
+  };
   const RING_C = 2 * Math.PI * 34;
 
   // -------------------- 全局与点单状态 --------------------
@@ -438,8 +502,26 @@
 
   function stepName(s) { return stepNames[s] || s || '—'; }
   function drinkSvg(id) {
-    if (id === 'latte') return '<svg width="44" height="44" viewBox="0 0 48 48"><ellipse cx="24" cy="36" rx="16" ry="5" fill="#e6ece8"/><path d="M10 18h24v8a12 12 0 0 1-24 0v-8Z" fill="#fff" stroke="#181b19" stroke-width="2"/><path d="M34 20h3a4 4 0 0 1 0 8h-3" fill="none" stroke="#181b19" stroke-width="2"/><ellipse cx="22" cy="18" rx="12" ry="5" fill="#c78e52" stroke="#181b19" stroke-width="1.8"/><path d="M22 14.5c2 1.8 3 3 3 4.3a3 3 0 1 1-6 0c0-1.3 1-2.5 3-4.3Z" fill="#fff7e6"/></svg>';
-    return '<svg width="44" height="44" viewBox="0 0 48 48"><ellipse cx="24" cy="36" rx="16" ry="5" fill="#e6ece8"/><path d="M11 17h22l-2 15a4 4 0 0 1-4 3.5H17a4 4 0 0 1-4-3.5l-2-15Z" fill="#fff" stroke="#181b19" stroke-width="2"/><path d="M13 21h18l-1.4 10a2.5 2.5 0 0 1-2.5 2.2h-10.2a2.5 2.5 0 0 1-2.5-2.2L13 21Z" fill="#4a2c1d"/><ellipse cx="22" cy="21" rx="9" ry="2.6" fill="#9b6236"/></svg>';
+    if (id === 'latte') return '<svg width="48" height="48" viewBox="0 0 48 48"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M10 18h24v8a12 12 0 0 1-24 0v-8Z" fill="#fff" stroke="#0f172a" stroke-width="2"/><path d="M34 20h3a4 4 0 0 1 0 8h-3" fill="none" stroke="#0f172a" stroke-width="2"/><ellipse cx="22" cy="18" rx="12" ry="5" fill="#d97706" stroke="#0f172a" stroke-width="1.8"/><path d="M22 14.3c2.1 1.8 3 3.1 3 4.4a3 3 0 1 1-6 0c0-1.3 1-2.6 3-4.4Z" fill="#fffbeb"/></svg>';
+    return '<svg width="48" height="48" viewBox="0 0 48 48"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M11 17h22l-2 15a4 4 0 0 1-4 3.5H17a4 4 0 0 1-4-3.5l-2-15Z" fill="#fff" stroke="#0f172a" stroke-width="2"/><path d="M13 21h18l-1.4 10a2.5 2.5 0 0 1-2.5 2.2h-10.2a2.5 2.5 0 0 1-2.5-2.2L13 21Z" fill="#5c3317"/><ellipse cx="22" cy="21" rx="9" ry="2.6" fill="#b45309"/></svg>';
+  }
+  function predictedSteps() {
+    const list = ['accept_order', 'prepare_cup', 'brew'];
+    if (!custom && selectedOpts.sweetness && selectedOpts.sweetness !== 'none') list.push('add_syrup');
+    list.push('add_milk', 'pour_coffee');
+    if (!custom && ['less', 'standard', 'extra'].includes(selectedOpts.serving)) list.push('add_ice');
+    list.push('seal_lid');
+    return list;
+  }
+  function renderIdlePreview() {
+    if (serverRunning || requestPending || lastRunId) return;
+    const steps = predictedSteps();
+    $('estStepsBadge').textContent = `${steps.length} 步流程`;
+    $('timelineTitle').textContent = '预计制作流程（待命预览）';
+    $('timelineSub').textContent = custom ? '将由订单文本自动解析具体步骤' : `当前配置共 ${steps.length} 步 · 切换冰量/加糖实时联动`;
+    $('timeline').innerHTML = steps.map((id, i) =>
+      `<li><span class="node num">${i + 1}</span><span><strong>${i + 1}. ${esc(stepName(id))}</strong> <span class="muted" style="margin-left:6px">${esc(stepHints[id] || '')}</span></span><span class="st">待执行</span></li>`
+    ).join('');
   }
   function orderParts() {
     return [...options.map(k => selectedDrink?.labels?.[k]?.[selectedOpts[k]] ?? selectedOpts[k]), selectedDrink?.name].filter(Boolean);
@@ -450,6 +532,9 @@
     $('orderSummary').textContent = txt + (n > 1 ? ` × ${n}` : ' × 1');
     $('minusCup').disabled = n <= 1;
     $('plusCup').disabled = n >= 20;
+    const steps = predictedSteps();
+    $('estStepsBadge').textContent = custom ? '文本解析' : `${steps.length} 步流程`;
+    renderIdlePreview();
   }
   function renderOptionChips() {
     if (!selectedDrink) return;
@@ -516,6 +601,7 @@
     connected = ok;
     $('netDot').className = 'dot ' + (ok ? 'ok' : 'fail');
     $('netTxt').textContent = ok ? 'Agent 已连接' : '连接中断';
+    $('network').className = 'badge ' + (ok ? 'ok' : 'fail');
     $('connection').hidden = ok;
     $('connection').textContent = ok ? '' : '与 Agent 暂时断开，正在自动重连…';
   }
@@ -523,15 +609,21 @@
     lastProgress = '';
     setHero('当前任务', title, detail, 0, 0, badge, cls);
     $('apiStrip').hidden = true;
-    $('timeline').replaceChildren();
     $('resultTables').replaceChildren();
     $('raw').textContent = raw ? JSON.stringify(raw, null, 2) : '等待订单';
+    if (!serverRunning && !requestPending && !lastRunId) {
+      renderIdlePreview();
+    } else {
+      $('timeline').replaceChildren();
+    }
   }
   function renderProgress(data) {
     const key = JSON.stringify([data.run_id, data.stopping, data.progress]);
     if (key === lastProgress) return;
     const p = data.progress;
     if (!p) {
+      $('timelineTitle').textContent = '实时执行步骤';
+      $('timelineSub').textContent = '正在规划步骤…';
       clearOrderView(data.stopping ? '正在停止' : '已接单', '等待 Agent 生成并下发制作步骤…', null, data.stopping ? '停止中' : '运行中', 'warn');
     } else {
       const steps = p.steps || [], idx = p.step_index, cur = steps[idx];
@@ -554,6 +646,8 @@
         $('apiTags').innerHTML = tags.map(t => `<span class="badge warn">${esc(t)}</span>`).join('');
       }
 
+      $('timelineTitle').textContent = '实时执行步骤';
+      $('timelineSub').textContent = `已完成 ${doneCount} / ${steps.length} 步`;
       $('timeline').innerHTML = steps.map((s, i) => {
         const active = idx === i && !s.verdict;
         const mark = s.verdict === 'pass' ? '✓' : s.verdict === 'fail' ? '✕' : active ? '●' : String(i + 1);
@@ -562,7 +656,7 @@
           : s.verdict ? (verdicts[s.verdict] || s.verdict)
           : active ? (p.polls > 0 ? `API 识别第 ${p.polls} 次` : (phases[p.phase] || '执行中'))
           : '待执行';
-        return `<li${active ? ' aria-current="step"' : ''}${s.verdict ? ` data-verdict="${esc(s.verdict)}"` : ''}><span class="node num">${mark}</span><span>${i + 1}. ${esc(stepName(s.id))} <span class="muted" style="margin-left:6px">${esc(s.instruction || '')}</span></span><span class="st num">${esc(st)}</span></li>`;
+        return `<li${active ? ' aria-current="step"' : ''}${s.verdict ? ` data-verdict="${esc(s.verdict)}"` : ''}><span class="node num">${mark}</span><span><strong>${i + 1}. ${esc(stepName(s.id))}</strong> <span class="muted" style="margin-left:6px">${esc(s.instruction || '')}</span></span><span class="st num">${esc(st)}</span></li>`;
       }).join('');
       $('resultTables').replaceChildren();
       $('raw').textContent = JSON.stringify(p, null, 2);
@@ -573,6 +667,8 @@
     lastProgress = '';
     $('apiStrip').hidden = true;
     if (data.error) {
+      $('timelineTitle').textContent = '执行结果';
+      $('timelineSub').textContent = '流程出现异常';
       clearOrderView('流程出错', data.error, data, '异常', 'fail');
       $('status').textContent = '请查看运行结果。';
       return;
@@ -585,13 +681,15 @@
     setHero('订单结果', title, `${cups[0]?.order || '当前订单'} · 完成 ${okCups} / ${total} 杯`, okCups, total, title, cls);
     $('status').textContent = title;
     const lastCup = cups[cups.length - 1];
+    $('timelineTitle').textContent = '本次执行步骤明细';
+    $('timelineSub').textContent = `共 ${(lastCup?.steps || []).length} 步`;
     $('timeline').innerHTML = (lastCup?.steps || []).map((s, i) => {
       const mark = s.verdict === 'pass' ? '✓' : s.verdict === 'fail' ? '✕' : String(i + 1);
       const st = (verdicts[s.verdict] || s.verdict) + ` · ${Number(s.elapsed_s || 0).toFixed(1)}s` + (s.completion_polls ? ` · 识别${s.completion_polls}次` : '');
-      return `<li data-verdict="${esc(s.verdict)}"><span class="node num">${mark}</span><span>${i + 1}. ${esc(stepName(s.step))}</span><span class="st num">${esc(st)}</span></li>`;
+      return `<li data-verdict="${esc(s.verdict)}"><span class="node num">${mark}</span><span><strong>${i + 1}. ${esc(stepName(s.step))}</strong></span><span class="st num">${esc(st)}</span></li>`;
     }).join('');
     const timings = a => a?.length ? a.map(x => Number(x).toFixed(0)).join(', ') + ' ms' : '—';
-    $('resultTables').innerHTML = cups.map((cup, i) => `<details style="margin-top:12px"${!cup.ok ? ' open' : ''}><summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--brand)">第 ${i + 1} 杯明细 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap"><table><thead><tr><th>步骤</th><th>判定</th><th>识别次数</th><th>总耗时</th><th>单轮识别</th><th>工位</th><th>说明</th></tr></thead><tbody>${(cup.steps || []).map(s => `<tr><td>${esc(stepName(s.step))}</td><td>${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${s.completion_polls || 0}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || s.vision_reason || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
+    $('resultTables').innerHTML = cups.map((cup, i) => `<details style="margin-top:12px"${!cup.ok ? ' open' : ''}><summary style="cursor:pointer;font-size:12px;font-weight:750;color:var(--brand)">第 ${i + 1} 杯明细 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap"><table><thead><tr><th>步骤</th><th>判定</th><th>识别次数</th><th>总耗时</th><th>单轮识别</th><th>工位</th><th>说明</th></tr></thead><tbody>${(cup.steps || []).map(s => `<tr><td>${esc(stepName(s.step))}</td><td>${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${s.completion_polls || 0}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || s.vision_reason || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
     $('raw').textContent = JSON.stringify(data, null, 2);
   }
   function applyRunState(data) {
@@ -614,7 +712,7 @@
       $('status').textContent = '可以下单';
     } else if (liveStatus && !data.run_id && (lastProgress || knownResult)) {
       knownResult = null;
-      clearOrderView('等待订单', '提交饮品后，这里会实时展示当前步骤与视觉 API 验收状态。');
+      clearOrderView('等待订单', '右侧已按当前饮品规格预览预计执行步骤；提交后将实时显示动作与视觉 API 验收状态。');
       $('status').textContent = '可以下单';
     } else if (!requestPending && !data.run_id && $('status').textContent === '等待连接') {
       $('status').textContent = '可以下单';
@@ -681,10 +779,9 @@
   let places = {}, routes = [], zones = [], routeDraft = [], hoveredRoute = null, selectedZoneId = null;
   let canvasTool = 'view'; // 'view' | 'pin' | 'zone'
   const navLogs = [];
-  // 视图参数：画布中心对应的世界坐标 (cx, cy)，以及缩放像素/米 (ppm)。
-  // 坐标系固定朝向：原点 0° 朝上（+X 向上，+Y 向左，-Y 向右）。
-  const view = {cx: 0.4, cy: 0.0, ppm: 140};
-  const SVG_W = 800, SVG_H = 520;
+  // 视图参数：坐标系固定朝向（原点 0° 朝上，+X 向上，+Y 向左，-Y 向右）。
+  const view = {cx: 0.4, cy: 0.0, ppm: 145};
+  const SVG_W = 800, SVG_H = 540;
   const w2s = (wx, wy) => [SVG_W / 2 - (wy - view.cy) * view.ppm, SVG_H / 2 - (wx - view.cx) * view.ppm];
   const s2w = (sx, sy) => [view.cx - (sy - SVG_H / 2) / view.ppm, view.cy - (sx - SVG_W / 2) / view.ppm];
 
@@ -729,9 +826,9 @@
     const pStr = Array.isArray(pose) && pose.length >= 3 ? `${Number(pose[0]).toFixed(2)}, ${Number(pose[1]).toFixed(2)}, ${(Number(pose[2])*180/Math.PI).toFixed(0)}°` : '—';
     navLogs.unshift({t, action, ok, pStr, note});
     if (navLogs.length > 20) navLogs.pop();
-    $('latestLog').innerHTML = `最近：<strong>${esc(action)}</strong> · <span style="color:${ok ? 'var(--ok)' : 'var(--red)'};font-weight:700">${ok ? '成功' : '失败'}</span> · <span class="num">${esc(note)}</span>`;
+    $('latestLog').innerHTML = `最近：<strong>${esc(action)}</strong> · <span style="color:${ok ? 'var(--ok)' : 'var(--red2)'};font-weight:750">${ok ? '成功' : '失败'}</span> · <span class="num">${esc(note)}</span>`;
     $('toggleLogs').textContent = ($('logList').hidden ? '展开记录' : '收起记录') + ` (${navLogs.length}) ▾`;
-    $('logList').innerHTML = navLogs.map(r => `<div class="log-item"><span class="num">${esc(r.t)} · ${esc(r.action)}</span><span class="num" style="color:${r.ok ? 'var(--ok)' : 'var(--red)'}">${r.ok ? '成功' : '失败'} (${esc(r.pStr)}) ${esc(r.note)}</span></div>`).join('');
+    $('logList').innerHTML = navLogs.map(r => `<div class="log-item"><span class="num">${esc(r.t)} · ${esc(r.action)}</span><span class="num" style="color:${r.ok ? 'var(--ok)' : 'var(--red2)'};font-weight:650">${r.ok ? '成功' : '失败'} (${esc(r.pStr)}) ${esc(r.note)}</span></div>`).join('');
   }
   $('toggleLogs').onclick = () => {
     $('logList').hidden = !$('logList').hidden;
@@ -805,8 +902,10 @@
       $('btnSetOrigin').textContent = originCalibrated ? '重设原点 (已标定)' : '设为原点 (0,0,0°)';
       if (data.speed && !$('spdLin').matches(':active') && !$('spdAng').matches(':active')) syncSpeedUI(data.speed);
       const stateMap = {ready:'空闲 · 可移动', idle:'空闲 · 可移动', navigating:'底盘移动中', stopping:'急停中', error:'未连接'};
+      const pillCls = navState === 'ready' || navState === 'idle' ? 'ok' : navState === 'error' ? 'fail' : 'warn';
+      $('navStatePill').className = 'badge ' + pillCls;
       $('navStateTxt').textContent = (stateMap[navState] || navState) + (data.dry_run ? ' [模拟]' : '');
-      $('navStateDot').className = 'dot ' + (navState === 'ready' || navState === 'idle' ? 'ok' : navState === 'error' ? 'fail' : 'pulse');
+      $('navStateDot').className = 'dot ' + (pillCls === 'warn' ? 'pulse' : pillCls);
       $('navReadyBadge').textContent = navOnline ? '8002 已就绪' : '8002 离线';
       $('navReadyBadge').className = 'badge ' + (navOnline ? 'ok' : 'fail');
       if (Array.isArray(data.pose) && data.pose.length >= 3) {
@@ -819,6 +918,7 @@
       renderMap();
     } catch {
       navOnline = false; navState = 'error';
+      $('navStatePill').className = 'badge fail';
       $('navStateTxt').textContent = '连接失败';
       $('navStateDot').className = 'dot fail';
       $('navReadyBadge').textContent = '8002 离线';
@@ -1014,8 +1114,8 @@
       $('routeChain').innerHTML = '<span class="muted">点击点位旁的「+ 路线」或点画布点位按顺序拼装</span>';
     } else {
       $('routeChain').innerHTML = routeDraft.map((name, i) =>
-        (i ? '<span class="muted">→</span>' : '') +
-        `<span class="chain-pill">${esc(name)}<button type="button" data-rm="${i}" title="移除">×</button></span>`
+        (i ? '<span style="color:var(--blue);font-weight:800">→</span>' : '') +
+        `<span class="chain-pill">${i + 1}. ${esc(name)}<button type="button" data-rm="${i}" title="移除">×</button></span>`
       ).join('');
       $('routeChain').querySelectorAll('button[data-rm]').forEach(b => b.onclick = () => {
         routeDraft.splice(Number(b.dataset.rm), 1);
@@ -1054,7 +1154,7 @@
         <div class="wp-meta"><strong>${esc(name)}</strong><small>${Number(p.x).toFixed(2)}m, ${Number(p.y).toFixed(2)}m, ${deg}°</small></div>
         <div class="row" style="gap:4px;flex:none">
           <button type="button" class="btn sm primary wp-go" data-go="${esc(name)}">前往</button>
-          <button type="button" class="btn sm" data-add="${esc(name)}" title="加入折线">+路线</button>
+          <button type="button" class="btn sm soft-blue" data-add="${esc(name)}" title="加入折线">+路线</button>
           <button type="button" class="btn sm" data-upd="${esc(name)}" title="用当前位置覆盖">更新</button>
           <button type="button" class="btn sm danger" data-del="${esc(name)}" title="删除">删</button>
         </div></div>`;
@@ -1071,8 +1171,8 @@
       return `<div class="rt-row" data-rtid="${esc(rt.id)}">
         <div class="wp-meta"><strong>${esc(rt.name)}</strong><small>${esc(wps.join(' → '))}</small></div>
         <div class="row" style="gap:4px;flex:none">
-          <button type="button" class="btn sm primary rt-go" data-run="${esc(rt.id)}">出发</button>
-          ${rt.bidirectional ? `<button type="button" class="btn sm rt-go" data-rev="${esc(rt.id)}">返程</button>` : ''}
+          <button type="button" class="btn sm blue rt-go" data-run="${esc(rt.id)}">出发</button>
+          ${rt.bidirectional ? `<button type="button" class="btn sm soft-blue rt-go" data-rev="${esc(rt.id)}">返程</button>` : ''}
           <button type="button" class="btn sm danger" data-rtdel="${esc(rt.id)}">删</button>
         </div></div>`;
     }).join('') : '<div class="muted" style="padding:6px 4px">暂无已保存路线</div>';
@@ -1104,7 +1204,7 @@
     renderRouteBuilder();
   }
 
-  // -------------------- 2D SVG 画布绘制与交互（缩放/平移/标点/画桌子/缩放桌子） --------------------
+  // -------------------- 2D SVG 工程蓝图画布绘制与交互 --------------------
   function gridStep() {
     const targetPx = 72, raw = targetPx / view.ppm;
     for (const s of [0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10]) if (s >= raw) return s;
@@ -1137,20 +1237,26 @@
     for (let x = minX; x <= maxX + 1e-6; x += step) {
       const [, sy] = w2s(x, 0);
       const zero = Math.abs(x) < 1e-6;
-      grid += `<line x1="0" y1="${sy}" x2="${SVG_W}" y2="${sy}" stroke="${zero ? '#b7c7be' : '#e7ebe8'}" stroke-width="${zero ? 1.5 : 1}"/>`;
-      grid += `<text x="6" y="${sy - 3}" font-size="10" fill="#8b9690">${x.toFixed(step < 1 ? 1 : 0)}m</text>`;
+      grid += `<line x1="0" y1="${sy}" x2="${SVG_W}" y2="${sy}" stroke="${zero ? '#93c5fd' : '#e2eaf3'}" stroke-width="${zero ? 1.8 : 1}"/>`;
+      grid += `<text x="8" y="${sy - 4}" font-size="10.5" font-weight="${zero ? 700 : 500}" fill="${zero ? '#2563eb' : '#94a3b8'}">${x.toFixed(step < 1 ? 1 : 0)}m</text>`;
     }
     for (let y = minY; y <= maxY + 1e-6; y += step) {
       const [sx] = w2s(0, y);
       const zero = Math.abs(y) < 1e-6;
-      grid += `<line x1="${sx}" y1="0" x2="${sx}" y2="${SVG_H}" stroke="${zero ? '#b7c7be' : '#e7ebe8'}" stroke-width="${zero ? 1.5 : 1}"/>`;
-      grid += `<text x="${sx + 4}" y="14" font-size="10" fill="#8b9690">${y.toFixed(step < 1 ? 1 : 0)}m</text>`;
+      grid += `<line x1="${sx}" y1="0" x2="${sx}" y2="${SVG_H}" stroke="${zero ? '#6ee7b7' : '#e2eaf3'}" stroke-width="${zero ? 1.8 : 1}"/>`;
+      grid += `<text x="${sx + 5}" y="15" font-size="10.5" font-weight="${zero ? 700 : 500}" fill="${zero ? '#059669' : '#94a3b8'}">${y.toFixed(step < 1 ? 1 : 0)}m</text>`;
     }
     const [ox, oy] = w2s(0, 0);
-    grid += `<g transform="translate(${ox},${oy})"><line x1="-8" y1="0" x2="8" y2="0" stroke="#114232" stroke-width="1.8"/><line x1="0" y1="-8" x2="0" y2="8" stroke="#114232" stroke-width="1.8"/><text x="10" y="-6" font-size="11" font-weight="700" fill="#114232">${originCalibrated ? '(0,0) 软原点' : '(0,0) 原点'}</text></g>`;
+    grid += `<g transform="translate(${ox},${oy})">
+      <circle r="11" fill="none" stroke="#059669" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="3 3"/>
+      <line x1="-8" y1="0" x2="8" y2="0" stroke="#059669" stroke-width="2"/>
+      <line x1="0" y1="-8" x2="0" y2="8" stroke="#059669" stroke-width="2"/>
+      <rect x="12" y="-17" width="${originCalibrated ? 76 : 66}" height="19" rx="6" fill="rgba(255,255,255,.92)" stroke="#a7f3d0"/>
+      <text x="17" y="-4" font-size="10.5" font-weight="750" fill="#047857">${originCalibrated ? '(0,0) 软原点' : '(0,0) 原点'}</text>
+    </g>`;
     $('layerGrid').innerHTML = grid;
 
-    // 桌子 / 障碍区域
+    // 桌子 / 障碍区域（暖琥珀斜纹质感）
     let zHtml = '';
     for (const z of zones) {
       const [sx1, sy1] = w2s(z.x2, z.y2), [sx2, sy2] = w2s(z.x1, z.y1);
@@ -1158,25 +1264,26 @@
       const sel = z.id === selectedZoneId;
       const wM = (z.y2 - z.y1).toFixed(2), hM = (z.x2 - z.x1).toFixed(2);
       zHtml += `<g class="zone-g" data-zid="${esc(z.id)}" style="cursor:${canvasTool === 'zone' ? 'move' : 'pointer'}">
-        <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="8" fill="#efe6d7" fill-opacity=".85" stroke="${sel ? '#114232' : '#c9b493'}" stroke-width="${sel ? 2.2 : 1.5}"/>
-        <text x="${rx + rw / 2}" y="${ry + rh / 2}" text-anchor="middle" dominant-baseline="middle" font-size="12" font-weight="700" fill="#5b462a">${esc(z.name)}</text>
-        <text x="${rx + rw / 2}" y="${ry + rh / 2 + 15}" text-anchor="middle" font-size="10" fill="#8b7352">${wM}m × ${hM}m</text>`;
+        <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="10" fill="#fef3c7" fill-opacity=".86" stroke="${sel ? '#2563eb' : '#f59e0b'}" stroke-width="${sel ? 2.4 : 1.6}"/>
+        <rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="10" fill="url(#zoneHatch)"/>
+        <text x="${rx + rw / 2}" y="${ry + rh / 2 - 2}" text-anchor="middle" dominant-baseline="middle" font-size="13" font-weight="800" fill="#92400e">${esc(z.name)}</text>
+        <text x="${rx + rw / 2}" y="${ry + rh / 2 + 15}" text-anchor="middle" font-size="10.5" font-weight="650" fill="#b45309">${wM}m × ${hM}m</text>`;
       if (sel) {
         const corners = [['nw', rx, ry], ['ne', rx + rw, ry], ['sw', rx, ry + rh], ['se', rx + rw, ry + rh]];
         for (const [c, cx, cy] of corners) {
           const cur = (c === 'ne' || c === 'sw') ? 'nesw-resize' : 'nwse-resize';
-          zHtml += `<rect class="zone-handle" data-zid="${esc(z.id)}" data-corner="${c}" x="${cx - 5}" y="${cy - 5}" width="10" height="10" rx="2" fill="#fff" stroke="#114232" stroke-width="2" style="cursor:${cur}"/>`;
+          zHtml += `<rect class="zone-handle" data-zid="${esc(z.id)}" data-corner="${c}" x="${cx - 5.5}" y="${cy - 5.5}" width="11" height="11" rx="3" fill="#fff" stroke="#2563eb" stroke-width="2.2" style="cursor:${cur}"/>`;
         }
       }
       zHtml += '</g>';
     }
     if (dragZonePreview) {
       const {rx, ry, rw, rh} = dragZonePreview;
-      zHtml += `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="6" fill="#efe6d7" fill-opacity=".55" stroke="#114232" stroke-width="2" stroke-dasharray="5 4"/>`;
+      zHtml += `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="8" fill="#fef3c7" fill-opacity=".65" stroke="#2563eb" stroke-width="2" stroke-dasharray="6 4"/>`;
     }
     $('layerZones').innerHTML = zHtml;
 
-    // 折线路径预览（优先显示悬停路线，其次当前编排路线）
+    // 折线路径预览（醒目工程蓝虚线箭头）
     const activeWps = hoveredRoute || (routeDraft.length ? routeDraft : null);
     let rHtml = '';
     if (activeWps && activeWps.length) {
@@ -1186,33 +1293,39 @@
       for (let i = 0; i < pts.length - 1; i++) {
         const [x1, y1] = w2s(pts[i][0], pts[i][1]), [x2, y2] = w2s(pts[i + 1][0], pts[i + 1][1]);
         if (Math.hypot(x2 - x1, y2 - y1) < 2) continue;
-        rHtml += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#114232" stroke-width="2.6" stroke-dasharray="7 5" marker-end="url(#routeArrow)"/>`;
+        rHtml += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#2563eb" stroke-opacity=".2" stroke-width="7" stroke-linecap="round"/>`;
+        rHtml += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#2563eb" stroke-width="2.6" stroke-dasharray="7 5" marker-end="url(#routeArrow)"/>`;
       }
     }
     $('layerRoute').innerHTML = rHtml;
 
-    // 已保存点位
+    // 已保存点位（工程蓝 / 暖琥珀编排态 / 翡翠绿在站态 + 白色圆角标签底）
     let pHtml = '';
     for (const [name, p] of Object.entries(places)) {
       const [sx, sy] = w2s(Number(p.x), Number(p.y));
       const deg = Number(p.yaw_rad || 0) * 180 / Math.PI;
       const inDraft = routeDraft.includes(name), atHere = navStation === name;
-      const pinClr = inDraft ? '#c88a32' : atHere ? '#1e7b4c' : '#114232';
+      const pinClr = inDraft ? '#d97706' : atHere ? '#059669' : '#2563eb';
+      const labelTxt = `${name} ${deg.toFixed(0)}°`;
+      const estW = Math.max(58, [...labelTxt].reduce((s, ch) => s + (/[\u4e00-\u9fff]/.test(ch) ? 12.2 : 6.6), 16));
       pHtml += `<g class="pin-g" data-pin="${esc(name)}" transform="translate(${sx},${sy})" style="cursor:pointer">
-        <circle r="${atHere ? 13 : 10}" fill="${pinClr}" fill-opacity="${atHere ? '.24' : '.16'}"/>
-        <circle r="5.5" fill="${pinClr}" stroke="#fff" stroke-width="2"/>
-        <g transform="rotate(${-deg})"><line x1="0" y1="0" x2="0" y2="-15" stroke="${pinClr}" stroke-width="2" stroke-linecap="round"/></g>
-        <text x="11" y="4" font-size="12" font-weight="700" fill="#181b19">${esc(name)} <tspan font-size="10" fill="#647069">(${deg.toFixed(0)}°)</tspan></text>
+        <circle r="${atHere ? 15 : 11}" fill="${pinClr}" fill-opacity="${atHere ? '.22' : '.16'}"/>
+        <circle r="6" fill="${pinClr}" stroke="#fff" stroke-width="2.2"/>
+        <g transform="rotate(${-deg})"><line x1="0" y1="0" x2="0" y2="-16" stroke="${pinClr}" stroke-width="2.2" stroke-linecap="round"/></g>
+        <rect x="11" y="-11" width="${estW}" height="21" rx="6" fill="rgba(255,255,255,.94)" stroke="${pinClr}" stroke-opacity=".35"/>
+        <text x="17" y="3.5" font-size="11.5" font-weight="750" fill="#0f172a">${esc(name)} <tspan font-size="10" fill="#64748b">${deg.toFixed(0)}°</tspan></text>
       </g>`;
     }
     $('layerPlaces').innerHTML = pHtml;
 
-    // 实时机器人箭头
+    // 实时机器人箭头（高辨识度翡翠青方向标）
     const [rx, ry] = w2s(navPose[0] || 0, navPose[1] || 0);
     const rdeg = (navPose[2] || 0) * 180 / Math.PI;
     $('layerRobot').innerHTML = `<g transform="translate(${rx},${ry}) rotate(${-rdeg})">
-      <circle r="16" fill="#114232" fill-opacity=".12"/>
-      <polygon points="0,-14 10,11 0,6 -10,11" fill="#114232" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+      <circle r="19" fill="#10b981" fill-opacity=".18"/>
+      <circle r="13" fill="#059669" fill-opacity=".16"/>
+      <polygon points="0,-16 11,11 0,5.5 -11,11" fill="#059669" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+      <circle cx="0" cy="-6" r="2.2" fill="#fde68a"/>
     </g>`;
   }
 
@@ -1222,8 +1335,8 @@
     const pop = $('mapPopover'), stage = $('canvasStage');
     pop.innerHTML = html;
     pop.hidden = false;
-    const left = Math.max(10, Math.min(stage.clientWidth - 275, sx * (stage.clientWidth / SVG_W) + 10));
-    const top = Math.max(10, Math.min(stage.clientHeight - 200, sy * (stage.clientHeight / SVG_H) - 20));
+    const left = Math.max(10, Math.min(stage.clientWidth - 280, sx * (stage.clientWidth / SVG_W) + 10));
+    const top = Math.max(10, Math.min(stage.clientHeight - 210, sy * (stage.clientHeight / SVG_H) - 20));
     pop.style.left = left + 'px';
     pop.style.top = top + 'px';
   }
@@ -1258,7 +1371,7 @@
       <input id="popYaw" class="num" type="number" step="1" min="-180" max="180" value="${defYaw}">
       <div class="row" style="margin-top:10px;justify-content:flex-end">
         <button type="button" class="btn sm" id="popCancel">取消</button>
-        <button type="button" class="btn sm primary" id="popSave">保存</button>
+        <button type="button" class="btn sm blue" id="popSave">保存</button>
       </div>`);
     const updateYawActive = () => {
       const cur = Number($('popYaw').value);
@@ -1288,7 +1401,7 @@
       <div class="muted num" style="margin-bottom:8px">(${Number(p.x).toFixed(2)}m, ${Number(p.y).toFixed(2)}m, ${deg}°)</div>
       <div class="row" style="flex-wrap:wrap;gap:6px">
         <button type="button" class="btn sm primary" id="paGo">前往 go_to</button>
-        <button type="button" class="btn sm" id="paRoute">+ 加入路线</button>
+        <button type="button" class="btn sm soft-blue" id="paRoute">+ 加入路线</button>
         <button type="button" class="btn sm" id="paEdit">改名 / 朝向</button>
         <button type="button" class="btn sm" id="paUpd">用当前位置更新</button>
         <button type="button" class="btn sm danger" id="paDel">删除</button>
@@ -1308,7 +1421,7 @@
       <input id="znName" type="text" value="${esc(z.name)}" maxlength="80">
       <div class="row" style="margin-top:8px;justify-content:space-between">
         <button type="button" class="btn sm danger" id="znDel">删除</button>
-        <div class="row" style="gap:6px"><button type="button" class="btn sm" id="znClose">关闭</button><button type="button" class="btn sm primary" id="znSave">保存名称</button></div>
+        <div class="row" style="gap:6px"><button type="button" class="btn sm" id="znClose">关闭</button><button type="button" class="btn sm blue" id="znSave">保存名称</button></div>
       </div>`);
     $('znClose').onclick = closePopover;
     $('znSave').onclick = async () => {

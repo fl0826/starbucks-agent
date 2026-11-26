@@ -974,15 +974,17 @@
     } catch {}
   }
 
+  async function navPost(path, body, fallbackErr='操作失败') {
+    const res = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const data = await res.json();
+    if (!res.ok || data.error || data.ok === false) throw new Error(data.error || `${fallbackErr} (HTTP ${res.status})`);
+    return data;
+  }
+
   $('btnSetOrigin').onclick = async () => {
     try {
-      const res = await fetch('/api/nav/origin', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'set'})});
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || '设置原点失败');
-      await fetch('/api/nav/places', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'save_at', name:'原点', x:0, y:0, yaw_rad:0}),
-      });
+      const data = await navPost('/api/nav/origin', {action:'set'}, '设置原点失败');
+      await navPost('/api/nav/places', {action:'save_at', name:'原点', x:0, y:0, yaw_rad:0}, '写入原点失败');
       pushLog('设为软原点 (0,0,0°)', true, data.pose, '已标定并同步「原点」点位');
       await Promise.all([refreshNavStatus(), refreshNavScene()]);
       fitView();
@@ -990,9 +992,7 @@
   };
   $('btnResetOrigin').onclick = async () => {
     try {
-      const res = await fetch('/api/nav/origin', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'reset'})});
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || '重置失败');
+      const data = await navPost('/api/nav/origin', {action:'reset'}, '重置失败');
       pushLog('重置为底盘默认原点', true, data.pose, '已重置');
       await Promise.all([refreshNavStatus(), refreshNavScene()]);
     } catch (e) { pushLog('重置原点', false, [], e.message); }
@@ -1019,11 +1019,21 @@
     $('navConfirmMask').hidden = true;
     renderMap();
   }
+  function matchSavedRoute(startSt, targetSt) {
+    if (!startSt || !targetSt || startSt === targetSt) return null;
+    for (const rt of routes) {
+      const wps = rt.waypoints || [];
+      if (wps.length < 2) continue;
+      if (wps[0] === startSt && wps[wps.length - 1] === targetSt) return wps.slice(1);
+      if (rt.bidirectional && wps[wps.length - 1] === startSt && wps[0] === targetSt) return wps.slice(0, -1).reverse();
+    }
+    return null;
+  }
   function sendGoTo(payload, label) {
     if (navBusy || serverRunning || navState === 'navigating' || navState === 'stopping') return;
     let seq = Array.isArray(payload.waypoints) && payload.waypoints.length
       ? [...payload.waypoints]
-      : (payload.station ? [payload.station] : []);
+      : (payload.station ? (matchSavedRoute(navStation, payload.station) || [payload.station]) : []);
     if (seq.length >= 2 && navStation && seq[0] === navStation) seq = seq.slice(1);
     const curX = Number(navPose[0] || 0), curY = Number(navPose[1] || 0);
     let prevX = curX, prevY = curY, totalDist = 0, firstDist = 0;
@@ -1148,31 +1158,23 @@
   async function savePlaceHere(name) {
     const clean = String(name || '').trim();
     if (!clean) return;
-    const res = await fetch('/api/nav/places', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'save', name:clean})});
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || '保存点位失败');
+    const data = await navPost('/api/nav/places', {action:'save', name:clean}, '保存点位失败');
     pushLog(`保存点位 ${clean}`, true, [data.pose.x, data.pose.y, data.pose.yaw_rad], '已写入');
     await Promise.all([refreshNavScene(), refreshNavStatus()]);
   }
   async function savePlaceAt(name, x, y, yawDeg) {
-    const res = await fetch('/api/nav/places', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'save_at', name, x, y, yaw_rad: yawDeg * Math.PI / 180})});
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || '标点失败');
+    const data = await navPost('/api/nav/places', {action:'save_at', name, x, y, yaw_rad: yawDeg * Math.PI / 180}, '标点失败');
     pushLog(`画布标点 ${name}`, true, [data.pose.x, data.pose.y, data.pose.yaw_rad], `${yawDeg}°`);
     await refreshNavScene();
   }
   async function renamePlace(oldName, newName) {
-    const res = await fetch('/api/nav/places', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'rename', old_name:oldName, new_name:newName})});
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || '重命名失败');
+    await navPost('/api/nav/places', {action:'rename', old_name:oldName, new_name:newName}, '重命名失败');
     routeDraft = routeDraft.map(n => n === oldName ? newName : n);
     pushLog(`重命名 ${oldName} → ${newName}`, true, [], '完成');
     await Promise.all([refreshNavScene(), refreshNavStatus()]);
   }
   async function deletePlace(name) {
-    const res = await fetch('/api/nav/places', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'delete', name})});
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || '删除失败');
+    await navPost('/api/nav/places', {action:'delete', name}, '删除失败');
     routeDraft = routeDraft.filter(n => n !== name);
     pushLog(`删除点位 ${name}`, true, [], '已删除');
     await Promise.all([refreshNavScene(), refreshNavStatus()]);
@@ -1216,12 +1218,7 @@
   $('btnSaveRoute').onclick = async () => {
     if (routeDraft.length < 2) return;
     try {
-      const res = await fetch('/api/nav/routes', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'save', name:$('routeNameInput').value.trim(), waypoints:[...routeDraft], bidirectional:$('routeBidir').checked}),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || '保存路线失败');
+      const data = await navPost('/api/nav/routes', {action:'save', name:$('routeNameInput').value.trim(), waypoints:[...routeDraft], bidirectional:$('routeBidir').checked}, '保存路线失败');
       $('routeNameInput').value = '';
       pushLog(`保存路线 ${data.name}`, true, [], `${data.waypoints.length} 个点`);
       await refreshNavScene();
@@ -1276,8 +1273,7 @@
     });
     $('rtList').querySelectorAll('[data-rtdel]').forEach(b => b.onclick = async () => {
       try {
-        const res = await fetch('/api/nav/routes', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'delete', id:b.dataset.rtdel})});
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await navPost('/api/nav/routes', {action:'delete', id:b.dataset.rtdel}, '删路线失败');
         hoveredRoute = null;
         pushLog('删除路线', true, [], '已删除');
         await refreshNavScene();
@@ -1520,8 +1516,7 @@
     };
     $('znDel').onclick = async () => {
       try {
-        const res = await fetch('/api/nav/zones', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'delete', id:z.id})});
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await navPost('/api/nav/zones', {action:'delete', id:z.id}, '删除区域失败');
         selectedZoneId = null;
         closePopover();
         pushLog(`删除区域 ${z.name}`, true, [], '已删除');
@@ -1530,12 +1525,7 @@
     };
   }
   async function persistZone(z) {
-    const res = await fetch('/api/nav/zones', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({action:'save', id:z.id, name:z.name, x1:z.x1, y1:z.y1, x2:z.x2, y2:z.y2}),
-    });
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || '保存区域失败');
+    await navPost('/api/nav/zones', {action:'save', id:z.id, name:z.name, x1:z.x1, y1:z.y1, x2:z.x2, y2:z.y2}, '保存区域失败');
     await refreshNavScene();
   }
 

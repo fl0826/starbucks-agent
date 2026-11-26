@@ -979,7 +979,11 @@
       const res = await fetch('/api/nav/origin', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'set'})});
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || '设置原点失败');
-      pushLog('设为软原点 (0,0,0°)', true, data.pose, '已标定');
+      await fetch('/api/nav/places', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'save_at', name:'原点', x:0, y:0, yaw_rad:0}),
+      });
+      pushLog('设为软原点 (0,0,0°)', true, data.pose, '已标定并同步「原点」点位');
       await Promise.all([refreshNavStatus(), refreshNavScene()]);
       fitView();
     } catch (e) { pushLog('设为原点', false, [], e.message); }
@@ -1225,7 +1229,7 @@
   };
 
   function renderPlacesAndRoutes() {
-    const names = Object.keys(places);
+    const names = Object.keys(places).sort((a, b) => (a === '原点' ? -1 : b === '原点' ? 1 : a.localeCompare(b, 'zh-CN')));
     $('wpList').innerHTML = names.length ? names.map(name => {
       const p = places[name], deg = (Number(p.yaw_rad || 0) * 180 / Math.PI).toFixed(0);
       return `<div class="wp-row${navStation === name ? ' active' : ''}">
@@ -1325,12 +1329,12 @@
       grid += `<text x="${sx + 5}" y="15" font-size="10.5" font-weight="${zero ? 700 : 500}" fill="${zero ? '#059669' : '#94a3b8'}">${y.toFixed(step < 1 ? 1 : 0)}m</text>`;
     }
     const [ox, oy] = w2s(0, 0);
+    const hasOriginPin = '原点' in places;
     grid += `<g transform="translate(${ox},${oy})">
       <circle r="11" fill="none" stroke="#059669" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="3 3"/>
       <line x1="-8" y1="0" x2="8" y2="0" stroke="#059669" stroke-width="2"/>
       <line x1="0" y1="-8" x2="0" y2="8" stroke="#059669" stroke-width="2"/>
-      <rect x="12" y="-17" width="${originCalibrated ? 76 : 66}" height="19" rx="6" fill="rgba(255,255,255,.92)" stroke="#a7f3d0"/>
-      <text x="17" y="-4" font-size="10.5" font-weight="750" fill="#047857">${originCalibrated ? '(0,0) 软原点' : '(0,0) 原点'}</text>
+      ${hasOriginPin ? '' : `<rect x="12" y="-17" width="${originCalibrated ? 76 : 66}" height="19" rx="6" fill="rgba(255,255,255,.92)" stroke="#a7f3d0"/><text x="17" y="-4" font-size="10.5" font-weight="750" fill="#047857">${originCalibrated ? '(0,0) 软原点' : '(0,0) 原点'}</text>`}
     </g>`;
     $('layerGrid').innerHTML = grid;
 

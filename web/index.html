@@ -190,6 +190,13 @@
     .chain-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:var(--blue-soft);border:1px solid var(--blue-line);color:var(--blue2);font-size:12px;font-weight:750}
     .chain-pill button{border:0;background:transparent;color:var(--blue2);padding:0;font-size:14px;line-height:1}
     .warn-mini{margin-top:12px;padding:9px 11px;border-radius:10px;background:var(--amber-soft);border:1px solid var(--amber-line);color:#92400e;font-size:11.5px;line-height:1.5}
+    .modal-mask{position:fixed;inset:0;z-index:60;background:rgba(15,23,42,.42);backdrop-filter:blur(4px);display:grid;place-items:center;padding:18px}
+    .modal-box{width:min(440px,100%);background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 24px 56px rgba(15,23,42,.26)}
+    .modal-box h3{font-size:17px;font-weight:800;margin:0 0 8px}
+    .modal-path{margin:12px 0;padding:11px 13px;border-radius:12px;background:var(--blue-soft);border:1px solid var(--blue-line);font-size:13px;font-weight:700;color:var(--blue2);line-height:1.7}
+    .modal-meta{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+    .modal-stat{padding:9px 11px;border-radius:10px;background:var(--soft);border:1px solid var(--line)}
+    .modal-stat small{display:block;font-size:11px;color:var(--muted)}.modal-stat strong{font-size:13.5px;color:var(--ink)}
 
     @media(max-width:1060px){.order-grid,.nav-grid{grid-template-columns:1fr}.canvas-stage{height:420px}}
     @media(max-width:560px){.opt-row{grid-template-columns:1fr;gap:6px}.bar{flex-wrap:wrap;padding-block:8px}}
@@ -471,6 +478,26 @@
       </aside>
     </div>
   </main>
+
+  <!-- 导航出发二次确认弹窗（防止误触） -->
+  <div class="modal-mask" id="navConfirmMask" hidden role="dialog" aria-modal="true" aria-labelledby="ncTitle">
+    <div class="modal-box">
+      <div class="row-between">
+        <h3 id="ncTitle">确认开始底盘导航？</h3>
+        <span class="badge warn">防误触确认</span>
+      </div>
+      <div class="modal-path num" id="ncPath"></div>
+      <div class="modal-meta">
+        <div class="modal-stat"><small>预计总距离 / 终点朝向</small><strong class="num" id="ncDist">—</strong></div>
+        <div class="modal-stat"><small>当前生效速度</small><strong class="num" id="ncSpeed">—</strong></div>
+      </div>
+      <div class="warn-mini" id="ncWarn" style="margin-top:0">直线插值、无激光避障，请确认沿途净空；出发后可随时按「空格键」急停。</div>
+      <div class="row" style="margin-top:16px;justify-content:flex-end;gap:10px">
+        <button type="button" class="btn" id="ncCancel">取消（不动车）</button>
+        <button type="button" class="btn blue" id="ncOk">确认出发 →</button>
+      </div>
+    </div>
+  </div>
 
 <script>
   const $ = id => document.getElementById(id);
@@ -776,7 +803,7 @@
   let navBusy = false, navPolling = false, navPollTimer = null, navOnline = false, hasAutoFit = false;
   let navState = 'error', navPose = [0, 0, 0], navStation = '', originCalibrated = false, kbdEnabled = true;
   let navStepDist = 0.05, navStepTurn = 5;
-  let places = {}, routes = [], zones = [], routeDraft = [], hoveredRoute = null, selectedZoneId = null;
+  let places = {}, routes = [], zones = [], routeDraft = [], hoveredRoute = null, pendingGoTo = null, selectedZoneId = null;
   let canvasTool = 'view'; // 'view' | 'pin' | 'zone'
   const navLogs = [];
   // 视图参数：坐标系固定朝向（原点 0° 朝上，+X 向上，+Y 向左，-Y 向右）。
@@ -983,7 +1010,47 @@
     } catch (e) { pushLog(label, false, [], e.message); }
     finally { navBusy = false; await refreshNavStatus(); scheduleNavPoll(); }
   }
-  async function sendGoTo(payload, label) {
+  function closeNavConfirm() {
+    pendingGoTo = null;
+    $('navConfirmMask').hidden = true;
+    renderMap();
+  }
+  function sendGoTo(payload, label) {
+    if (navBusy || serverRunning || navState === 'navigating' || navState === 'stopping') return;
+    let seq = Array.isArray(payload.waypoints) && payload.waypoints.length
+      ? [...payload.waypoints]
+      : (payload.station ? [payload.station] : []);
+    if (seq.length >= 2 && navStation && seq[0] === navStation) seq = seq.slice(1);
+    const curX = Number(navPose[0] || 0), curY = Number(navPose[1] || 0);
+    let prevX = curX, prevY = curY, totalDist = 0, firstDist = 0;
+    const segTexts = [`当前位置(${curX.toFixed(2)}, ${curY.toFixed(2)})`];
+    seq.forEach((name, idx) => {
+      const p = places[name];
+      if (p) {
+        const d = Math.hypot(Number(p.x) - prevX, Number(p.y) - prevY);
+        if (idx === 0) firstDist = d;
+        totalDist += d;
+        prevX = Number(p.x); prevY = Number(p.y);
+        segTexts.push(`${name} (${d.toFixed(2)}m)`);
+      } else {
+        segTexts.push(name);
+      }
+    });
+    const lastPlace = seq.length ? places[seq[seq.length - 1]] : null;
+    const endYaw = lastPlace ? `${(Number(lastPlace.yaw_rad || 0) * 180 / Math.PI).toFixed(0)}°` : '—';
+    $('ncTitle').textContent = `确认执行：${label}`;
+    $('ncPath').textContent = segTexts.join('  →  ');
+    $('ncDist').textContent = `${totalDist.toFixed(2)}m · 终点 ${endYaw}`;
+    $('ncSpeed').textContent = `${$('spdLinVal').textContent} · ${$('spdAngVal').textContent}`;
+    $('ncWarn').textContent = (seq.length && firstDist > 0.15)
+      ? `注意：当前未停在「${seq[0]}」，第一段将先直线移动 ${firstDist.toFixed(2)}m 前往「${seq[0]}」（无避障，请确认沿途净空；中途按空格可立刻急停）。`
+      : '直线插值、无激光避障，请确认沿途净空；出发后可随时按「空格键」急停。';
+    pendingGoTo = {payload, label, seq};
+    $('navConfirmMask').hidden = false;
+    renderMap();
+    $('ncCancel').focus();
+  }
+  async function executeGoTo(payload, label) {
     if (navBusy || serverRunning || navState === 'navigating' || navState === 'stopping') return;
     document.activeElement?.blur?.();
     navBusy = true;
@@ -999,6 +1066,13 @@
     } catch (e) { pushLog(label, false, [], e.message); }
     finally { navBusy = false; await refreshNavStatus(); scheduleNavPoll(); }
   }
+  $('ncCancel').onclick = closeNavConfirm;
+  $('navConfirmMask').onclick = e => { if (e.target === $('navConfirmMask')) closeNavConfirm(); };
+  $('ncOk').onclick = () => {
+    const job = pendingGoTo;
+    closeNavConfirm();
+    if (job) executeGoTo(job.payload, job.label);
+  };
   async function sendCancel() {
     document.activeElement?.blur?.();
     $('latestLog').textContent = '正在下发急停 POST /cancel …';
@@ -1041,6 +1115,10 @@
   };
   window.addEventListener('keydown', e => {
     if (activeMainTab !== 'nav') return;
+    if (pendingGoTo) {
+      if (e.key === 'Escape') { e.preventDefault(); closeNavConfirm(); }
+      return;
+    }
     const typing = isTypingField(document.activeElement);
     const moving = navBusy || navState === 'navigating' || navState === 'stopping';
     if (e.code === 'Space') {
@@ -1283,12 +1361,12 @@
     }
     $('layerZones').innerHTML = zHtml;
 
-    // 折线路径预览（醒目工程蓝虚线箭头）
-    const activeWps = hoveredRoute || (routeDraft.length ? routeDraft : null);
+    // 折线路径预览（优先待确认路径，其次悬停路线，最后当前编排路线）
+    const activeWps = pendingGoTo?.seq || hoveredRoute || (routeDraft.length ? routeDraft : null);
     let rHtml = '';
     if (activeWps && activeWps.length) {
       const pts = [];
-      if (!hoveredRoute) pts.push([navPose[0] || 0, navPose[1] || 0]);
+      if (pendingGoTo || !hoveredRoute) pts.push([navPose[0] || 0, navPose[1] || 0]);
       for (const name of activeWps) if (places[name]) pts.push([Number(places[name].x), Number(places[name].y)]);
       for (let i = 0; i < pts.length - 1; i++) {
         const [x1, y1] = w2s(pts[i][0], pts[i][1]), [x2, y2] = w2s(pts[i + 1][0], pts[i + 1][1]);

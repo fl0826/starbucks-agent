@@ -349,18 +349,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(404, {"error": "not_found"})
 
-    def do_POST(self) -> None:  # noqa: N802
-        """/api/stop 请求停止，/api/run 开始做单。
+    def _read_json(self, *, strict: bool = True) -> dict[str, Any]:
+        """读取并解析 POST JSON 请求体；strict=False 时解析失败返回空字典。"""
+        size = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(size) if size > 0 else b""
+        if not raw:
+            return {}
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            if not strict:
+                return {}
+            raise
+        if not isinstance(body, dict):
+            if not strict:
+                return {}
+            raise ValueError("请求体必须是 JSON 对象")
+        return body
 
-        /api/run 用非阻塞锁：抢不到直接返回 409，
-        避免两个网页同时操作同一台机器人。
-        """
+    def do_POST(self) -> None:  # noqa: N802
+        """/api/stop 请求停止，/api/nav/* 代理底盘微调与急停，/api/run 开始做单。"""
         cls = type(self)
         if self.path == "/api/stop":
             # 兼容携带 {} 的客户端，消费请求体后再关闭 HTTP/1.0 连接。
-            size = int(self.headers.get("Content-Length", "0"))
-            if size > 0:
-                self.rfile.read(size)
+            self._read_json(strict=False)
             with cls.control_lock:
                 event = cls.active_stop_event
                 if event is not None:
@@ -370,16 +382,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, status)
             return
         if self.path == "/api/nav/cancel":
-            size = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(size) if size > 0 else b"{}"
-            try:
-                body = json.loads(raw or b"{}")
-            except ValueError:
-                body = {}
-            rid = str(body.get("request_id") or "") if isinstance(body, dict) else ""
+            body = self._read_json(strict=False)
+            rid = str(body.get("request_id") or "")
             cfg = self.config()
-            nav = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s)
-            ok = nav.cancel(rid)
+            ok = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s).cancel(rid)
             self._json(200, {"ok": ok, "request_id": rid, "url": cfg.endpoints.nav})
             return
         if self.path == "/api/nav/move_relative":
@@ -387,26 +393,28 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(409, {"ok": False, "error": "订单制作中，禁止同时移动底盘"})
                 return
             try:
-                size = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(size) or b"{}")
-                if not isinstance(body, dict):
-                    raise ValueError("请求体必须是 JSON 对象")
-                vals = {}
+                body = self._read_json(strict=True)
+                vals: dict[str, float] = {}
                 for key in ("forward_m", "left_m", "turn_deg"):
                     val = body.get(key, 0.0)
                     if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
                         raise ValueError(f"{key} 必须是有效数字")
                     vals[key] = float(val)
-                if vals["forward_m"] == 0.0 and vals["left_m"] == 0.0 and vals["turn_deg"] == 0.0:
+                if not any(vals.values()):
                     raise ValueError("位移与转向不能全为 0")
                 cfg = self.config()
                 req_timeout = body.get("timeout_s")
-                timeout_s = float(req_timeout) if isinstance(req_timeout, (int, float)) and not isinstance(req_timeout, bool) and float(req_timeout) > 0 else max(cfg.nav_timeout_s, 15.0)
+                valid_timeout = (
+                    isinstance(req_timeout, (int, float))
+                    and not isinstance(req_timeout, bool)
+                    and math.isfinite(float(req_timeout))
+                    and float(req_timeout) > 0
+                )
+                timeout_s = float(req_timeout) if valid_timeout else max(cfg.nav_timeout_s, 15.0)
             except ValueError as exc:
                 self._json(400, {"ok": False, "error": str(exc)})
                 return
-            nav = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s)
-            res = nav.move_relative(NavRelativeMove(
+            res = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s).move_relative(NavRelativeMove(
                 step="web_manual",
                 forward_m=vals["forward_m"],
                 left_m=vals["left_m"],

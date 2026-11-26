@@ -182,15 +182,18 @@ class MapBuilder:
                 pgm = candidate if candidate.is_file() else Path.cwd() / pgm
             if not pgm.is_file():
                 return False
-            raw = pgm.read_bytes(); header_end = raw.find(b"\n255\n")
+            raw = pgm.read_bytes()
+            header_end = raw.find(b"\n255\n")
             if header_end < 0:
                 return False
             pixel_start = header_end + 5
             header = raw[:pixel_start].split()
             if len(header) < 4 or header[0] != b"P5":
                 return False
-            width, height = int(header[1]), int(header[2]); pixels = raw[pixel_start:]
-            occupied_cells = []; free_cells = []
+            width, height = int(header[1]), int(header[2])
+            pixels = raw[pixel_start:]
+            occupied_cells = []
+            free_cells = []
             for row in range(height):
                 for col in range(width):
                     value = pixels[row * width + col]
@@ -230,21 +233,26 @@ class MapBuilder:
         if not (0 <= cell[0] < e["width"] and 0 <= cell[1] < e["height"]):
             raise ValueError("map edit is outside the existing map")
         if occupied:
-            e["occupied_cells"].add(cell); e["free_cells"].discard(cell)
+            e["occupied_cells"].add(cell)
+            e["free_cells"].discard(cell)
         else:
-            e["occupied_cells"].discard(cell); e["free_cells"].add(cell)
+            e["occupied_cells"].discard(cell)
+            e["free_cells"].add(cell)
 
     def save_existing(self, output_dir: str | Path, name: str = "edited_map") -> dict[str, Any]:
         if self._existing is None:
             raise RuntimeError("no existing map loaded")
-        e = self._existing; output = Path(output_dir); output.mkdir(parents=True, exist_ok=True)
+        e = self._existing
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
         width, height = e["width"], e["height"]
         pgm_path, yaml_path, json_path, svg_path = (output / f"{name}{ext}" for ext in (".pgm", ".yaml", ".json", ".svg"))
         with pgm_path.open("wb") as stream:
             stream.write(f"P5\n{width} {height}\n255\n".encode("ascii"))
             for row in range(height - 1, -1, -1):
                 for col in range(width):
-                    cell = (col, row); value = 0 if cell in e["occupied_cells"] else 254 if cell in e["free_cells"] else 205
+                    cell = (col, row)
+                    value = 0 if cell in e["occupied_cells"] else 254 if cell in e["free_cells"] else 205
                     stream.write(bytes((value,)))
         yaml_path.write_text(f"image: {pgm_path.name}\nresolution: {e['resolution_m']}\norigin: {e['origin']}\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n", encoding="utf-8")
         rects = [f'<rect x="{x}" y="{height-y-1}" width="1" height="1" fill="#161b22"/>' for x,y in sorted(e["occupied_cells"])]

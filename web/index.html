@@ -126,6 +126,9 @@
 
     /* 底盘微调面板 */
     .safety-banner{display:flex;align-items:flex-start;gap:9px;padding:11px 13px;border-radius:12px;background:var(--gold-soft);border-left:4px solid var(--gold);color:#754a10;font-size:12px;line-height:1.55;margin-bottom:18px}
+    .step-rows{display:flex;flex-direction:column;gap:12px}
+    .step-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .step-row label{margin:0;white-space:nowrap}
     .chip-group{display:flex;flex-wrap:wrap;gap:6px}
     .chip{border:1px solid var(--line-strong);background:#fff;color:var(--ink);border-radius:9px;padding:6px 10px;font-size:12px;font-weight:650;transition:.14s}
     .chip:hover{border-color:var(--brand-2)}.chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 3px 10px rgba(15,61,46,.18)}
@@ -219,9 +222,9 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex:none;margin-top:2px"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <div><strong>安全提醒：</strong>当前底盘为直线插值、<strong>无激光避障</strong>。移动前务必清空周围通道；单次硬限幅 ±0.50m / ±45°，可顺序连续点按。</div>
       </div>
-      <div class="fields">
-        <div>
-          <label>平移步幅（米）</label>
+      <div class="step-rows">
+        <div class="step-row">
+          <label>平移步幅</label>
           <div class="chip-group" id="stepDistChips" role="group" aria-label="平移步幅">
             <button type="button" class="chip num" data-v="0.05" aria-pressed="true">0.05m</button>
             <button type="button" class="chip num" data-v="0.1" aria-pressed="false">0.10m</button>
@@ -230,8 +233,8 @@
             <button type="button" class="chip num" data-v="0.5" aria-pressed="false">0.50m</button>
           </div>
         </div>
-        <div>
-          <label>转向步幅（度）</label>
+        <div class="step-row">
+          <label>转向步幅</label>
           <div class="chip-group" id="stepTurnChips" role="group" aria-label="转向步幅">
             <button type="button" class="chip num" data-v="5" aria-pressed="true">5°</button>
             <button type="button" class="chip num" data-v="15" aria-pressed="false">15°</button>

@@ -308,34 +308,32 @@ class NavRemote(_RobotRemote):
             return NavResult(ok=False, error=f"transport:{type(exc).__name__}",
                              meta={"failure_case": failure_case})
 
-    def go_to(self, goal: NavGoal) -> NavResult:
-        """同步导航到目标站点。
-
-        请求里带 deadline_ms（绝对时间戳），剩余时间按它算，避免多段等待叠加超时。
-        绝不把缺失的 station 回显为目标站点。
-        """
-        request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
-        budget_s = max(0.001, float(goal.timeout_s or self.http.timeout_s))
-        deadline = goal.deadline_ms or int(time.time() * 1000) + int(budget_s * 1000)
+    def _post_move(self, path: str, payload: dict[str, Any], *, request_id: str,
+                   timeout_s: float, deadline_ms: int | None, cancel_token: str = "") -> NavResult:
+        """向导航服务发送同步移动请求（/go_to 或 /move_relative）并统一处理超时与错误。"""
+        budget_s = max(0.001, float(timeout_s or self.http.timeout_s))
+        deadline = deadline_ms or int(time.time() * 1000) + int(budget_s * 1000)
+        body_payload = {
+            **payload,
+            "timeout_s": timeout_s,
+            "request_id": request_id,
+            "deadline_ms": deadline,
+            "cancel_token": cancel_token,
+        }
         t0 = time.perf_counter()
         try:
             remaining_s = max(0.001, (deadline - int(time.time() * 1000)) / 1000.0)
-            body = self.http.post("/go_to", {
-                "step": goal.step, "station": goal.station, "timeout_s": goal.timeout_s,
-                "request_id": request_id, "deadline_ms": deadline,
-                "cancel_token": goal.cancel_token,
-                "metadata": goal.metadata,
-            }, timeout_s=remaining_s)
+            body = self.http.post(path, body_payload, timeout_s=remaining_s)
             if not isinstance(body, dict):
-                raise TypeError("invalid go_to payload")
+                raise TypeError(f"invalid {path} payload")
         except urllib.error.HTTPError as exc:
             return self._http_error_result(
                 exc, request_id=request_id,
                 elapsed_ms=(time.perf_counter() - t0) * 1000,
-                cancel_token=goal.cancel_token,
+                cancel_token=cancel_token,
             )
         except (OSError, ValueError, TypeError) as exc:
-            self.cancel(request_id, goal.cancel_token)
+            self.cancel(request_id, cancel_token)
             failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
             return NavResult(ok=False, request_id=request_id, station="",
                              latency_ms=(time.perf_counter() - t0) * 1000,
@@ -353,50 +351,34 @@ class NavRemote(_RobotRemote):
             error=None if body.get("error") is None else str(body.get("error")),
         )
 
+    def go_to(self, goal: NavGoal) -> NavResult:
+        """同步导航到目标站点；绝不把缺失的 station 回显为目标站点。"""
+        request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
+        return self._post_move(
+            "/go_to",
+            {"step": goal.step, "station": goal.station, "metadata": goal.metadata},
+            request_id=request_id,
+            timeout_s=goal.timeout_s,
+            deadline_ms=goal.deadline_ms,
+            cancel_token=goal.cancel_token,
+        )
+
     def move_relative(self, move: NavRelativeMove) -> NavResult:
         """同步执行底盘本体坐标系下的有界相对微调（POST /move_relative）。"""
         request_id = move.request_id or f"navrel-{uuid.uuid4().hex}"
-        budget_s = max(0.001, float(move.timeout_s or self.http.timeout_s))
-        deadline = move.deadline_ms or int(time.time() * 1000) + int(budget_s * 1000)
-        t0 = time.perf_counter()
-        try:
-            remaining_s = max(0.001, (deadline - int(time.time() * 1000)) / 1000.0)
-            body = self.http.post("/move_relative", {
+        return self._post_move(
+            "/move_relative",
+            {
                 "step": move.step,
                 "forward_m": float(move.forward_m),
                 "left_m": float(move.left_m),
                 "turn_deg": float(move.turn_deg),
-                "timeout_s": move.timeout_s,
-                "request_id": request_id,
-                "deadline_ms": deadline,
-                "cancel_token": move.cancel_token,
                 "metadata": move.metadata,
-            }, timeout_s=remaining_s)
-            if not isinstance(body, dict):
-                raise TypeError("invalid move_relative payload")
-        except urllib.error.HTTPError as exc:
-            return self._http_error_result(
-                exc, request_id=request_id,
-                elapsed_ms=(time.perf_counter() - t0) * 1000,
-                cancel_token=move.cancel_token,
-            )
-        except (OSError, ValueError, TypeError) as exc:
-            self.cancel(request_id, move.cancel_token)
-            failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
-            return NavResult(ok=False, request_id=request_id, station="",
-                             latency_ms=(time.perf_counter() - t0) * 1000,
-                             error=f"transport:{type(exc).__name__}",
-                             meta={"failure_case": failure_case, "cancelled": True})
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        raw_lat = _finite_float(body.get("latency_ms"))
-        return NavResult(
-            ok=bool(body.get("ok", False)),
-            request_id=_clean_str(body.get("request_id")) or request_id,
-            station=self._nav_station(body),
-            pose=_normalize_pose(body.get("pose")),
-            latency_ms=raw_lat if raw_lat is not None else elapsed_ms,
-            meta=self._parse_nav_meta(body),
-            error=None if body.get("error") is None else str(body.get("error")),
+            },
+            request_id=request_id,
+            timeout_s=move.timeout_s,
+            deadline_ms=move.deadline_ms,
+            cancel_token=move.cancel_token,
         )
 
 

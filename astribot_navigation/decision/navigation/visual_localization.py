@@ -44,7 +44,8 @@ def _decode_image(data: bytes):
     # Normalized intensity + coarse gradients are simple, deterministic, and
     # tolerate small exposure changes without requiring an OpenCV deployment.
     image = image.resize((32, 24))
-    raw = [float(value) / 255.0 for value in image.getdata()]
+    pixel_iter = getattr(image, "get_flattened_data", image.getdata)()
+    raw = [float(value) / 255.0 for value in pixel_iter]
     mean = sum(raw) / max(1, len(raw))
     variance = sum((value - mean) ** 2 for value in raw) / max(1, len(raw))
     scale = max(math.sqrt(variance), 1e-4)

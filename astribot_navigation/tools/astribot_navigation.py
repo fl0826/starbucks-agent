@@ -21,29 +21,28 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from tools.navigation_ui import INDEX_HTML
-
-from decision.navigation.ros2_backend import Ros2SshBackend
-
-from decision.navigation.controller import (
+from decision.navigation.controller import (  # noqa: E402
     AstribotSdkBackend,
     DryRunBackend,
     Navigator,
     Pose2D,
 )
-from decision.navigation.mapping import (
+from decision.navigation.exploration import ExplorationController  # noqa: E402
+from decision.navigation.http_api import NavigationApi  # noqa: E402
+from decision.navigation.mapping import (  # noqa: E402
     MapBuilder,
     MappingSession,
     NullScanProvider,
-    RosLaserScanProvider,
     Ros2ScanProvider,
+    RosLaserScanProvider,
 )
-from decision.navigation.exploration import ExplorationController
-from decision.navigation.http_api import NavigationApi
-from decision.navigation.places import WaypointStore
-from decision.navigation.visual_localization import VisualRelocalizer, decode_base64_image
+from decision.navigation.places import WaypointStore  # noqa: E402
+from decision.navigation.ros2_backend import Ros2SshBackend  # noqa: E402
+from decision.navigation.visual_localization import VisualRelocalizer, decode_base64_image  # noqa: E402
+from tools.navigation_ui import INDEX_HTML  # noqa: E402
 
 
 def _backend(args):

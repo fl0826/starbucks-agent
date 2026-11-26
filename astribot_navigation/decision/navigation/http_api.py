@@ -614,19 +614,23 @@ class NavigationApi:
                 float(payload["y"]),
                 float(payload.get("yaw_rad", 0.0)),
             )
-            exec_fn = lambda cancel_ev: self.navigator.goto(target, cancel_event=cancel_ev)
+
+            def exec_fn(cancel_ev: threading.Event) -> dict[str, Any]:
+                return self.navigator.goto(target, cancel_event=cancel_ev)
         elif command == "relative":
             fwd = float(payload.get("forward_m", 0.0))
             left = float(payload.get("left_m", 0.0))
             turn = float(payload.get("turn_deg", 0.0))
-            exec_fn = lambda cancel_ev: self.navigator.relative(
-                fwd, left, turn, cancel_event=cancel_ev
-            )
+
+            def exec_fn(cancel_ev: threading.Event) -> dict[str, Any]:
+                return self.navigator.relative(fwd, left, turn, cancel_event=cancel_ev)
         elif command in ("goto_place", "goto_name"):
             place_name = str(payload["name"]).strip()
             place = self.places.get(place_name)
             target = Pose2D(place["x"], place["y"], place["yaw_rad"])
-            exec_fn = lambda cancel_ev: self.navigator.goto(target, cancel_event=cancel_ev)
+
+            def exec_fn(cancel_ev: threading.Event) -> dict[str, Any]:
+                return self.navigator.goto(target, cancel_event=cancel_ev)
         else:
             raise ValueError("command must be goto, relative, goto_place, or stop")
 

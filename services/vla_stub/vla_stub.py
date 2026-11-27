@@ -1,4 +1,4 @@
-"""接收 Agent 指令并展示给遥操员；不执行机器人动作。"""
+"""接收 Agent 指令的纯 JSON 遥操桩（端口 8001）；不执行机器人动作，界面已收口至 18765 主控制台。"""
 
 from __future__ import annotations
 
@@ -51,11 +51,10 @@ class TaskStore:
             self._finish_locked("expired")
 
     def status(self) -> dict[str, Any]:
-        """给 Agent 和网页查询：现在空闲还是在执行、执行的是哪一条。"""
+        """给 Agent 与启停脚本查询：当前空闲还是执行中、最近收到的指令记录。"""
         with self._lock:
             self._expire_locked()
-            extra = {"history": list(self._history), "received_count": self._received,
-                     "server_time_ms": int(time.time() * 1000)}
+            extra = {"history": list(self._history), "received_count": self._received}
             if self._active is None:
                 return {"state": "idle", "task_status": "idle", **extra}
             return {
@@ -137,18 +136,15 @@ class Handler(BaseHTTPRequestHandler):
 
     server_version = "starbucks-vla-stub/0.1"
 
-    def _send(self, status: int, content_type: str, raw: bytes) -> None:
-        """发一段原始字节；统一加 no-store，避免浏览器缓存状态。"""
+    def _json(self, status: int, body: dict[str, Any]) -> None:
+        """以 JSON 形式应答，统一加 no-store 避免缓存状态。"""
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
-
-    def _json(self, status: int, body: dict[str, Any]) -> None:
-        """以 JSON 形式应答。"""
-        self._send(status, "application/json; charset=utf-8", json.dumps(body, ensure_ascii=False).encode("utf-8"))
 
     def _read_json(self) -> dict[str, Any]:
         """读请求体并解析成 dict；空体当作 {}。"""
@@ -161,7 +157,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/status":
             self._json(200, STORE.status())
             return
-        if self.path in {"/", "/index.html"}:
+        if self.path == "/":
             self._json(200, {"service": "starbucks-vla-stub", **STORE.status()})
             return
         self._json(404, {"ok": False, "error": "not_found"})

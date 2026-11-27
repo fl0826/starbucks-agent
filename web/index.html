@@ -262,7 +262,7 @@
     .modal-stat small{display:block;font-size:11px;color:var(--muted)}.modal-stat strong{font-size:13.5px;color:var(--ink)}
 
     @media(max-width:1060px){.order-grid,.nav-grid{grid-template-columns:1fr}.canvas-stage{height:420px}}
-    @media(max-width:560px){.opt-row{grid-template-columns:1fr;gap:6px}.bar{flex-wrap:wrap;padding-block:8px}}
+    @media(max-width:560px){.opt-row{gap:6px}.bar{flex-wrap:wrap;padding-block:8px}}
   </style>
 </head>
 <body>
@@ -1059,13 +1059,17 @@
     if (!pipAct || pipAct.type !== 'move') return;
     clampNavCamPip(pipAct.left + (e.clientX - pipAct.sx), pipAct.top + (e.clientY - pipAct.sy), pipAct.width);
   });
-  $('navCamHead').addEventListener('pointerup', () => {
-    if (!pipAct || pipAct.type !== 'move') return;
-    const rect = $('navCamPip').getBoundingClientRect();
-    saveNavCamPip({left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width)});
+  const finishPipAct = save => {
+    if (!pipAct) return;
+    if (save) {
+      const rect = $('navCamPip').getBoundingClientRect();
+      saveNavCamPip({left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width)});
+    }
     $('navCamPip').classList.remove('dragging');
     pipAct = null;
-  });
+  };
+  $('navCamHead').addEventListener('pointerup', () => finishPipAct(true));
+  $('navCamHead').addEventListener('pointercancel', () => finishPipAct(false));
   $('navCamHead').addEventListener('dblclick', e => {
     if (e.target.closest('button')) return;
     restoreNavCamPip(true);
@@ -1082,13 +1086,8 @@
     if (!pipAct || pipAct.type !== 'resize') return;
     clampNavCamPip(pipAct.left, pipAct.top, pipAct.width + (e.clientX - pipAct.sx));
   });
-  $('navCamResize').addEventListener('pointerup', () => {
-    if (!pipAct || pipAct.type !== 'resize') return;
-    const rect = $('navCamPip').getBoundingClientRect();
-    saveNavCamPip({left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width)});
-    $('navCamPip').classList.remove('dragging');
-    pipAct = null;
-  });
+  $('navCamResize').addEventListener('pointerup', () => finishPipAct(true));
+  $('navCamResize').addEventListener('pointercancel', () => finishPipAct(false));
   window.addEventListener('resize', () => {
     const pip = $('navCamPip');
     if (!pip.hidden) {

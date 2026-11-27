@@ -60,7 +60,7 @@ def matches(name, pid):
         if name == "camera":
             return script == CAMERA and TOPIC in args
         if name in PAGE_HOSTS:
-            return (script == SELF and args[1:] == [name]) or (name == "lan" and script == ROOT / "services/lan_pages.py")
+            return script == SELF and args[1:] == [name]
         if name == "vla":
             return script in (VLA, ROOT.parent / "starbucks-vla-stub/vla_stub.py")
         if name == "nav":

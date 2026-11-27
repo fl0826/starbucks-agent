@@ -105,11 +105,17 @@
     .cam-empty{text-align:center;padding:20px;color:#cbd5e1;font-size:13px;line-height:1.6}
     .cam-hud{position:absolute;left:10px;bottom:10px;padding:4px 9px;border-radius:8px;background:rgba(15,23,42,.74);color:#f8fafc;font-size:11px;font-weight:700;backdrop-filter:blur(6px);pointer-events:none}
     .cam-modal-box{width:min(1160px,94vw);background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;box-shadow:0 24px 64px rgba(15,23,42,.38)}
-    .nav-cam-pip{position:absolute;right:14px;top:48px;z-index:20;width:min(308px,calc(100% - 28px));background:rgba(255,255,255,.96);backdrop-filter:blur(10px);border:1px solid var(--blue-line);border-radius:14px;padding:9px 10px 10px;box-shadow:0 12px 30px rgba(15,23,42,.16)}
+    .nav-cam-pip{position:fixed;right:22px;bottom:22px;z-index:45;width:292px;min-width:236px;max-width:560px;background:rgba(255,255,255,.97);backdrop-filter:blur(12px);border:1px solid var(--blue-line);border-radius:14px;padding:8px 10px 10px;box-shadow:0 16px 38px rgba(15,23,42,.22);user-select:none}
+    .nav-cam-pip.dragging{box-shadow:0 22px 48px rgba(37,99,235,.28);border-color:var(--blue)}
+    .nav-cam-head{cursor:grab;touch-action:none;padding-bottom:2px}
+    .nav-cam-pip.dragging .nav-cam-head{cursor:grabbing}
+    .nav-cam-grip{color:var(--muted);font-size:12px;letter-spacing:-1px;line-height:1;padding-right:2px}
     .nav-cam-pip .seg button{padding:3px 8px;font-size:11px}
     .nav-cam-pip .btn.sm{padding:3px 7px;font-size:11px}
-    .nav-cam-pip .cam-stage{margin-top:8px;border-radius:10px}
+    .nav-cam-pip .cam-stage{margin-top:7px;border-radius:10px}
     .nav-cam-pip .cam-empty{padding:12px;font-size:11.5px}
+    .nav-cam-resize{position:absolute;right:2px;bottom:2px;width:16px;height:16px;cursor:nwse-resize;touch-action:none;display:grid;place-items:center;color:var(--muted);opacity:.72;font-size:10px;line-height:1;border-radius:4px}
+    .nav-cam-resize:hover{opacity:1;color:var(--blue);background:var(--blue-soft)}
 
     .hero{position:relative;overflow:hidden;display:flex;align-items:center;gap:20px;padding:22px 24px;border-radius:16px;background:linear-gradient(135deg,#065f46 0%,#0b7a5c 52%,#0f766e 100%);color:#fff;box-shadow:0 10px 26px rgba(6,95,70,.22)}
     .hero:after{content:"";position:absolute;right:-40px;top:-40px;width:190px;height:190px;border-radius:50%;background:radial-gradient(circle,rgba(251,191,36,.22),transparent 70%);pointer-events:none}
@@ -395,25 +401,6 @@
             <button type="button" class="btn sm" id="zoomIn">+</button>
             <button type="button" class="btn sm soft-blue" id="zoomFit">自适应</button>
           </div>
-          <!-- 画布右上角可折叠双视角迷你相机小窗（默认折叠，不占流） -->
-          <div class="nav-cam-pip" id="navCamPip" hidden aria-label="底盘导航实时相机小窗">
-            <div class="row-between" style="gap:6px">
-              <span class="badge" id="navCamBadge" style="padding:3px 8px;font-size:11px"><span class="dot" id="navCamDot"></span> <span id="navCamStateTxt">连接中</span></span>
-              <div class="row" style="gap:4px">
-                <div class="seg" id="navCamSeg" role="group" aria-label="导航小窗视角">
-                  <button type="button" data-view="head" aria-pressed="true">head</button>
-                  <button type="button" data-view="torso" aria-pressed="false">torso</button>
-                </div>
-                <button type="button" class="btn sm soft-blue" id="navCamFull" title="全屏放大">⛶</button>
-                <button type="button" class="btn sm" id="navCamClose" title="收起相机小窗">✕</button>
-              </div>
-            </div>
-            <div class="cam-stage">
-              <img id="navCamImg" alt="导航小窗实时相机画面" hidden>
-              <div class="cam-empty" id="navCamEmpty">正在读取 head 画面…</div>
-              <div class="cam-hud num" id="navCamHud" hidden>head</div>
-            </div>
-          </div>
           <!-- 画布浮动弹框（标点 / 改名 / 改朝向 / 桌子编辑） -->
           <div class="popover" id="mapPopover" hidden></div>
         </div>
@@ -538,6 +525,30 @@
           </div>
         </section>
       </aside>
+    </div>
+
+    <!-- 全局可拖动、可缩放的双视角浮动相机小窗（默认折叠，不遮挡地图） -->
+    <div class="nav-cam-pip" id="navCamPip" hidden aria-label="底盘导航实时相机浮窗">
+      <div class="row-between nav-cam-head" id="navCamHead" style="gap:6px" title="按住此处可自由拖动到页面任意位置，双击恢复默认位置">
+        <div class="row" style="gap:5px;min-width:0">
+          <span class="nav-cam-grip" aria-hidden="true">⋮⋮</span>
+          <span class="badge" id="navCamBadge" style="padding:3px 8px;font-size:11px"><span class="dot" id="navCamDot"></span> <span id="navCamStateTxt">连接中</span></span>
+        </div>
+        <div class="row" style="gap:4px;flex:none">
+          <div class="seg" id="navCamSeg" role="group" aria-label="导航小窗视角">
+            <button type="button" data-view="head" aria-pressed="true">head</button>
+            <button type="button" data-view="torso" aria-pressed="false">torso</button>
+          </div>
+          <button type="button" class="btn sm soft-blue" id="navCamFull" title="全屏放大">⛶</button>
+          <button type="button" class="btn sm" id="navCamClose" title="收起相机小窗">✕</button>
+        </div>
+      </div>
+      <div class="cam-stage">
+        <img id="navCamImg" alt="导航小窗实时相机画面" hidden>
+        <div class="cam-empty" id="navCamEmpty">正在读取 head 画面…</div>
+        <div class="cam-hud num" id="navCamHud" hidden>head</div>
+      </div>
+      <div class="nav-cam-resize" id="navCamResize" title="拖动右下角调整小窗大小" aria-hidden="true">◢</div>
     </div>
   </main>
 
@@ -932,11 +943,97 @@
     const pTxt = camPaused ? '继续' : '暂停';
     $('camPause').textContent = pTxt;
     $('camModalPause').textContent = pTxt;
-    $('navCamPip').hidden = !navCamOpen;
+    $('navCamPip').hidden = !(navCamOpen && activeMainTab === 'nav');
     $('btnNavCam').setAttribute('aria-pressed', String(navCamOpen));
     $('btnNavCam').className = navCamOpen ? 'btn sm soft-blue' : 'btn sm';
     $('btnNavCam').textContent = navCamOpen ? '📷 收起相机' : '📷 相机';
   }
+  const NAV_CAM_STORE = 'sb_nav_cam_pip_v1';
+  function clampNavCamPip(left, top, width) {
+    const pip = $('navCamPip');
+    const w = Math.max(236, Math.min(560, Math.min(width || pip.offsetWidth || 292, window.innerWidth - 16)));
+    pip.style.width = w + 'px';
+    const h = pip.offsetHeight || Math.round(w * 9 / 16 + 52);
+    const x = Math.max(8, Math.min(window.innerWidth - w - 8, left));
+    const y = Math.max(72, Math.min(window.innerHeight - h - 8, top));
+    pip.style.left = x + 'px';
+    pip.style.top = y + 'px';
+    pip.style.right = 'auto';
+    pip.style.bottom = 'auto';
+    return {left: x, top: y, width: w};
+  }
+  function saveNavCamPip(pos) {
+    try { localStorage.setItem(NAV_CAM_STORE, JSON.stringify(pos)); } catch {}
+  }
+  function restoreNavCamPip(reset=false) {
+    const pip = $('navCamPip');
+    if (pip.hidden) return;
+    if (!reset) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(NAV_CAM_STORE) || 'null');
+        if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+          clampNavCamPip(saved.left, saved.top, saved.width || 292);
+          return;
+        }
+      } catch {}
+    } else {
+      try { localStorage.removeItem(NAV_CAM_STORE); } catch {}
+    }
+    const w = Math.min(292, window.innerWidth - 24);
+    pip.style.width = w + 'px';
+    const h = pip.offsetHeight || Math.round(w * 9 / 16 + 52);
+    clampNavCamPip(window.innerWidth - w - 22, window.innerHeight - h - 22, w);
+  }
+  let pipAct = null;
+  $('navCamHead').addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    e.preventDefault();
+    const rect = $('navCamPip').getBoundingClientRect();
+    pipAct = {type:'move', sx:e.clientX, sy:e.clientY, left:rect.left, top:rect.top, width:rect.width};
+    $('navCamPip').classList.add('dragging');
+    $('navCamHead').setPointerCapture(e.pointerId);
+  });
+  $('navCamHead').addEventListener('pointermove', e => {
+    if (!pipAct || pipAct.type !== 'move') return;
+    clampNavCamPip(pipAct.left + (e.clientX - pipAct.sx), pipAct.top + (e.clientY - pipAct.sy), pipAct.width);
+  });
+  $('navCamHead').addEventListener('pointerup', () => {
+    if (!pipAct || pipAct.type !== 'move') return;
+    const rect = $('navCamPip').getBoundingClientRect();
+    saveNavCamPip({left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width)});
+    $('navCamPip').classList.remove('dragging');
+    pipAct = null;
+  });
+  $('navCamHead').addEventListener('dblclick', e => {
+    if (e.target.closest('button')) return;
+    restoreNavCamPip(true);
+  });
+  $('navCamResize').addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = $('navCamPip').getBoundingClientRect();
+    pipAct = {type:'resize', sx:e.clientX, left:rect.left, top:rect.top, width:rect.width};
+    $('navCamPip').classList.add('dragging');
+    $('navCamResize').setPointerCapture(e.pointerId);
+  });
+  $('navCamResize').addEventListener('pointermove', e => {
+    if (!pipAct || pipAct.type !== 'resize') return;
+    clampNavCamPip(pipAct.left, pipAct.top, pipAct.width + (e.clientX - pipAct.sx));
+  });
+  $('navCamResize').addEventListener('pointerup', () => {
+    if (!pipAct || pipAct.type !== 'resize') return;
+    const rect = $('navCamPip').getBoundingClientRect();
+    saveNavCamPip({left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width)});
+    $('navCamPip').classList.remove('dragging');
+    pipAct = null;
+  });
+  window.addEventListener('resize', () => {
+    const pip = $('navCamPip');
+    if (!pip.hidden) {
+      const rect = pip.getBoundingClientRect();
+      clampNavCamPip(rect.left, rect.top, rect.width);
+    }
+  });
   function stopCamLoop() {
     ++camGen;
     if (camTimer) { clearTimeout(camTimer); camTimer = null; }
@@ -1010,8 +1107,14 @@
   $('camFullBtn').onclick = $('navCamFull').onclick = openCamModal;
   const setNavCamOpen = open => {
     navCamOpen = open;
-    if (open) { camPaused = false; startCamLoop(!camObjectUrl); }
-    else { syncCamControls(); if (!shouldRunCam()) stopCamLoop(); }
+    if (open) {
+      camPaused = false;
+      startCamLoop(!camObjectUrl);
+      restoreNavCamPip(false);
+    } else {
+      syncCamControls();
+      if (!shouldRunCam()) stopCamLoop();
+    }
   };
   $('btnNavCam').onclick = () => setNavCamOpen(!navCamOpen);
   $('navCamClose').onclick = () => setNavCamOpen(false);
@@ -1030,9 +1133,10 @@
     $('navReadyBadge').hidden = tab !== 'nav';
     closePopover();
     if (tab === 'nav') {
-      if (shouldRunCam()) startCamLoop(false); else stopCamLoop();
+      if (shouldRunCam()) { startCamLoop(false); restoreNavCamPip(false); } else { syncCamControls(); stopCamLoop(); }
       refreshNavScene(); refreshNavStatus(); scheduleNavPoll();
     } else {
+      syncCamControls();
       if (navPollTimer) { clearTimeout(navPollTimer); navPollTimer = null; }
       startCamLoop(false);
     }

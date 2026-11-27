@@ -451,7 +451,8 @@ class LlmRemote:
             return self._chat_json(
                 system=("你是咖啡订单解析器。只输出 JSON 对象，省略用户没有明确指定的字段。"
                         "drink_id 使用菜单中与订单匹配的 ID，size 可选 small/medium/large，"
-                        "sweetness 可选 none/3/5/7/standard/full，serving 可选 hot/none/less/standard/extra。"
+                        "sweetness 可选 none/3/standard/full（对应不另外加糖/少糖/标准糖/多糖，亦兼容 5/7），"
+                        "serving 可选 hot/none/less/standard/extra。"
                         "sweetness 只指额外加入的糖浆。未提加糖时省略 sweetness；明确不加糖或无糖填 none，"
                         "只说要加糖而未选甜度填 standard。"
                         f"饮品菜单（ID 对应名称和别名）：{json.dumps(menu, ensure_ascii=False)}。"),

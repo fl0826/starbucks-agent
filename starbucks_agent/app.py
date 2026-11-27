@@ -238,6 +238,7 @@ class Handler(BaseHTTPRequestHandler):
     run_id: str | None = None
     progress: dict | None = None
     result: dict | None = None
+    _camera_cfg_cache: tuple[tuple[Any, ...], float, str, float] | None = None
 
     @classmethod
     def run_status(cls, known_result: str | None = None) -> dict:
@@ -263,6 +264,25 @@ class Handler(BaseHTTPRequestHandler):
     def config(cls) -> Config:
         """按启动参数读一份配置，用于 /api/meta、/api/health 和启动检查。"""
         return _run_config({}, cls.config_path, cls.default_impl)
+
+    @classmethod
+    def _camera_endpoint(cls) -> tuple[str, float]:
+        """短时缓存相机地址，避免 30fps 画面代理每帧重读并解析全部 YAML。"""
+        key = (
+            cls.config_path,
+            cls.default_impl,
+            os.environ.get("STARBUCKS_CONFIG"),
+            os.environ.get("STARBUCKS_CAMERA_URL"),
+        )
+        now = time.monotonic()
+        cached = cls._camera_cfg_cache
+        if cached and cached[0] == key and now - cached[1] < 5.0:
+            return cached[2], cached[3]
+        cfg = cls.config()
+        endpoint = cfg.endpoints.camera.rstrip("/")
+        timeout_s = min(cfg.timeout_s, 3.0)
+        cls._camera_cfg_cache = (key, now, endpoint, timeout_s)
+        return endpoint, timeout_s
 
     def _json(self, status: int, value: Any) -> None:
         """统一的 JSON 应答；带 no-store，避免浏览器缓存状态接口。"""
@@ -352,10 +372,10 @@ class Handler(BaseHTTPRequestHandler):
             if view not in {"head", "torso"}:
                 self._json(400, {"ok": False, "error": "仅支持 head 或 torso 视角"})
                 return
-            cfg = self.config()
-            upstream = cfg.endpoints.camera.rstrip("/") + f"/image.jpg?camera={view}"
+            camera_base, camera_timeout = self._camera_endpoint()
+            upstream = f"{camera_base}/image.jpg?camera={view}"
             try:
-                with clients.open_robot_url(upstream, timeout=min(cfg.timeout_s, 3.0)) as resp:
+                with clients.open_robot_url(upstream, timeout=camera_timeout) as resp:
                     raw = resp.read()
                     ctype = resp.headers.get("Content-Type", "image/jpeg")
             except urllib.error.HTTPError as exc:

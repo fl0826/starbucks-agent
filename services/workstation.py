@@ -257,17 +257,17 @@ def start(check=False):
 
 
 def start_pages():
-    """在有线/无线网卡上各起一个转发页；网卡没连上就跳过并提示。"""
+    """在有线/无线网卡上各起一个转发页；无线网卡没连上就跳过并提示。"""
     for name, host in PAGE_HOSTS.items():
-        try:
-            with socket.socket() as probe:
-                probe.bind((host, 0))
-        except OSError as exc:
-            if exc.errno != errno.EADDRNOTAVAIL:
-                raise
-            label = "无线" if name == "wifi" else "有线"
-            print(f"{label}地址 {host} 未连接，跳过{label}入口。")
-            continue
+        if name == "wifi":
+            try:
+                with socket.socket() as probe:
+                    probe.bind((host, 0))
+            except OSError as exc:
+                if exc.errno != errno.EADDRNOTAVAIL:
+                    raise
+                print(f"无线地址 {host} 未连接，跳过无线入口。")
+                continue
         ensure(name, [sys.executable, str(SELF), name])
         label = "无线" if name == "wifi" else "有线"
         print(f"{label}  控制台 http://{host}:{PORT}/   相机备用 http://{host}:{PREVIEW_PORT}/")

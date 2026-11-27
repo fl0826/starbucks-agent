@@ -1201,7 +1201,7 @@ class TestPortContract(unittest.TestCase):
         self.assertFalse(cfg.recovery_enabled)
         self.assertEqual(cfg.recipes, {})
         self.assertIsNone(cfg.scene["stations"]["coffee_table"]["pose"])
-        self.assertEqual(cfg.scene["stations"]["ice_machine"]["pose"], [0.0, -0.3, 0.0])
+        self.assertEqual(cfg.scene["scene"]["waypoints_file"], "../data/quick_maps/waypoints.json")
         self.assertTrue(cfg.navigation_enabled)
         for port in ("nav", "vla", "camera", "llm"):
             self.assertEqual(cfg.impl_for(port), "remote")
@@ -1210,6 +1210,23 @@ class TestPortContract(unittest.TestCase):
         self.assertEqual(cfg.recovery, {})
         with patch.dict("os.environ", {"COFFEE_RECOVERY_ENABLED": "true"}):
             self.assertIn("grasp_failed", Config.from_env().recovery)
+        # 验证网页地图 waypoints.json 作为唯一点位源：新增、更新、删除实时同步到 cfg.stations。
+        with scratch_directory() as folder:
+            wp_file = folder / "waypoints.json"
+            wp_file.write_text(json.dumps({
+                "原点": {"x": 0.0, "y": 0.0, "yaw_rad": 0.0},
+                "制冰机": {"x": 0.0, "y": -0.3, "yaw_rad": 0.0},
+            }, ensure_ascii=False), encoding="utf-8")
+            with patch.dict("os.environ", {"COFFEE_WAYPOINTS_FILE": str(wp_file)}):
+                loaded = Config.from_env()
+                self.assertEqual(loaded.stations["制冰机"]["pose"], [0.0, -0.3, 0.0])
+                self.assertEqual(loaded.stations["原点"]["pose"], [0.0, 0.0, 0.0])
+                self.assertIsNone(loaded.stations["coffee_table"]["pose"])
+            wp_file.write_text(json.dumps({"原点": {"x": 0.0, "y": 0.0, "yaw_rad": 0.0}}, ensure_ascii=False), encoding="utf-8")
+            with patch.dict("os.environ", {"COFFEE_WAYPOINTS_FILE": str(wp_file)}):
+                after_del = Config.from_env()
+                self.assertNotIn("制冰机", after_del.stations)
+                self.assertIn("原点", after_del.stations)
 
     def test_drink_visual_history_default_and_explicit_opt_out(self) -> None:
         with scratch_directory() as directory:
@@ -2226,7 +2243,14 @@ class TestNavigationContract(unittest.TestCase):
     def test_latte_three_step_stillness_gate_before_navigating_to_ice_machine(self) -> None:
         from starbucks_agent.state import VlaResult
 
-        rt = make_dynamic_runtime(step_timeout_s=0.001)
+        with scratch_directory() as folder:
+            wp_file = folder / "waypoints.json"
+            wp_file.write_text(json.dumps({
+                "原点": {"x": 0.0, "y": 0.0, "yaw_rad": 0.0},
+                "制冰机": {"x": 0.0, "y": -0.3, "yaw_rad": 0.0},
+            }, ensure_ascii=False), encoding="utf-8")
+            with patch.dict("os.environ", {"COFFEE_WAYPOINTS_FILE": str(wp_file)}):
+                rt = make_dynamic_runtime(step_timeout_s=0.001)
         rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
 
         def running_infer(req):
@@ -2250,6 +2274,7 @@ class TestNavigationContract(unittest.TestCase):
 
         def track_go_to(goal):
             events.append(("go_to", f"{goal.step}:{goal.station}"))
+            self.assertEqual(goal.station, "制冰机")
             self.assertEqual(goal.metadata.get("name"), "制冰机")
             self.assertEqual(goal.metadata.get("pose"), [0.0, -0.3, 0.0])
             return orig_go_to(goal)
@@ -2262,7 +2287,7 @@ class TestNavigationContract(unittest.TestCase):
         self.assertTrue(summary["ok"], summary.get("abort_reason"))
         self.assertEqual([s["step"] for s in summary["steps"]], ["accept_order", "prepare_cup", "navigate_to"])
         self.assertEqual([r.step for r in rt.ports.vla.inner.requests], ["prepare_cup"])
-        self.assertEqual(summary["steps"][2]["station"], "ice_machine")
+        self.assertEqual(summary["steps"][2]["station"], "制冰机")
         self.assertEqual(summary["steps"][2]["completion_polls"], 5)
         self.assertEqual(events, [
             ("verify", "prepare_cup"),
@@ -2271,7 +2296,7 @@ class TestNavigationContract(unittest.TestCase):
             ("stillness", "navigate_to:True"),
             ("stillness", "navigate_to:True"),
             ("stillness", "navigate_to:True"),
-            ("go_to", "navigate_to:ice_machine"),
+            ("go_to", "navigate_to:制冰机"),
         ])
 
     def test_manual_stop_during_stillness_check_never_moves_chassis(self) -> None:

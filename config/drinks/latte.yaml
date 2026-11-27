@@ -48,7 +48,7 @@ steps:
       hands_clear: "NOW 画面中双手均已明显松开并离开饮用杯"
     timeout_s: 30.0
   - id: navigate_to
-    station: ice_machine
+    station: 制冰机
     instruction: "连续 3 次视觉确认机械臂与视角完全静止后，导航至制冰机点位（原点右侧 30cm）"
     stillness_check: true
     stillness_interval_s: 1.0

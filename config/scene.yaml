@@ -1,8 +1,11 @@
-# 导航点位与桌面物品。物品不单独作为导航目标。
+# 场景全局开关与原地操作工位。
+# 所有底盘导航点位与折线路线统一由「底盘导航」网页维护（data/quick_maps/waypoints.json 与 routes.json），
+# Agent 每次读配置会自动合并，无需在此文件重复维护或手工同步删除。
 scene:
   name: coffee_tabletop
-  description: 支持单桌制作与多工位导航；接单由线上后台处理
-  navigation_enabled: true  # 开启导航端口：pose 为 null 的原地工位不移动，有 pose 的工位或 navigate_to 步骤调用 8002 导航
+  description: 支持单桌制作与多点位导航；点位与折线由网页地图（data/quick_maps）唯一维护
+  navigation_enabled: true
+  waypoints_file: ../data/quick_maps/waypoints.json
 
 stations:
   coffee_table:
@@ -10,8 +13,3 @@ stations:
     pose: null  # 原地操作桌面；pose 为 null 时不触发前置底盘移动，保持原有美式单桌流程
     contains: [cup_rack, labels, syrup, coffee_machine, coffee_pitcher, milk, ice, lids, handoff_area]
     capabilities: [prepare_cup, brew, add_syrup, add_milk, pour_coffee, add_ice, seal_lid]
-  ice_machine:
-    name: 制冰机
-    pose: [0.0, -0.3, 0.0]  # 原点右侧 30cm（REP-103：+X 正前，+Y 左侧，-Y 右侧）
-    contains: [ice_maker, ice]
-    capabilities: [navigate_to, add_ice]

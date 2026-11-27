@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import dataclass, field
@@ -29,6 +30,32 @@ def load_settings(path: str | Path | None = None) -> dict[str, Any]:
     with config_path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     return data if isinstance(data, dict) else {}
+
+
+def load_quick_map_stations(path: str | Path) -> dict[str, dict[str, Any]]:
+    """读取网页底盘导航持久化的 waypoints.json，作为导航点位的唯一真源。"""
+    file = Path(path)
+    if not file.is_file():
+        return {}
+    try:
+        raw = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    stations: dict[str, dict[str, Any]] = {}
+    for name, item in raw.items():
+        clean = str(name).strip()
+        if not clean or not isinstance(item, dict) or "x" not in item or "y" not in item:
+            continue
+        try:
+            pose = [float(item["x"]), float(item["y"]), float(item.get("yaw_rad", item.get("yaw", 0.0)))]
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(v) for v in pose):
+            continue
+        stations[clean] = {"name": clean, "pose": pose, "source": "quick_maps"}
+    return stations
 
 
 def load_drinks(directory: str | Path) -> dict[str, dict[str, Any]]:
@@ -151,11 +178,38 @@ class Config:
             path = Path(settings.get(key, default))
             return path if path.is_absolute() else selected_path.parent / path
 
-        scene = load_settings(config_file("scene_file", "scene.yaml"))
+        scene_path = config_file("scene_file", "scene.yaml")
+        scene = load_settings(scene_path)
+        scene_meta = scene.get("scene") if isinstance(scene.get("scene"), dict) else {}
+        raw_wp = os.environ.get("COFFEE_WAYPOINTS_FILE")
+        if raw_wp is None:
+            raw_wp = scene_meta.get("waypoints_file", "")
+        wp_stations: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_wp, str) and raw_wp.strip():
+            wp_path = Path(raw_wp.strip())
+            if not wp_path.is_absolute():
+                wp_path = (scene_path.parent / wp_path).resolve()
+            wp_stations = load_quick_map_stations(wp_path)
+        static_stations = scene.get("stations") or settings.get("stations") or {}
+        merged_stations: dict[str, dict[str, Any]] = {
+            str(k): dict(v) if isinstance(v, dict) else {}
+            for k, v in static_stations.items()
+        }
+        for wp_name, wp_cfg in wp_stations.items():
+            matched_key = next(
+                (k for k, v in merged_stations.items()
+                 if k == wp_name or str(v.get("name", "")) == wp_name),
+                None,
+            )
+            if matched_key is not None:
+                if merged_stations[matched_key].get("pose") is not None or "pose" not in merged_stations[matched_key]:
+                    merged_stations[matched_key]["pose"] = list(wp_cfg["pose"])
+            else:
+                merged_stations[wp_name] = wp_cfg
         drinks = load_drinks(config_file("drinks_dir", "drinks"))
         navigation_enabled = _parse_bool(os.environ.get(
             "COFFEE_NAVIGATION_ENABLED",
-            (scene.get("scene") or {}).get("navigation_enabled", True),
+            scene_meta.get("navigation_enabled", True),
         ))
         recovery_enabled = _parse_bool(os.environ.get(
             "COFFEE_RECOVERY_ENABLED", runtime.get("recovery_enabled", False),
@@ -196,7 +250,7 @@ class Config:
             mock_latency_ms=float(os.environ.get("COFFEE_MOCK_LATENCY_MS", runtime.get("mock_latency_ms", 50.0))),
             degrade_retries=int(os.environ.get("COFFEE_DEGRADE_RETRIES", runtime.get("degrade_retries", 1))),
             workflow=tuple((settings.get("workflow") or {}).get("steps", ())),
-            stations=scene.get("stations") or settings.get("stations") or {},
+            stations=merged_stations,
             recipes=settings.get("recipes") or {},
             scene=scene,
             drinks=drinks,

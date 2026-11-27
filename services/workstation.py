@@ -3,6 +3,7 @@
 import asyncio
 import errno
 import fcntl
+import ipaddress
 import json
 import os
 import re
@@ -25,24 +26,42 @@ PREVIEW_PORT = 18763
 NAV_PORT = int(os.environ.get("COFFEE_NAV_PORT", "8002"))
 
 
-def detect_wifi_ip():
-    """自动获取当前无线网卡的全局 IPv4 地址。
+def _read_wifi_ssid(iface):
+    """读取无线网卡当前连接的 Wi-Fi 名称（SSID），获取失败返回空串。"""
+    for cmd in (["iwgetid", iface, "-r"], ["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "dev", "status"]):
+        try:
+            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if cmd[0] == "iwgetid":
+            if out:
+                return out
+            continue
+        for line in out.splitlines():
+            parts = line.split(":", 2)
+            if len(parts) == 3 and parts[0] == iface and parts[1] == "connected" and parts[2]:
+                return parts[2]
+    return ""
+
+
+def detect_wifi_info():
+    """自动获取当前无线网卡的全局 IPv4、网段（CIDR）与 Wi-Fi 名称（SSID）。
 
     默认自动探测 /sys/class/net/*/wireless，切换 Wi-Fi 后无需手动改配置；
     如需固定地址或禁用无线入口，可设置 COFFEE_WIFI_IP=<IP|none>。
     """
     raw = os.environ.get("COFFEE_WIFI_IP", "").strip()
     if raw.lower() in {"none", "off", "0", "false"}:
-        return ""
+        return {"ip": "", "cidr": "", "iface": "", "ssid": ""}
     if raw and raw.lower() != "auto":
-        return raw
+        return {"ip": raw, "cidr": "", "iface": "", "ssid": ""}
     sys_net = Path("/sys/class/net")
     if not sys_net.is_dir():
-        return ""
+        return {"ip": "", "cidr": "", "iface": "", "ssid": ""}
     try:
         ifaces = sorted(p.name for p in sys_net.iterdir() if (p / "wireless").is_dir())
     except OSError:
-        return ""
+        return {"ip": "", "cidr": "", "iface": "", "ssid": ""}
     for iface in ifaces:
         try:
             out = subprocess.check_output(
@@ -51,14 +70,45 @@ def detect_wifi_ip():
             )
         except (OSError, subprocess.SubprocessError):
             continue
-        for match in re.finditer(r"\binet\s+(\d+(?:\.\d+){3})/\d+", out):
-            ip = match.group(1)
+        for match in re.finditer(r"\binet\s+((\d+(?:\.\d+){3})/\d+)", out):
+            cidr, ip = match.group(1), match.group(2)
             if ip != LAN:
-                return ip
-    return ""
+                return {"ip": ip, "cidr": cidr, "iface": iface, "ssid": _read_wifi_ssid(iface)}
+    return {"ip": "", "cidr": "", "iface": "", "ssid": ""}
 
 
-WIFI = detect_wifi_ip()
+def detect_wifi_ip():
+    """返回当前无线网卡的全局 IPv4 地址（未连接或已禁用返回空串）。"""
+    return detect_wifi_info()["ip"]
+
+
+def _wifi_network_hint(info):
+    """生成无线同网提醒：标出工作站当前 Wi-Fi 名称，并在 SSH 来源跨网段时告警。"""
+    ssid = info.get("ssid") or ""
+    cidr = info.get("cidr") or ""
+    wifi_desc = f"Wi-Fi「{ssid}」" if ssid else "当前无线网络"
+    if cidr:
+        wifi_desc += f"（{cidr}）"
+    client_tokens = (os.environ.get("SSH_CLIENT") or "").split()
+    client_ip = client_tokens[0] if client_tokens else ""
+    if client_ip and cidr:
+        try:
+            client = ipaddress.ip_address(client_ip)
+            wifi_net = ipaddress.ip_network(cidr, strict=False)
+            lan_net = ipaddress.ip_network(f"{LAN}/24", strict=False)
+            if client in wifi_net:
+                return f"提示  工作站当前连接 {wifi_desc}，当前访问端（{client_ip}）已在同一无线网段，可直接用无线地址。"
+            if client not in lan_net:
+                return (f"⚠ 提醒：当前访问端（{client_ip}）与工作站 {wifi_desc} 不在同一网段！"
+                        f"无线备用入口需要两端连同一个 Wi-Fi，否则无法打开（有线正常时优先用 {LAN}）。")
+        except ValueError:
+            pass
+    return (f"提示  工作站当前连接 {wifi_desc}；无线仅为备用，访问端需与工作站连同一个 Wi-Fi 才能打开"
+            f"（有线正常时优先用 {LAN}）。")
+
+
+WIFI_INFO = detect_wifi_info()
+WIFI = WIFI_INFO["ip"]
 PAGE_HOSTS = {"lan": LAN}
 if WIFI and WIFI != LAN:
     PAGE_HOSTS["wifi"] = WIFI
@@ -328,6 +378,9 @@ def start_pages():
         ensure(name, [sys.executable, str(SELF), name])
         label = "无线" if name == "wifi" else "有线"
         print(f"{label}  控制台 http://{host}:{PORT}/   相机备用 http://{host}:{PREVIEW_PORT}/")
+        if name == "wifi":
+            info = WIFI_INFO if host == WIFI else detect_wifi_info()
+            print(_wifi_network_hint(info))
     if "wifi" not in PAGE_HOSTS:
         stale = _find_proc_pid("wifi")
         if stale is not None:
@@ -377,6 +430,7 @@ async def wifi_pages(initial_host):
     raw = os.environ.get("COFFEE_WIFI_IP", "").strip()
     auto = raw.lower() in {"", "auto"}
     current = initial_host
+    current_ssid = WIFI_INFO.get("ssid", "") if initial_host == WIFI else ""
     servers = []
 
     async def close_servers():
@@ -404,14 +458,21 @@ async def wifi_pages(initial_host):
             await asyncio.Future()
         while True:
             await asyncio.sleep(5)
-            latest = detect_wifi_ip()
+            latest_info = detect_wifi_info()
+            latest = latest_info["ip"]
+            latest_ssid = latest_info["ssid"]
             if latest == current and (not current or servers):
+                if current and latest_ssid and latest_ssid != current_ssid:
+                    current_ssid = latest_ssid
+                    print(f"无线 Wi-Fi 已切换至「{current_ssid}」（{latest_info['cidr'] or current}），访问端需连同一 Wi-Fi。",
+                          flush=True)
                 continue
             try:
                 await bind_host(latest)
-                current = latest
+                current, current_ssid = latest, latest_ssid
                 if current:
-                    print(f"无线地址已自动更新：控制台 http://{current}:{PORT}/   相机备用 http://{current}:{PREVIEW_PORT}/",
+                    tag = f" [Wi-Fi: {current_ssid}]" if current_ssid else ""
+                    print(f"无线地址已自动更新{tag}：控制台 http://{current}:{PORT}/   相机备用 http://{current}:{PREVIEW_PORT}/（访问端需连同一 Wi-Fi）",
                           flush=True)
                 else:
                     print("无线网络已断开，等待重新连接后自动恢复无线入口。", flush=True)

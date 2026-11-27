@@ -1631,13 +1631,26 @@ class TeleopStartupTest(unittest.TestCase):
             self.assertEqual(workstation.detect_wifi_ip(), "")
         sample = "3: wlp0s20f3    inet 192.168.50.88/24 brd 192.168.50.255 scope global dynamic wlp0s20f3\n"
         with patch.dict("os.environ", {"COFFEE_WIFI_IP": ""}, clear=False), \
-                patch.object(workstation.subprocess, "check_output", return_value=sample), \
+                patch.object(workstation.subprocess, "check_output", side_effect=[sample, "Lab-WiFi\n"]), \
                 scratch_directory() as fake_net:
             (fake_net / "wlp0s20f3" / "wireless").mkdir(parents=True)
             (fake_net / "eno1").mkdir(parents=True)
             real_path = workstation.Path
             with patch.object(workstation, "Path", lambda p: fake_net if str(p) == "/sys/class/net" else real_path(p)):
-                self.assertEqual(workstation.detect_wifi_ip(), "192.168.50.88")
+                info = workstation.detect_wifi_info()
+                self.assertEqual((info["ip"], info["cidr"], info["ssid"]), ("192.168.50.88", "192.168.50.88/24", "Lab-WiFi"))
+        # 验证不同 SSH 来源下的同网/跨网提醒文案。
+        info = {"ip": "172.16.16.216", "cidr": "172.16.16.216/23", "ssid": "BAAI"}
+        with patch.dict("os.environ", {"SSH_CLIENT": "172.16.16.75 51234 22"}):
+            self.assertIn("同一无线网段", workstation._wifi_network_hint(info))
+        with patch.dict("os.environ", {"SSH_CLIENT": "10.88.1.9 51234 22"}):
+            hint = workstation._wifi_network_hint(info)
+            self.assertIn("不在同一网段", hint)
+            self.assertIn("BAAI", hint)
+        with patch.dict("os.environ", {"SSH_CLIENT": "192.168.0.4 51234 22"}):
+            hint = workstation._wifi_network_hint(info)
+            self.assertIn("BAAI", hint)
+            self.assertIn("连同一个 Wi-Fi", hint)
         # 无线切网瞬态窗口内（owner("wifi") 为 None），idle_workstation_services 与 stop 仍能兜底找到旧 wifi 进程。
         with patch.object(workstation, "owner", return_value=None), \
                 patch.object(workstation, "_find_proc_pid", return_value=4321):

@@ -386,9 +386,9 @@
         <ol class="timeline" id="timeline"></ol>
         <div id="resultTables"></div>
 
-        <div class="order-foot">
-          <button class="btn danger" id="stop" type="button" hidden disabled>■ 紧急停止流程 [空格 Space]</button>
-          <details style="margin-left:auto;width:100%">
+        <div class="order-foot" style="flex-direction:column;align-items:stretch;gap:10px">
+          <button class="estop-btn" id="stop" type="button" style="padding:12px 16px;font-size:14.5px">■ 紧急刹停 / 停止流程 STOP <span class="kbd-tag">空格 Space</span></button>
+          <details style="width:100%">
             <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--muted);text-align:right">步骤明细与原始 JSON</summary>
             <pre id="raw">等待订单</pre>
           </details>
@@ -811,8 +811,7 @@
 
   function syncControls() {
     $('run').disabled = !menuReady || !connected || requestPending || serverRunning;
-    $('stop').hidden = !serverRunning;
-    $('stop').disabled = !serverRunning || stopping;
+    $('stop').disabled = !connected;
     syncNavButtons();
   }
   function setHero(kicker, title, detail, done=0, total=0, badge='待命', badgeCls='') {
@@ -969,7 +968,6 @@
   }
   async function stopOrderFlow() {
     ++generation;
-    $('stop').disabled = true;
     try {
       const {res, data, error} = await fetchJson('/api/stop', {method:'POST'}, '停止失败');
       if (!res.ok) throw new Error(error);
@@ -983,7 +981,7 @@
   async function triggerGlobalEstop() {
     document.activeElement?.blur?.();
     const hadOrder = serverRunning || requestPending;
-    if (hadOrder) $('status').textContent = '已触发急停：正在刹停底盘并中止订单…';
+    $('status').textContent = hadOrder ? '已触发急停：正在刹停底盘并中止订单…' : '已下发底盘急停指令（/cancel）';
     const tasks = [sendCancel()];
     if (hadOrder) tasks.push(stopOrderFlow());
     await Promise.allSettled(tasks);

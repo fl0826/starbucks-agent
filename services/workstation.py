@@ -20,10 +20,45 @@ SELF = Path(__file__).resolve()
 ROOT = SELF.parent.parent
 ORIN = "192.168.0.11"
 LAN = os.environ.get("COFFEE_LAN_IP", "192.168.0.3")
-WIFI = os.environ.get("COFFEE_WIFI_IP", "172.16.16.216")
 PORT = int(os.environ.get("COFFEE_AGENT_PORT", "18765"))
 PREVIEW_PORT = 18763
 NAV_PORT = int(os.environ.get("COFFEE_NAV_PORT", "8002"))
+
+
+def detect_wifi_ip():
+    """自动获取当前无线网卡的全局 IPv4 地址。
+
+    默认自动探测 /sys/class/net/*/wireless，切换 Wi-Fi 后无需手动改配置；
+    如需固定地址或禁用无线入口，可设置 COFFEE_WIFI_IP=<IP|none>。
+    """
+    raw = os.environ.get("COFFEE_WIFI_IP", "").strip()
+    if raw.lower() in {"none", "off", "0", "false"}:
+        return ""
+    if raw and raw.lower() != "auto":
+        return raw
+    sys_net = Path("/sys/class/net")
+    if not sys_net.is_dir():
+        return ""
+    try:
+        ifaces = sorted(p.name for p in sys_net.iterdir() if (p / "wireless").is_dir())
+    except OSError:
+        return ""
+    for iface in ifaces:
+        try:
+            out = subprocess.check_output(
+                ["ip", "-4", "-o", "addr", "show", "dev", iface, "scope", "global"],
+                text=True, stderr=subprocess.DEVNULL, timeout=3,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for match in re.finditer(r"\binet\s+(\d+(?:\.\d+){3})/\d+", out):
+            ip = match.group(1)
+            if ip != LAN:
+                return ip
+    return ""
+
+
+WIFI = detect_wifi_ip()
 PAGE_HOSTS = {"lan": LAN}
 if WIFI and WIFI != LAN:
     PAGE_HOSTS["wifi"] = WIFI
@@ -59,7 +94,7 @@ def matches(name, pid):
         script = (cwd / args[0]).resolve()
         if name == "camera":
             return script == CAMERA and TOPIC in args and TORSO_TOPIC in args
-        if name in PAGE_HOSTS:
+        if name in ("lan", "wifi"):
             return script == SELF and args[1:] == [name]
         if name == "vla":
             return script in (VLA, ROOT.parent / "starbucks-vla-stub/vla_stub.py")
@@ -70,11 +105,26 @@ def matches(name, pid):
         return False
 
 
+def _find_proc_pid(name):
+    """兜底扫描 /proc 找到本项目对应服务进程（如无线断开等待重连中的 wifi 转发进程）。"""
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return None
+    for entry in proc_root.iterdir():
+        if entry.name.isdigit():
+            pid = int(entry.name)
+            if pid != os.getpid() and matches(name, pid):
+                return pid
+    return None
+
+
 def owner(name):
     """查出该服务当前占着端口的进程号；没起来返回 None。
 
     如果端口被占但确认不了是本项目的进程，直接报错而不是硬杀。
     """
+    if name not in PORTS:
+        return _find_proc_pid(name) if name == "wifi" else None
     pids = set()
     for host, port in PORTS[name]:
         lines = subprocess.check_output(["ss", "-Hltnp", f"sport = :{port}"], text=True)
@@ -129,7 +179,7 @@ def terminate(name, pid):
     """
     fd = os.pidfd_open(pid)
     try:
-        if owner(name) != pid:
+        if owner(name) != pid and not (name == "wifi" and _find_proc_pid("wifi") == pid):
             raise RuntimeError(f"{name} 的进程已变化，请重试。")
         # ROS 桥接在前台以 Ctrl+C 退出其 HTTP 循环。
         sig = signal.SIGINT if name == "camera" else signal.SIGTERM
@@ -204,7 +254,9 @@ def camera_command(action):
 
 def idle_workstation_services(*, allow_nav_error=False):
     """一次性收集各服务进程号，并确认 Agent、VLA 和底盘导航都不忙。"""
-    pids = {name: owner(name) for name in ("agent", "vla", "nav", *PAGE_HOSTS)}
+    pids = {name: owner(name) for name in ("agent", "vla", "nav", "lan", "wifi")}
+    if pids["wifi"] is None:
+        pids["wifi"] = _find_proc_pid("wifi")
     for name in ("agent", "vla", "nav"):
         if pids[name] is not None:
             idle(name, allow_error=(allow_nav_error and name == "nav"))
@@ -257,7 +309,7 @@ def start(check=False):
 
 
 def start_pages():
-    """在有线/无线网卡上各起一个转发页；无线网卡没连上就跳过并提示。"""
+    """在有线/无线网卡上各起一个转发页；无线网卡未连接时跳过并提示。"""
     for name, host in PAGE_HOSTS.items():
         if name == "wifi":
             try:
@@ -268,9 +320,19 @@ def start_pages():
                     raise
                 print(f"无线地址 {host} 未连接，跳过无线入口。")
                 continue
+            # 若旧 wifi 转发仍绑在更换前的旧 IP 上，先平滑停掉再按新 IP 拉起。
+            if owner("wifi") is None:
+                stale = _find_proc_pid("wifi")
+                if stale is not None:
+                    terminate("wifi", stale)
         ensure(name, [sys.executable, str(SELF), name])
         label = "无线" if name == "wifi" else "有线"
         print(f"{label}  控制台 http://{host}:{PORT}/   相机备用 http://{host}:{PREVIEW_PORT}/")
+    if "wifi" not in PAGE_HOSTS:
+        stale = _find_proc_pid("wifi")
+        if stale is not None:
+            terminate("wifi", stale)
+        print("未检测到已连接的无线 IPv4，跳过无线入口。")
 
 
 async def relay(host, port, reader, writer):
@@ -304,10 +366,59 @@ async def relay(host, port, reader, writer):
 
 
 async def lan_pages(host):
-    """在指定网卡地址上同时转发下单页和相机预览页。"""
+    """在指定有线网卡地址上同时转发控制台和相机备用预览页。"""
     async with await asyncio.start_server(partial(relay, "127.0.0.1", PORT), host, PORT):
         async with await asyncio.start_server(partial(relay, ORIN, 8003), host, PREVIEW_PORT) as preview:
             await preview.serve_forever()
+
+
+async def wifi_pages(initial_host):
+    """动态跟踪无线网卡 IPv4：切换 Wi-Fi 或 DHCP 变更时自动重绑转发端口。"""
+    raw = os.environ.get("COFFEE_WIFI_IP", "").strip()
+    auto = raw.lower() in {"", "auto"}
+    current = initial_host
+    servers = []
+
+    async def close_servers():
+        for srv in servers:
+            srv.close()
+            await srv.wait_closed()
+        servers.clear()
+
+    async def bind_host(host):
+        await close_servers()
+        if not host or host == LAN:
+            return
+        s1 = await asyncio.start_server(partial(relay, "127.0.0.1", PORT), host, PORT)
+        try:
+            s2 = await asyncio.start_server(partial(relay, ORIN, 8003), host, PREVIEW_PORT)
+        except Exception:
+            s1.close()
+            await s1.wait_closed()
+            raise
+        servers.extend((s1, s2))
+
+    try:
+        await bind_host(current)
+        if not auto:
+            await asyncio.Future()
+        while True:
+            await asyncio.sleep(5)
+            latest = detect_wifi_ip()
+            if latest == current and (not current or servers):
+                continue
+            try:
+                await bind_host(latest)
+                current = latest
+                if current:
+                    print(f"无线地址已自动更新：控制台 http://{current}:{PORT}/   相机备用 http://{current}:{PREVIEW_PORT}/",
+                          flush=True)
+                else:
+                    print("无线网络已断开，等待重新连接后自动恢复无线入口。", flush=True)
+            except OSError:
+                current = ""  # 无线刚切换尚未就绪，下一轮继续重试。
+    finally:
+        await close_servers()
 
 
 def main(args):
@@ -315,8 +426,10 @@ def main(args):
 
     用文件锁保证同一时刻只有一个启停命令在执行，避免两个终端互相打断。
     """
-    if len(args) == 1 and args[0] in PAGE_HOSTS:
-        return asyncio.run(lan_pages(PAGE_HOSTS[args[0]]))
+    if args == ["lan"]:
+        return asyncio.run(lan_pages(LAN))
+    if args == ["wifi"]:
+        return asyncio.run(wifi_pages(PAGE_HOSTS.get("wifi") or detect_wifi_ip()))
     folder = CAM_LOG if args in (["camera-start"], ["camera-stop"]) else LOGS
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "control.lock").open("a") as lock:

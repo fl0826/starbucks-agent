@@ -1608,6 +1608,8 @@ class TeleopStartupTest(unittest.TestCase):
         hosts = {"lan": "192.168.0.3", "wifi": "172.16.16.216"}
         for online in (True, False):
             with self.subTest(online=online), patch.object(workstation, "PAGE_HOSTS", hosts), \
+                    patch.object(workstation, "owner", return_value=None), \
+                    patch.object(workstation, "_find_proc_pid", return_value=None), \
                     patch.object(workstation.socket, "socket") as sock, patch.object(workstation, "ensure") as ensure, \
                     redirect_stdout(io.StringIO()) as output:
                 if not online:
@@ -1618,6 +1620,29 @@ class TeleopStartupTest(unittest.TestCase):
                 for name, ip in hosts.items():
                     for port in (workstation.PORT, workstation.PREVIEW_PORT):
                         self.assertEqual(f"http://{ip}:{port}/" in output.getvalue(), name in names)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "工作站使用 Linux")
+    def test_detect_wifi_ip_reads_wireless_interface_and_respects_env(self):
+        from services import workstation
+
+        with patch.dict("os.environ", {"COFFEE_WIFI_IP": "10.20.30.40"}):
+            self.assertEqual(workstation.detect_wifi_ip(), "10.20.30.40")
+        with patch.dict("os.environ", {"COFFEE_WIFI_IP": "none"}):
+            self.assertEqual(workstation.detect_wifi_ip(), "")
+        sample = "3: wlp0s20f3    inet 192.168.50.88/24 brd 192.168.50.255 scope global dynamic wlp0s20f3\n"
+        with patch.dict("os.environ", {"COFFEE_WIFI_IP": ""}, clear=False), \
+                patch.object(workstation.subprocess, "check_output", return_value=sample), \
+                scratch_directory() as fake_net:
+            (fake_net / "wlp0s20f3" / "wireless").mkdir(parents=True)
+            (fake_net / "eno1").mkdir(parents=True)
+            real_path = workstation.Path
+            with patch.object(workstation, "Path", lambda p: fake_net if str(p) == "/sys/class/net" else real_path(p)):
+                self.assertEqual(workstation.detect_wifi_ip(), "192.168.50.88")
+        # 无线切网瞬态窗口内（owner("wifi") 为 None），idle_workstation_services 与 stop 仍能兜底找到旧 wifi 进程。
+        with patch.object(workstation, "owner", return_value=None), \
+                patch.object(workstation, "_find_proc_pid", return_value=4321):
+            pids = workstation.idle_workstation_services()
+            self.assertEqual(pids["wifi"], 4321)
 
     def test_exit_signal_respects_order_lock(self):
         with patch.object(Handler, "run_lock", threading.Lock()) as lock:

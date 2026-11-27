@@ -37,6 +37,8 @@ def _option_from_text(text: str, key: str, drink: dict[str, Any]) -> str | None:
     aliases = {str(label): str(value) for value, label in labels.items()}
     if key == "sweetness" and re.search(r"(?:不(?:用|要|必|需(?:要)?)?|无需|别)(?:给我)?(?:再|另(?:外)?|额外)*(?:加|放|添)糖", text):
         return "none"
+    if key == "serving" and re.search(r"(?:不(?:用|要|必|需(?:要)?)?|无需|别)(?:给我)?(?:再|另(?:外)?|额外)*(?:加|放)?冰", text):
+        return "none"
     extra = {"serving": {"去冰": "none", "不加冰": "none", "冰": "standard", "冷": "standard"},
              "sweetness": {"无糖": "none", "不要糖": "none", "不额外加糖": "none",
                            "三分糖": "3", "少糖": "3", "半糖": "5", "五分糖": "5",
@@ -74,7 +76,11 @@ def _mapped_value(mapping: dict[Any, Any], key: str, default: Any = 0) -> Any:
 def _compose_drink_recipe(drink_id: str, drink: dict[str, Any], selected: dict[str, str]) -> dict[str, Any]:
     """只用 YAML 计算数量和步骤，LLM 只能提供选项，不直接改配方。"""
     defaults = {str(k): str(v) for k, v in drink.get("defaults", {}).items()}
-    size = str(selected.get("size", defaults.get("size", "medium")))
+    default_size = defaults.get("size", "medium")
+    size = str(selected.get("size", default_size))
+    sizes = drink.get("sizes", {})
+    if sizes and size not in sizes:
+        size = default_size
     default_sweetness = defaults.get("sweetness", "none")
     sweetness = str(selected.get("sweetness", default_sweetness))
     if sweetness not in {str(code) for code in drink.get("sweetness_pumps", {})}:

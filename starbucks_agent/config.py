@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+
+def _parse_bool(raw: Any) -> bool:
+    """统一解析布尔配置和环境变量。"""
+    return raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def default_config_path() -> Path:
@@ -102,12 +108,11 @@ class Config:
     camera_views: tuple[str, ...] = ("head",)
     llm_model: str = "gpt-6-astra"
     llm_api_key: str = ""
-    llm_api_key_env: str = "OPENAI_API_KEY"
     instructions: dict[str, str] = field(default_factory=dict)
     max_visual_polls_per_step: int = 0
 
     def __post_init__(self) -> None:
-        """构造时就校验实现名，避免拼错后在运行中间才暴露成"连了真机"。"""
+        """构造时就校验实现名和数值边界，避免拼错或非法值在运行中间才暴露。"""
         invalid = [
             self.impl,
             *self.impl_overrides.values(),
@@ -118,12 +123,10 @@ class Config:
             raise ValueError(f"invalid implementation {bad[0]!r}; expected mock or remote")
         if type(self.max_visual_polls_per_step) is not int or self.max_visual_polls_per_step < 0:
             raise ValueError("max_visual_polls_per_step must be a non-negative integer")
-        if self.llm_timeout_s < 0:
-            raise ValueError("llm_timeout_s must be non-negative")
-        if self.history_sample_interval_s < 0:
-            raise ValueError("history_sample_interval_s must be non-negative")
-        if self.visual_error_backoff_s < 0:
-            raise ValueError("visual_error_backoff_s must be non-negative")
+        for field_name in ("llm_timeout_s", "history_sample_interval_s", "visual_error_backoff_s"):
+            val = getattr(self, field_name)
+            if not math.isfinite(val) or val < 0:
+                raise ValueError(f"{field_name} must be non-negative")
 
     @property
     def effective_llm_timeout_s(self) -> float:
@@ -138,10 +141,11 @@ class Config:
         """
         selected_path = Path(config_path or os.environ.get("COFFEE_CONFIG") or default_config_path())
         settings = load_settings(selected_path)
-        runtime = settings.get("runtime", {})
-        camera = settings.get("services", {}).get("camera", {})
-        llm = settings.get("services", {}).get("llm", {})
-        impl_overrides = runtime.get("impl_overrides", {}) or {}
+        runtime = settings.get("runtime") or {}
+        services = settings.get("services") or {}
+        camera = services.get("camera") or {}
+        llm = services.get("llm") or {}
+        impl_overrides = runtime.get("impl_overrides") or {}
         def config_file(key: str, default: str) -> Path:
             """解析子配置文件路径；相对路径以主配置文件所在目录为基准。"""
             path = Path(settings.get(key, default))
@@ -149,17 +153,13 @@ class Config:
 
         scene = load_settings(config_file("scene_file", "scene.yaml"))
         drinks = load_drinks(config_file("drinks_dir", "drinks"))
-        nav_enabled_raw = os.environ.get(
+        navigation_enabled = _parse_bool(os.environ.get(
             "COFFEE_NAVIGATION_ENABLED",
-            scene.get("scene", {}).get("navigation_enabled", True),
-        )
-        navigation_enabled = (
-            nav_enabled_raw if isinstance(nav_enabled_raw, bool)
-            else str(nav_enabled_raw).strip().lower() in {"1", "true", "yes", "on"}
-        )
-        recovery_enabled = str(os.environ.get(
-            "COFFEE_RECOVERY_ENABLED", runtime.get("recovery_enabled", False)
-        )).lower() in {"1", "true", "yes", "on"}
+            (scene.get("scene") or {}).get("navigation_enabled", True),
+        ))
+        recovery_enabled = _parse_bool(os.environ.get(
+            "COFFEE_RECOVERY_ENABLED", runtime.get("recovery_enabled", False),
+        ))
         recovery_settings = load_settings(config_file("recovery_file", "recovery.yaml")) if recovery_enabled else {}
         api_key_env = os.environ.get("COFFEE_LLM_API_KEY_ENV", llm.get("api_key_env", "OPENAI_API_KEY"))
         api_key = os.environ.get("COFFEE_LLM_API_KEY")
@@ -168,7 +168,7 @@ class Config:
         return cls(
             impl=os.environ.get("COFFEE_IMPL", runtime.get("impl", "mock")),
             impl_overrides=dict(impl_overrides),
-            endpoints=Endpoints.from_env(settings.get("services", {})),
+            endpoints=Endpoints.from_env(services),
             navigation_enabled=navigation_enabled,
             timeout_s=float(os.environ.get("COFFEE_TIMEOUT_S", runtime.get("timeout_s", 5.0))),
             llm_timeout_s=float(os.environ.get("COFFEE_LLM_TIMEOUT_S", llm.get("timeout_s", 15.0))),
@@ -177,8 +177,8 @@ class Config:
                 "COFFEE_MAX_VISUAL_POLLS_PER_STEP", str(runtime.get("max_visual_polls_per_step", 0))
             )),
             nav_timeout_s=float(os.environ.get("COFFEE_NAV_TIMEOUT_S", runtime.get("nav_timeout_s", 30.0))),
-            step_timeouts={str(k): float(v) for k, v in (runtime.get("step_timeouts", {}) or {}).items()},
-            nav_timeouts={str(k): float(v) for k, v in (runtime.get("nav_timeouts", {}) or {}).items()},
+            step_timeouts={str(k): float(v) for k, v in (runtime.get("step_timeouts") or {}).items()},
+            nav_timeouts={str(k): float(v) for k, v in (runtime.get("nav_timeouts") or {}).items()},
             history_sample_interval_s=float(os.environ.get(
                 "COFFEE_HISTORY_SAMPLE_INTERVAL_S", runtime.get("history_sample_interval_s", 2.5)
             )),
@@ -190,15 +190,17 @@ class Config:
             ) or "").strip(),
             recovery_enabled=recovery_enabled,
             order_retries=int(os.environ.get("COFFEE_ORDER_RETRIES", runtime.get("order_retries", 0))),
-            pause_on_order_failure=str(os.environ.get("COFFEE_PAUSE_ON_ORDER_FAILURE", runtime.get("pause_on_order_failure", True))).lower() in {"1", "true", "yes", "on"},
+            pause_on_order_failure=_parse_bool(os.environ.get(
+                "COFFEE_PAUSE_ON_ORDER_FAILURE", runtime.get("pause_on_order_failure", True)
+            )),
             mock_latency_ms=float(os.environ.get("COFFEE_MOCK_LATENCY_MS", runtime.get("mock_latency_ms", 50.0))),
             degrade_retries=int(os.environ.get("COFFEE_DEGRADE_RETRIES", runtime.get("degrade_retries", 1))),
-            workflow=tuple(settings.get("workflow", {}).get("steps", ())),
-            stations=scene.get("stations", settings.get("stations", {})),
-            recipes=settings.get("recipes", {}),
+            workflow=tuple((settings.get("workflow") or {}).get("steps", ())),
+            stations=scene.get("stations") or settings.get("stations") or {},
+            recipes=settings.get("recipes") or {},
             scene=scene,
             drinks=drinks,
-            recovery=dict(recovery_settings.get("cases", {}) or {}),
+            recovery=dict(recovery_settings.get("cases") or {}),
             camera_views=tuple(
                 value.strip() for value in str(
                     os.environ.get("COFFEE_CAMERA_VIEWS", ",".join(camera.get("views", ["head"])))
@@ -206,8 +208,7 @@ class Config:
             ) or ("head",),
             llm_model=os.environ.get("COFFEE_LLM_MODEL", llm.get("model", "gpt-6-astra")),
             llm_api_key=api_key,
-            llm_api_key_env=api_key_env,
-            instructions=dict(settings.get("instructions", {}) or {}),
+            instructions=dict(settings.get("instructions") or {}),
         )
 
     def impl_for(self, port: str) -> str:

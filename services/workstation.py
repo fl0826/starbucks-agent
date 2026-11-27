@@ -58,7 +58,7 @@ def matches(name, pid):
             return cwd == ROOT and args[:2] == ["-m", "starbucks_agent.app"] and "--teleop" in args
         script = (cwd / args[0]).resolve()
         if name == "camera":
-            return script == CAMERA and TOPIC in args
+            return script == CAMERA and TOPIC in args and TORSO_TOPIC in args
         if name in PAGE_HOSTS:
             return script == SELF and args[1:] == [name]
         if name == "vla":
@@ -81,7 +81,9 @@ def owner(name):
         bound = set()
         for row in lines.splitlines():
             addr = row.split()[3].rsplit(":", 1)[0]
-            if host == "0.0.0.0" or addr in (host, "*", "0.0.0.0", "[::]"):
+            if (host == "0.0.0.0" and addr in ("*", "0.0.0.0", "[::]")) or (
+                host != "0.0.0.0" and addr in (host, "*", "0.0.0.0", "[::]")
+            ):
                 bound.update(re.findall(r"pid=(\d+)", row) or ["unknown"])
         pids.update(bound or ["absent"])
     if pids == {"absent"}:
@@ -105,13 +107,14 @@ def status(name):
         return json.load(response)
 
 
-def idle(name):
+def idle(name, *, allow_error=False):
     """确认该服务当前空闲；有任务在跑就拒绝停机，避免打断一杯咖啡或底盘移动。"""
     s = status(name)
     if name == "agent":
         ready = s.get("ok") is True and s.get("running") is False and s.get("stopping") is False
     elif name == "nav":
-        ready = s.get("state") in ("ready", "idle")
+        state = s.get("state")
+        ready = state in ("ready", "idle") or (allow_error and state == "error")
     else:
         ready = s.get("state") == "idle" and s.get("task_status") == "idle"
     if not ready:
@@ -171,7 +174,8 @@ def ensure(name, cmd):
                     stamp = head.get("timestamp_ms") if head.get("ok") is True else None
                     if first is not None and stamp and stamp > first:
                         break
-                    first = stamp
+                    if first is None and stamp:
+                        first = stamp
                 else:
                     if name not in PAGE_HOSTS:
                         idle(name)
@@ -180,6 +184,8 @@ def ensure(name, cmd):
             pass  # 监听 PID、HTTP 状态与第一帧可能先后就绪。
         time.sleep(0.2)
     else:
+        if child and child.poll() is None:
+            child.terminate()
         raise RuntimeError(f"{name} 未就绪，请查看 {log}")
     if child and child.poll() is not None:
         raise RuntimeError(f"{name} 启动退出，请查看 {log}")
@@ -196,21 +202,21 @@ def camera_command(action):
                    input=SELF.read_bytes(), check=True, timeout=35)
 
 
-def idle_workstation_services():
+def idle_workstation_services(*, allow_nav_error=False):
     """一次性收集各服务进程号，并确认 Agent、VLA 和底盘导航都不忙。"""
     pids = {name: owner(name) for name in ("agent", "vla", "nav", *PAGE_HOSTS)}
     for name in ("agent", "vla", "nav"):
         if pids[name] is not None:
-            idle(name)
+            idle(name, allow_error=(allow_nav_error and name == "nav"))
     return pids
 
 
 def stop():
     """停掉工作站上的本项目服务，并让 Orin 停掉相机桥接。"""
-    for name, pid in idle_workstation_services().items():
+    for name, pid in idle_workstation_services(allow_nav_error=True).items():
         if pid is not None:
             if name in ("vla", "nav"):
-                idle(name)
+                idle(name, allow_error=(name == "nav"))
             terminate(name, pid)
     print("工作站项目服务已停止。", flush=True)
     camera_command("stop")
@@ -221,12 +227,10 @@ def start(check=False):
 
     --check 只跑 Agent 的只读启动检查，不真正起服务。
     """
-    os.environ.update(
-        COFFEE_CAMERA_URL=f"http://{ORIN}:8003",
-        COFFEE_VLA_URL="http://127.0.0.1:8001",
-        COFFEE_NAV_URL=f"http://127.0.0.1:{NAV_PORT}",
-        PYTHONUNBUFFERED="1",
-    )
+    os.environ.setdefault("COFFEE_CAMERA_URL", f"http://{ORIN}:8003")
+    os.environ.setdefault("COFFEE_VLA_URL", "http://127.0.0.1:8001")
+    os.environ.setdefault("COFFEE_NAV_URL", f"http://127.0.0.1:{NAV_PORT}")
+    os.environ["PYTHONUNBUFFERED"] = "1"
     python = ROOT / ".venv/bin/python"
     py = str(python) if python.is_file() else "python3"
     agent = [py, "-m", "starbucks_agent.app",
@@ -238,6 +242,11 @@ def start(check=False):
     camera_command("start")
     ensure("vla", [sys.executable, "-u", str(VLA), "--host", "0.0.0.0", "--port", "8001"])
     nav_backend = os.environ.get("COFFEE_NAV_BACKEND", "ros2-ssh").strip() or "ros2-ssh"
+    nav_pid = owner("nav")
+    if nav_pid is not None:
+        nav_args = (Path("/proc") / str(nav_pid) / "cmdline").read_bytes().decode().rstrip("\0").split("\0")[1:]
+        if nav_backend not in nav_args:
+            raise RuntimeError(f"nav 正在以其它后端运行（期望 {nav_backend}），请先执行 bash stop.sh 再切换。")
     nav_cmd = [py, "-u", str(NAV), "--backend", nav_backend, "--orin-host", ORIN]
     if nav_backend != "dry-run":
         nav_cmd.extend(["--enable-motion", "--confirm-motion", "MOVE"])
@@ -250,15 +259,15 @@ def start(check=False):
 def start_pages():
     """在有线/无线网卡上各起一个转发页；网卡没连上就跳过并提示。"""
     for name, host in PAGE_HOSTS.items():
-        if name == "wifi":
-            try:
-                with socket.socket() as probe:
-                    probe.bind((host, 0))
-            except OSError as exc:
-                if exc.errno != errno.EADDRNOTAVAIL:
-                    raise
-                print(f"无线地址 {host} 未连接，跳过无线入口。")
-                continue
+        try:
+            with socket.socket() as probe:
+                probe.bind((host, 0))
+        except OSError as exc:
+            if exc.errno != errno.EADDRNOTAVAIL:
+                raise
+            label = "无线" if name == "wifi" else "有线"
+            print(f"{label}地址 {host} 未连接，跳过{label}入口。")
+            continue
         ensure(name, [sys.executable, str(SELF), name])
         label = "无线" if name == "wifi" else "有线"
         print(f"{label}  控制台 http://{host}:{PORT}/   相机备用 http://{host}:{PREVIEW_PORT}/")
@@ -271,16 +280,24 @@ async def relay(host, port, reader, writer):
         while data := await source.read(65536):
             target.write(data)
             await target.drain()
-        if not target.is_closing():
+        if not target.is_closing() and target.can_write_eof():
             target.write_eof()
 
     upstream = None
+    tasks = ()
     try:
         source, upstream = await asyncio.wait_for(asyncio.open_connection(host, port), 5)
-        await asyncio.gather(copy(reader, upstream), copy(source, writer))
+        tasks = (asyncio.create_task(copy(reader, upstream)), asyncio.create_task(copy(source, writer)))
+        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     except (OSError, asyncio.TimeoutError):
         pass
     finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
         writer.close()
         if upstream:
             upstream.close()

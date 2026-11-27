@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "starbucks-agent"
-version = "0.5.0"
+version = "0.8.0"
 description = "机器人咖啡制作流程编排、视觉验收与底盘导航"
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6.0", "httpx>=0.27", "Pillow>=10"]

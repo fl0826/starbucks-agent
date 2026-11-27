@@ -6,7 +6,6 @@ import argparse
 import base64
 import getpass
 import json
-import math
 import os
 import signal
 import sys
@@ -271,8 +270,9 @@ class Handler(BaseHTTPRequestHandler):
         key = (
             cls.config_path,
             cls.default_impl,
-            os.environ.get("STARBUCKS_CONFIG"),
-            os.environ.get("STARBUCKS_CAMERA_URL"),
+            os.environ.get("COFFEE_CONFIG"),
+            os.environ.get("COFFEE_CAMERA_URL"),
+            os.environ.get("COFFEE_TIMEOUT_S"),
         )
         now = time.monotonic()
         cached = cls._camera_cfg_cache
@@ -295,13 +295,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
-        """四个只读接口：状态、元数据、健康检查、下单页。"""
+        """只读接口：状态、元数据、健康检查、导航状态/场景、相机转发与控制台页。"""
         url = urlsplit(self.path)
-        if url.path == "/api/status":
+        path = url.path
+        if path == "/api/status":
             known = parse_qs(url.query).get("known_result", [None])[0]
             self._json(200, {"ok": True, **self.run_status(known)})
             return
-        if self.path == "/api/meta":
+        if path == "/api/meta":
             cfg = self.config()
             steps = set(cfg.workflow or (() if cfg.drinks else SKILLS))
             orders = set(cfg.recipes) if not cfg.drinks else set()
@@ -333,7 +334,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
             })
             return
-        if self.path == "/api/health":
+        if path == "/api/health":
             cfg = self.config()
             self._json(200, {
                 "ok": True,
@@ -342,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
                 "navigation_enabled": cfg.navigation_enabled,
             })
             return
-        if self.path == "/api/nav/status":
+        if path == "/api/nav/status":
             cfg = self.config()
             nav = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s)
             timeout_s = min(cfg.timeout_s, 2.0)
@@ -363,11 +364,11 @@ class Handler(BaseHTTPRequestHandler):
                 "error": st.error or (loc.error if loc and not loc.ok else None),
             })
             return
-        if self.path == "/api/nav/scene":
+        if path == "/api/nav/scene":
             code, data = self._nav_proxy("GET", "/scene", timeout_s=2.0)
             self._json(code, data)
             return
-        if url.path == "/api/camera/image.jpg":
+        if path == "/api/camera/image.jpg":
             view = (parse_qs(url.query).get("camera", ["head"])[0] or "head").strip()
             if view not in {"head", "torso"}:
                 self._json(400, {"ok": False, "error": "仅支持 head 或 torso 视角"})
@@ -392,7 +393,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
-        if self.path in {"/", "/index.html"}:
+        if path in {"/", "/index.html"}:
             body = (WEB_DIR / "index.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -415,31 +416,28 @@ class Handler(BaseHTTPRequestHandler):
                 parsed = json.loads(resp.read().decode("utf-8") or "{}")
                 return resp.status, (parsed if isinstance(parsed, dict) else {"ok": True, "data": parsed})
         except urllib.error.HTTPError as exc:
-            try:
-                parsed = json.loads(exc.read().decode("utf-8", errors="replace") or "{}")
-                if isinstance(parsed, dict):
-                    return exc.code, parsed
-            except ValueError:
-                pass
-            return exc.code, {"ok": False, "error": f"http_{exc.code}"}
+            parsed = clients._read_http_error_json(exc)
+            return exc.code, (parsed if parsed is not None else {"ok": False, "error": f"http_{exc.code}"})
         except (OSError, ValueError, TypeError) as exc:
             return 503, {"ok": False, "error": f"导航服务不可用（{type(exc).__name__}）"}
 
     @staticmethod
     def _nav_timeout(body: dict[str, Any], fallback_s: float) -> float:
-        req_timeout = body.get("timeout_s")
-        if (
-            isinstance(req_timeout, (int, float))
-            and not isinstance(req_timeout, bool)
-            and math.isfinite(float(req_timeout))
-            and float(req_timeout) > 0
-        ):
-            return float(req_timeout)
-        return fallback_s
+        req_timeout = clients._finite_float(body.get("timeout_s"))
+        return req_timeout if req_timeout is not None and req_timeout > 0 else fallback_s
 
     def _read_json(self, *, strict: bool = True) -> dict[str, Any]:
         """读取并解析 POST JSON 请求体；strict=False 时解析失败返回空字典。"""
-        size = int(self.headers.get("Content-Length", "0"))
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError) as exc:
+            if not strict:
+                return {}
+            raise ValueError("Content-Length 无效") from exc
+        if size < 0:
+            if not strict:
+                return {}
+            raise ValueError("Content-Length 不能为负数")
         raw = self.rfile.read(size) if size > 0 else b""
         if not raw:
             return {}
@@ -455,10 +453,46 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("请求体必须是 JSON 对象")
         return body
 
-    def do_POST(self) -> None:  # noqa: N802
-        """/api/stop 请求停止，/api/nav/* 代理底盘微调与急停，/api/run 开始做单。"""
+    def _handle_nav_action(
+        self,
+        route_map: dict[str, str],
+        *,
+        default_action: str,
+        strict: bool = True,
+        empty_payload: bool = False,
+        lock_error: str | None = None,
+        timeout_s: float = 4.0,
+    ) -> None:
+        """统一处理 /api/nav/{origin,places,routes,zones} 的解析、锁互斥与薄转发。"""
         cls = type(self)
-        if self.path == "/api/stop":
+        locked = False
+        if lock_error:
+            locked = cls.run_lock.acquire(blocking=False)
+            if not locked:
+                self._json(409, {"ok": False, "error": lock_error})
+                return
+        try:
+            try:
+                body = self._read_json(strict=strict)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            action = str(body.get("action") or default_action).strip().lower()
+            target = route_map.get(action)
+            if not target:
+                self._json(400, {"ok": False, "error": "不支持的 action"})
+                return
+            code, data = self._nav_proxy("POST", target, {} if empty_payload else body, timeout_s=timeout_s)
+            self._json(code, data)
+        finally:
+            if locked:
+                cls.run_lock.release()
+
+    def do_POST(self) -> None:  # noqa: N802
+        """/api/stop 请求停止，/api/nav/* 代理底盘控制与急停，/api/run 开始做单。"""
+        cls = type(self)
+        path = urlsplit(self.path).path
+        if path == "/api/stop":
             # 兼容携带 {} 的客户端，消费请求体后再关闭 HTTP/1.0 连接。
             self._read_json(strict=False)
             with cls.control_lock:
@@ -469,133 +503,116 @@ class Handler(BaseHTTPRequestHandler):
                           "stopping": event is not None}
             self._json(200, status)
             return
-        if self.path == "/api/nav/cancel":
+        if path == "/api/nav/cancel":
+            # 急停通道永不等待 run_lock，确保任何时刻可第一时间刹停。
             body = self._read_json(strict=False)
             rid = str(body.get("request_id") or "")
             cfg = self.config()
             ok = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s).cancel(rid)
             self._json(200, {"ok": ok, "request_id": rid, "url": cfg.endpoints.nav})
             return
-        if self.path == "/api/nav/move_relative":
-            if cls.run_lock.locked():
-                self._json(409, {"ok": False, "error": "订单制作中，禁止同时移动底盘"})
+        if path == "/api/nav/move_relative":
+            if not cls.run_lock.acquire(blocking=False):
+                self._json(409, {"ok": False, "error": "订单制作或底盘移动中，禁止同时操作"})
                 return
             try:
-                body = self._read_json(strict=True)
-                vals: dict[str, float] = {}
-                for key in ("forward_m", "left_m", "turn_deg"):
-                    val = body.get(key, 0.0)
-                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
-                        raise ValueError(f"{key} 必须是有效数字")
-                    vals[key] = float(val)
-                if not any(vals.values()):
-                    raise ValueError("位移与转向不能全为 0")
-                cfg = self.config()
-                timeout_s = self._nav_timeout(body, max(cfg.nav_timeout_s, 30.0))
-            except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
-                return
-            res = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s).move_relative(NavRelativeMove(
-                step="web_manual",
-                forward_m=vals["forward_m"],
-                left_m=vals["left_m"],
-                turn_deg=vals["turn_deg"],
-                timeout_s=timeout_s,
-            ))
-            code = 200 if res.ok else (409 if res.meta.get("failure_case") == "service_busy" else 400)
-            self._json(code, {
-                "ok": res.ok,
-                "request_id": res.request_id,
-                "station": res.station,
-                "pose": list(res.pose),
-                "delta": res.meta.get("delta", vals),
-                "latency_ms": round(res.latency_ms, 1),
-                "error": res.error,
-            })
+                try:
+                    body = self._read_json(strict=True)
+                    vals: dict[str, float] = {}
+                    for key in ("forward_m", "left_m", "turn_deg"):
+                        val = clients._finite_float(body.get(key, 0.0))
+                        if val is None:
+                            raise ValueError(f"{key} 必须是有效数字")
+                        vals[key] = val
+                    if not any(vals.values()):
+                        raise ValueError("位移与转向不能全为 0")
+                    cfg = self.config()
+                    timeout_s = self._nav_timeout(body, max(cfg.nav_timeout_s, 30.0))
+                except ValueError as exc:
+                    self._json(400, {"ok": False, "error": str(exc)})
+                    return
+                res = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s).move_relative(NavRelativeMove(
+                    step="web_manual",
+                    forward_m=vals["forward_m"],
+                    left_m=vals["left_m"],
+                    turn_deg=vals["turn_deg"],
+                    timeout_s=timeout_s,
+                ))
+                if res.ok:
+                    code = 200
+                elif res.meta.get("failure_case") == "service_busy":
+                    code = 409
+                elif str(res.error or "").startswith("transport:"):
+                    code = 503
+                else:
+                    code = 400
+                self._json(code, {
+                    "ok": res.ok,
+                    "request_id": res.request_id,
+                    "station": res.station,
+                    "pose": list(res.pose),
+                    "delta": res.meta.get("delta", vals),
+                    "latency_ms": round(res.latency_ms, 1),
+                    "error": res.error,
+                })
+            finally:
+                cls.run_lock.release()
             return
-        if self.path == "/api/nav/origin":
-            if cls.run_lock.locked():
-                self._json(409, {"ok": False, "error": "订单制作中，禁止修改坐标系原点"})
-                return
-            try:
-                body = self._read_json(strict=False)
-            except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
-                return
-            action = str(body.get("action") or "set").strip().lower()
-            target = "/origin/reset" if action == "reset" else "/origin/set"
-            code, data = self._nav_proxy("POST", target, {}, timeout_s=4.0)
-            self._json(code, data)
+        if path == "/api/nav/origin":
+            self._handle_nav_action(
+                {"set": "/origin/set", "reset": "/origin/reset"},
+                default_action="set",
+                strict=False,
+                empty_payload=True,
+                lock_error="订单制作中，禁止修改坐标系原点",
+            )
             return
-        if self.path == "/api/nav/speed":
-            if cls.run_lock.locked():
+        if path == "/api/nav/speed":
+            if not cls.run_lock.acquire(blocking=False):
                 self._json(409, {"ok": False, "error": "订单制作中，禁止调节底盘速度"})
                 return
             try:
-                body = self._read_json(strict=True)
-            except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
-                return
-            code, data = self._nav_proxy("POST", "/speed", body, timeout_s=4.0)
-            self._json(code, data)
+                try:
+                    body = self._read_json(strict=True)
+                except ValueError as exc:
+                    self._json(400, {"ok": False, "error": str(exc)})
+                    return
+                code, data = self._nav_proxy("POST", "/speed", body, timeout_s=4.0)
+                self._json(code, data)
+            finally:
+                cls.run_lock.release()
             return
-        if self.path == "/api/nav/places":
-            try:
-                body = self._read_json(strict=True)
-            except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
-                return
-            action = str(body.get("action") or "save").strip().lower()
-            route_map = {
-                "save": "/places/save",
-                "save_at": "/places/save-at",
-                "rename": "/places/rename",
-                "delete": "/places/delete",
-            }
-            if action not in route_map:
-                self._json(400, {"ok": False, "error": "不支持的 action"})
-                return
-            code, data = self._nav_proxy("POST", route_map[action], body, timeout_s=4.0)
-            self._json(code, data)
+        if path == "/api/nav/places":
+            self._handle_nav_action(
+                {"save": "/places/save", "save_at": "/places/save-at", "rename": "/places/rename", "delete": "/places/delete"},
+                default_action="save",
+            )
             return
-        if self.path == "/api/nav/routes":
-            try:
-                body = self._read_json(strict=True)
-            except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
-                return
-            action = str(body.get("action") or "save").strip().lower()
-            target = "/routes/delete" if action == "delete" else "/routes/save"
-            code, data = self._nav_proxy("POST", target, body, timeout_s=4.0)
-            self._json(code, data)
+        if path == "/api/nav/routes":
+            self._handle_nav_action({"save": "/routes/save", "delete": "/routes/delete"}, default_action="save")
             return
-        if self.path == "/api/nav/zones":
-            try:
-                body = self._read_json(strict=True)
-            except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
-                return
-            action = str(body.get("action") or "save").strip().lower()
-            target = "/zones/delete" if action == "delete" else "/zones/save"
-            code, data = self._nav_proxy("POST", target, body, timeout_s=4.0)
-            self._json(code, data)
+        if path == "/api/nav/zones":
+            self._handle_nav_action({"save": "/zones/save", "delete": "/zones/delete"}, default_action="save")
             return
-        if self.path == "/api/nav/go_to":
-            if cls.run_lock.locked():
-                self._json(409, {"ok": False, "error": "订单制作中，禁止同时移动底盘"})
+        if path == "/api/nav/go_to":
+            if not cls.run_lock.acquire(blocking=False):
+                self._json(409, {"ok": False, "error": "订单制作或底盘移动中，禁止同时移动底盘"})
                 return
             try:
-                body = self._read_json(strict=True)
-            except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
-                return
-            cfg = self.config()
-            timeout_s = self._nav_timeout(body, max(cfg.nav_timeout_s, 180.0))
-            payload = {**body, "step": "web_manual", "timeout_s": timeout_s, "deadline_ms": 0}
-            code, data = self._nav_proxy("POST", "/go_to", payload, timeout_s=timeout_s + 5.0)
-            self._json(code, data)
+                try:
+                    body = self._read_json(strict=True)
+                except ValueError as exc:
+                    self._json(400, {"ok": False, "error": str(exc)})
+                    return
+                cfg = self.config()
+                timeout_s = self._nav_timeout(body, max(cfg.nav_timeout_s, 180.0))
+                payload = {**body, "step": "web_manual", "timeout_s": timeout_s, "deadline_ms": 0}
+                code, data = self._nav_proxy("POST", "/go_to", payload, timeout_s=timeout_s + 5.0)
+                self._json(code, data)
+            finally:
+                cls.run_lock.release()
             return
-        if self.path != "/api/run":
+        if path != "/api/run":
             self._json(404, {"error": "not_found"})
             return
         # 同一 Agent 进程只接受一个运行请求，避免不同页面同时操作机器人。
@@ -612,8 +629,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         code, response = 400, {"ok": False, "error": "订单意外中断"}
         try:
-            size = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(size) or b"{}")
+            payload = self._read_json(strict=True)
             response = run_orders(
                 payload, config_path=self.config_path, default_impl=self.default_impl,
                 stop_event=event, on_progress=cls.publish, run_id=cls.run_id,
@@ -732,10 +748,9 @@ def _exit_if_idle(signum, frame) -> None:
 
 def main() -> None:
     """网页模式入口：可选先跑启动检查，再拉起 HTTP 服务。"""
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-    if hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(prog="python -m starbucks_agent.app")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
@@ -785,8 +800,9 @@ def cli_main(argv: list[str] | None = None) -> int:
     Ctrl+C 不直接中断执行，而是设置 stop_event，
     让 engine 有机会取消远端会话、写完账本再退出。
     """
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
     ap = argparse.ArgumentParser(prog="starbucks_agent")
     ap.add_argument("--cups", type=int, default=1, help="连续做几杯，范围 1–20")

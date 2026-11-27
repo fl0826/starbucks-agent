@@ -10,6 +10,7 @@ env/
 # Test and runtime output
 runs/
 logs/
+data/quick_maps/
 .coverage
 .pytest_cache/
 /.ruff_cache/

@@ -15,6 +15,8 @@ from pathlib import Path
 from dataclasses import asdict, replace
 from typing import Any, Callable
 
+from PIL import Image
+
 from .state import (
     MAX_AUXILIARY_FRAMES, Ctx, NavGoal, NavResult, Observation, Runtime,
     StepOutcome, StepRecord, TaskState, Verdict,
@@ -40,7 +42,6 @@ def _shrink_history_image(data: str) -> str:
     if not isinstance(data, str) or len(data) <= 24_000 or not data.startswith("data:image/"):
         return data
     try:
-        from PIL import Image
         raw = base64.b64decode(data.split(",", 1)[1], validate=True)
         with Image.open(io.BytesIO(raw)) as img:
             rgb = img.convert("RGB")
@@ -400,7 +401,6 @@ class Orchestrator:
                 else:
                     observation["images"] = {}
             payload = {
-                "mode": "completion_check",
                 "run_id": self.run_id,
                 "cup": ctx.cup_id,
                 "step": skill.name,
@@ -436,7 +436,7 @@ class Orchestrator:
                 if ctx.completion_confirmations <= 1:
                     last_poll = "completed"
                 else:
-                    if frame.timestamp_ms and frame.timestamp_ms != last_completed_stamp:
+                    if not frame.timestamp_ms or frame.timestamp_ms != last_completed_stamp:
                         completed_streak += 1
                         last_completed_stamp = frame.timestamp_ms
                     if completed_streak >= ctx.completion_confirmations:
@@ -540,7 +540,6 @@ class Orchestrator:
                 step["instruction"] = render_instruction(name, cfg, ctx.recipe, step.get("instruction", ""))
                 if step.get("success_example"):
                     # 在派发动作前验证示例图片。
-                    from PIL import Image
                     try:
                         with Image.open(Path(step["success_example"])) as image:
                             image.verify()
@@ -788,21 +787,18 @@ class Orchestrator:
             diagnosis = {"action": case.get("default_action", "manual"),
                          "reason": f"diagnose_error:{type(exc).__name__}"}
         diagnosis.setdefault("case_id", case_id)
-        allowed = set(case.get("actions", []))
-        if not allowed:
-            allowed = {"retry", "reobserve", "manual", "abort"}
-        action = str(diagnosis.get("action", case.get("default_action", "manual")))
+        allowed = set(case.get("actions", [])) or {"retry", "reobserve", "manual", "abort"}
         accept_allowed = bool(case.get("allow_accept", False)) and self.rt.cfg.impl_for("vla") == "mock"
-        if action in {"pass", "accept", "success"} and not accept_allowed:
-            action = str(case.get("default_action", "manual"))
-        if action not in allowed and not (accept_allowed and action in {"pass", "accept", "success"}):
-            action = str(case.get("default_action", "manual"))
-        # 配置的默认动作也必须过同一约束，不能通过 fallback 绕开视觉验收。
-        if action in {"pass", "accept", "success"}:
-            if not accept_allowed:
-                action = "manual"
-        elif action not in allowed:
-            action = "manual"
+        default_action = str(case.get("default_action", "manual"))
+        candidate = str(diagnosis.get("action", default_action))
+
+        def _permitted(act: str) -> bool:
+            if act in {"pass", "accept", "success"}:
+                return accept_allowed
+            return act in allowed
+
+        # 模型输出与配置默认动作必须经过同一安全白名单，防止绕过视觉验收。
+        action = candidate if _permitted(candidate) else (default_action if _permitted(default_action) else "manual")
         diagnosis["action"] = action
         return diagnosis
 
@@ -863,16 +859,30 @@ class Orchestrator:
             events.append(("location:gpt:" if attempts == 0 else "gpt:") + action)
             if attempts and failure_case == "timeout":
                 events.append("timeout")
-            if action in {"retry", "reobserve"} and attempts < 2:
+            case = self.rt.cfg.recovery.get(str(diagnosis.get("case_id", "")), {})
+            case_retries = int(case.get("max_retries", self.rt.cfg.degrade_retries)) if isinstance(case, dict) else self.rt.cfg.degrade_retries
+            allowed_retries = max(0, min(self.rt.cfg.degrade_retries, case_retries))
+            if action in {"retry", "reobserve"} and attempts <= allowed_retries:
                 if self.rt.stop_event.is_set():
                     self._abort_nav_step(ctx, skill, timeout_s, attempts, events, "manual_stop",
                                          verdict=Verdict.UNKNOWN, reason="manual_stop")
                     return events
-                attempts += 1
-                result = self._navigate(skill, ctx, timeout_s)
-                error = result.error
-                if attempts == 1 or result.ok:
-                    continue
+                if attempts == 0 and action == "reobserve":
+                    result = self._refresh_location(ctx, timeout_s)
+                    error = result.error
+                    if result.ok and ctx.station == skill.station:
+                        return events
+                    if result.ok:
+                        attempts = 1
+                        result = self._navigate(skill, ctx, timeout_s)
+                        error = result.error
+                        continue
+                else:
+                    attempts += 1
+                    result = self._navigate(skill, ctx, timeout_s)
+                    error = result.error
+                    if attempts == 1 or result.ok:
+                        continue
             reason = (f"manual_intervention_required:{skill.name}"
                       if attempts == 0 or action in {"manual", "abort", "stop"}
                       else f"nav_failed:{skill.station}:{error}")

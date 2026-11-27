@@ -174,19 +174,23 @@ class VlaRemote(_RobotRemote):
         try:
             # 仅限制 HTTP 接收等待，不给当前物理子任务设置截止时间。
             body = self.http.post("/infer", payload, timeout_s=self.http.timeout_s)
-        except (OSError, ValueError) as exc:
+            if not isinstance(body, dict):
+                raise ValueError("vla_infer_non_dict")
+        except (OSError, ValueError, TypeError) as exc:
             self.cancel(request_id, req.cancel_token)
             return VlaResult(ok=False, request_id=request_id,
                              latency_ms=(time.perf_counter() - t0) * 1000,
                              error=f"transport:{type(exc).__name__}")
-        meta = dict(body.get("meta", {}))
+        raw_meta = body.get("meta")
+        meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
         for key in ("observation", "measure", "uncertain", "vla_status", "task_status"):
             if key in body and key not in meta:
                 meta[key] = body[key]
+        lat = _finite_float(body.get("latency_ms"))
         return VlaResult(
             ok=bool(body.get("ok", False)),
             request_id=request_id,
-            latency_ms=float(body.get("latency_ms", (time.perf_counter() - t0) * 1000)),
+            latency_ms=lat if lat is not None else (time.perf_counter() - t0) * 1000,
             meta=meta,
             error=body.get("error"),
         )
@@ -211,18 +215,22 @@ class CameraRemote:
             if self.views:
                 path += "&camera=" + urllib.parse.quote(",".join(self.views))
             body = self.http.get(path, timeout_s=timeout_s)
-            meta = body.get("meta", {}) if isinstance(body.get("meta", {}), dict) else {}
+            if not isinstance(body, dict):
+                raise ValueError("camera_frame_non_dict")
+            meta = body.get("meta") if isinstance(body.get("meta"), dict) else {}
             raw = body.get("observation", meta.get("observation", body))
+            if not isinstance(raw, dict):
+                raise ValueError("camera_observation_non_dict")
             return Observation(
-                images=dict(raw.get("images", {})),
-                joints=list(raw.get("joints", [])),
-                eef=dict(raw.get("eef", {})),
-                measurements=dict(raw.get("measurements", raw.get("measure", {}))),
+                images=dict(raw.get("images") or {}),
+                joints=list(raw.get("joints") or []),
+                eef=dict(raw.get("eef") or {}),
+                measurements=dict(raw.get("measurements") or raw.get("measure") or {}),
                 step=step,
                 source="camera",
-                timestamp_ms=int(raw.get("timestamp_ms", 0) or 0),
+                timestamp_ms=int(raw.get("timestamp_ms") or 0),
             )
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError):
             return Observation(step=step, source="unavailable")
 
 
@@ -528,7 +536,11 @@ class LlmRemote:
         if self._deepseek:
             request["thinking"] = {"type": "disabled"}
         body = self.http.post("/chat/completions", request)
-        message = body.get("choices", [{}])[0].get("message", {})
+        if not isinstance(body, dict):
+            raise ValueError("llm_response_non_dict")
+        choices = body.get("choices")
+        first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = first.get("message")
         raw = message.get("content", "") if isinstance(message, dict) else ""
         if isinstance(raw, list):
             raw = "".join(str(part.get("text", "")) for part in raw if isinstance(part, dict))
@@ -600,23 +612,22 @@ class LlmRemote:
                 torso_img = None
 
         if torso_img is not None:
-            head_img.thumbnail((600, 338))
-            torso_img.thumbnail((600, 338))
-            if 320 <= head_img.width < 600:
-                head_img = head_img.resize((600, max(1, round(head_img.height * 600 / head_img.width))), Image.Resampling.LANCZOS)
-            if 320 <= torso_img.width < 600:
-                torso_img = torso_img.resize((600, max(1, round(torso_img.height * 600 / torso_img.width))), Image.Resampling.LANCZOS)
+            for side in ("head", "torso"):
+                img = head_img if side == "head" else torso_img
+                if img.width > 600 or 320 <= img.width < 600:
+                    img = img.resize((600, max(1, round(img.height * 600 / img.width))), Image.Resampling.LANCZOS)
+                if side == "head":
+                    head_img = img
+                else:
+                    torso_img = img
             top_w = head_img.width + torso_img.width
             top_h = max(head_img.height, torso_img.height)
         else:
-            head_img.thumbnail((1200, 675))
-            if tiles and 320 <= head_img.width < 1200:
-                target_w = min(cols, len(tiles)) * tile_w
-                if head_img.width < target_w:
-                    head_img = head_img.resize(
-                        (target_w, max(1, round(head_img.height * target_w / head_img.width))),
-                        Image.Resampling.LANCZOS,
-                    )
+            target_w = min(cols, len(tiles)) * tile_w if tiles else 1200
+            if head_img.width > 1200:
+                head_img = head_img.resize((1200, max(1, round(head_img.height * 1200 / head_img.width))), Image.Resampling.LANCZOS)
+            elif tiles and 320 <= head_img.width < target_w:
+                head_img = head_img.resize((target_w, max(1, round(head_img.height * target_w / head_img.width))), Image.Resampling.LANCZOS)
             top_w, top_h = head_img.width, head_img.height
 
         now_section_h = now_bar + top_h
@@ -755,7 +766,11 @@ class LlmRemote:
             parsed = self._normalize_completion(result, criteria)
             self._archive_vision(payload, evidence, parsed)
             return parsed
-        except (OSError, ValueError, TypeError, KeyError, IndexError):
+        except ValueError as exc:
+            if str(exc) == "head_frame_missing":
+                return {"completed": False, "reason": "camera_image_unavailable"}
+            return {"completed": False, "reason": "llm_unavailable"}
+        except (OSError, TypeError, KeyError, IndexError, AttributeError):
             return {"completed": False, "reason": "llm_unavailable"}
 
     @staticmethod
@@ -775,8 +790,11 @@ class LlmRemote:
                     return {"completed": False, "reason": "invalid_completion_schema"}
                 checks[key] = val
             model_completed = result.get("completed")
+            explicit_false = model_completed is False or (
+                isinstance(model_completed, str) and model_completed.strip().lower() == "false"
+            )
             # 只有所有子项都为 true 且模型未显式给 completed=false 才通过。
-            completed = all(checks.values()) and (model_completed is not False)
+            completed = all(checks.values()) and not explicit_false
             out: dict[str, Any] = {"completed": completed, "checks": checks}
             if reason:
                 out["reason"] = reason

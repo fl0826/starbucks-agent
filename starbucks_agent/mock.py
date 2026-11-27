@@ -21,16 +21,23 @@ def _wrap_angle(rad: float) -> float:
 
 
 def _parse_pose3(raw: Any) -> list[float] | None:
-    """把 [x, y, yaw] 或 {x, y, yaw_rad|yaw} 规整为三元位姿列表。"""
+    """把 [x, y, yaw] 或 {x, y, yaw_rad|yaw} 规整为三元有限位姿列表。"""
+    vals: tuple[Any, Any, Any] | None = None
     if isinstance(raw, dict) and ("x" in raw or "y" in raw):
-        return [
-            float(raw.get("x", 0.0)),
-            float(raw.get("y", 0.0)),
-            float(raw.get("yaw_rad", raw.get("yaw", 0.0))),
-        ]
-    if isinstance(raw, (list, tuple)) and len(raw) == 3:
-        return [float(raw[0]), float(raw[1]), float(raw[2])]
-    return None
+        yaw = raw.get("yaw_rad")
+        if yaw is None:
+            yaw = raw.get("yaw", 0.0)
+        vals = (raw.get("x", 0.0), raw.get("y", 0.0), 0.0 if yaw is None else yaw)
+    elif isinstance(raw, (list, tuple)) and len(raw) == 3:
+        vals = (raw[0], raw[1], raw[2])
+    if vals is None:
+        return None
+    out: list[float] = []
+    for item in vals:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(float(item)):
+            return None
+        out.append(float(item))
+    return out
 
 
 @dataclass
@@ -220,18 +227,18 @@ class CameraMock:
     """离线相机替身：返回固定帧与单调递增时间戳，形状与真实相机一致。"""
 
     def __init__(self, plant: MockPlant) -> None:
-        """只需要共享的模拟状态，用来生成对应 measure 与对齐误差。"""
+        """只需要共享的模拟状态，用来生成对应观测。"""
         self.plant = plant
         self._timestamp_ms = 0
 
     def frame(self, step: str = "", timeout_s: float | None = None) -> Observation:
-        """返回一帧模拟观测；每次调用递增 timestamp_ms，供视觉轮询与对准闭环使用。"""
+        """返回一帧模拟观测；每次调用递增 timestamp_ms，供视觉轮询使用。"""
         self._timestamp_ms += 100
         return Observation(**_observation(self.plant, step=step, timestamp_ms=self._timestamp_ms))
 
 
 class NavMock:
-    """离线导航替身：支持多点位位姿、到站误差注入和底盘本体坐标系相对微调。"""
+    """离线导航替身：支持多点位位姿与底盘本体坐标系相对微调。"""
 
     MAX_REL_M = 0.50
     MAX_REL_DEG = 45.0
@@ -263,7 +270,7 @@ class NavMock:
         )
 
     def go_to(self, goal: NavGoal) -> NavResult:
-        """按故障计划返回；成功时更新模拟站点与位姿（可选叠加到站误差）。"""
+        """按故障计划返回；成功时更新模拟站点与位姿。"""
         self.requests.append(goal)
         request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
         t0 = time.perf_counter()
@@ -322,7 +329,7 @@ class NavMock:
                 error="relative_limit_exceeded", meta={"failure_case": "nav_failure"},
             )
 
-        mode = self.faults.take("nav_align", move.step)
+        mode = self.faults.take("nav", move.step)
         time.sleep((self.latency_ms * (3.0 if mode == "timeout" else 1.0)) / 1000.0)
         el = (time.perf_counter() - t0) * 1000.0
 

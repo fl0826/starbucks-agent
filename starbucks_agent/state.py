@@ -55,8 +55,8 @@ class Observation:
 
     images: dict[str, str] = field(default_factory=dict)
     joints: list[float] = field(default_factory=list)
-    eef: dict[str, list[float]] = field(default_factory=dict)
-    measurements: dict[str, float] = field(default_factory=dict)
+    eef: dict[str, Any] = field(default_factory=dict)
+    measurements: dict[str, Any] = field(default_factory=dict)
     step: str = ""
     source: str = ""
     timestamp_ms: int = 0
@@ -323,7 +323,12 @@ class Memory:
         self.path = Path(path) if path else None
         self.data: dict[str, dict[str, int]] = {}
         if self.path and self.path.exists():
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            try:
+                loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    self.data = loaded
+            except (OSError, ValueError):
+                self.data = {}
 
     def bump(self, step: str, verdict: str) -> None:
         """记一次结果，用于跨杯统计成功率。"""

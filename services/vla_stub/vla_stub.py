@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import threading
 import time
 import uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlsplit
 
 
 CLOCK_SKEW_TOLERANCE_MS = int(os.environ.get("VLA_STUB_CLOCK_SKEW_TOLERANCE_S", "120")) * 1000
@@ -68,13 +70,16 @@ class TaskStore:
             }
 
     def accept(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """接收一条指令并展示给遥操员。
+        """接收一条子任务指令。
 
         重复提交同一个 request_id 视为幂等（返回运行中），
         已有别的任务在跑则返回 vla_busy。
         """
         request_id = str(payload.get("request_id") or f"vla-{uuid.uuid4().hex}")
-        deadline_ms = int(payload.get("deadline_ms") or 0)
+        raw_deadline = payload.get("deadline_ms")
+        if isinstance(raw_deadline, bool):
+            raise ValueError("deadline_ms 不能为布尔值")
+        deadline_ms = int(raw_deadline or 0)
         if _expired(deadline_ms):
             return {
                 "ok": False,
@@ -92,8 +97,16 @@ class TaskStore:
             self._expire_locked()
             if self._active is not None:
                 if self._active["request_id"] == request_id:
-                    return {"ok": True, "request_id": request_id,
-                            "meta": {"task_status": "running", "instruction": self._active["instruction"]}}
+                    return {
+                        "ok": True,
+                        "request_id": request_id,
+                        "meta": {
+                            "task_status": "running",
+                            "vla_status": "running",
+                            "subtask": self._active["step"],
+                            "instruction": self._active["instruction"],
+                        },
+                    }
                 return {"ok": False, "request_id": request_id, "error": "vla_busy"}
             self._received += 1
             self._active = task
@@ -120,6 +133,7 @@ class TaskStore:
         request_id 为空表示不管是谁，直接清空当前任务。
         """
         with self._lock:
+            self._expire_locked()
             current = self._active
             removed = current is not None and (not request_id or current["request_id"] == request_id)
             if removed:
@@ -147,29 +161,38 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _read_json(self) -> dict[str, Any]:
-        """读请求体并解析成 dict；空体当作 {}。"""
+        """读请求体并解析成 dict；空体当作 {}，非对象 JSON 报错返回 400。"""
         size = int(self.headers.get("Content-Length", "0"))
-        value = json.loads(self.rfile.read(size) or b"{}")
-        return value if isinstance(value, dict) else {}
+        if size < 0:
+            raise ValueError("Content-Length 不能为负数")
+        raw = self.rfile.read(size) if size > 0 else b""
+        if not raw:
+            return {}
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return value
 
     def do_GET(self) -> None:
         """纯 JSON 状态接口（独立遥操页面已收口至主控制台 18765）。"""
-        if self.path == "/status":
+        path = urlsplit(self.path).path
+        if path == "/status":
             self._json(200, STORE.status())
             return
-        if self.path == "/":
+        if path == "/":
             self._json(200, {"service": "starbucks-vla-stub", **STORE.status()})
             return
         self._json(404, {"ok": False, "error": "not_found"})
 
     def do_POST(self) -> None:
         """下发指令或结束会话；请求体格式错误返回 400。"""
+        path = urlsplit(self.path).path
         try:
             payload = self._read_json()
-            if self.path == "/infer":
+            if path == "/infer":
                 self._json(200, STORE.accept(payload))
                 return
-            if self.path == "/cancel":
+            if path == "/cancel":
                 self._json(200, STORE.cancel(str(payload.get("request_id", ""))))
                 return
             self._json(404, {"ok": False, "error": "not_found"})
@@ -178,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-") -> None:
         """正常的状态轮询不刷日志，避免把有用的记录淹掉。"""
-        if self.path != "/status" or code != 200:
+        if urlsplit(self.path).path != "/status" or code != 200:
             super().log_request(code, size)
 
 
@@ -189,10 +212,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server.daemon_threads = True
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(0)))
     print(f"VLA stub listening on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     finally:
         server.server_close()

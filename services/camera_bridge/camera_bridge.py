@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import html as html_lib
 import json
 import threading
 import time
@@ -49,27 +50,25 @@ class CameraNode(Node):
 
         时间戳是给 Agent 判断"是不是新帧"用的，避免把同一张图重复送去识别。
         """
+        raw = bytes(msg.data)
+        if not raw:
+            return
+        fmt_raw = str(msg.format or "jpeg").lower()
+        fmt = "png" if "png" in fmt_raw else ("webp" if "webp" in fmt_raw else "jpeg")
         with self._lock:
-            self._frames[name] = (
-                bytes(msg.data),
-                str(msg.format or "jpeg").split(";", 1)[0],
-                int(time.time() * 1000),
-            )
+            self._frames[name] = (raw, fmt, int(time.time() * 1000))
 
     def snapshots(self, selected: str = "") -> dict[str, tuple[bytes, str, int]]:
-        """取指定视角的最新帧；selected 为空表示全部。
+        """取指定视角的最新帧；selected 为空表示按配置顺序返回全部。
 
         返回 {视角名: (图像字节, 格式, 时间戳毫秒)}。
         """
         with self._lock:
-            if selected:
-                names = [name.strip() for name in selected.split(",") if name.strip()]
-                return {
-                    name: self._frames[name]
-                    for name in names
-                    if name in self._frames
-                }
-            return dict(self._frames)
+            names = (
+                [name.strip() for name in selected.split(",") if name.strip()]
+                if selected else list(self._topics)
+            )
+            return {name: self._frames[name] for name in names if name in self._frames}
 
     def topic_names(self) -> dict[str, str]:
         """暴露当前订阅的话题，方便 /health 排查配置。"""
@@ -122,8 +121,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(503, {"ok": False, "error": "frame_not_ready", "camera": selected})
                 return
             if path == "/image.jpg":
-                image, _, _ = next(iter(frames.values()))
-                self._send(200, "image/jpeg", image)
+                image, fmt, _ = next(iter(frames.values()))
+                self._send(200, _mime(fmt), image)
                 return
             images: dict[str, str] = {}
             timestamps: dict[str, int] = {}
@@ -150,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in {"/", "/index.html"}:
             cameras = CAMERA.topic_names()
             cards = "".join(
-                f"<section><h2>{name}</h2><img data-camera='{name}'></section>"
+                f"<section><h2>{html_lib.escape(name)}</h2><img data-camera='{html_lib.escape(name, quote=True)}'></section>"
                 for name in cameras
             )
             html = f"""<!doctype html><meta charset='utf-8'>
@@ -183,7 +182,6 @@ document.querySelectorAll('img[data-camera]').forEach(preview);
 
     def log_request(self, code="-", size="-") -> None:
         """正常预览约 30 帧/秒，只在出异常时才写日志。"""
-        # 前台预览可达 30 次/秒，只记录异常响应。
         if code != 200:
             super().log_request(code, size)
 
@@ -218,6 +216,7 @@ def main() -> None:
     spin_thread = threading.Thread(target=rclpy.spin, args=(CAMERA,), daemon=True)
     spin_thread.start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server.daemon_threads = True
     print(f"Camera bridge listening on http://{args.host}:{args.port} cameras={CAMERA.topic_names()}", flush=True)
     try:
         server.serve_forever()
@@ -225,8 +224,8 @@ def main() -> None:
         pass
     finally:
         server.server_close()
-        CAMERA.destroy_node()
         rclpy.shutdown()
+        CAMERA.destroy_node()
 
 
 if __name__ == "__main__":

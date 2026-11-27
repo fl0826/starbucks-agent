@@ -3,23 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b7a5c">
+  <meta name="theme-color" content="#d8e1eb">
   <title>咖啡工作台 · Astribot S1</title>
   <style>
     :root{
       color-scheme:light;
       font-family:"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",Inter,system-ui,-apple-system,sans-serif;
       /* 默认：柔和护眼灰蓝（降低纯白眩光，保持点单与导航清爽层次） */
-      --bg:#d8e1eb;--bg-grad:radial-gradient(960px 520px at 8% -6%,rgba(16,185,129,.09),transparent 62%),radial-gradient(880px 520px at 94% 0%,rgba(59,130,246,.09),transparent 60%),#d8e1eb;
+      --bg-grad:radial-gradient(960px 520px at 8% -6%,rgba(16,185,129,.09),transparent 62%),radial-gradient(880px 520px at 94% 0%,rgba(59,130,246,.09),transparent 60%),#d8e1eb;
       --topbar:rgba(225,233,242,.90);
       --card:#e8eef5;--surface:#eef3f8;--soft:#dde6f0;--soft2:#cfdbe8;
-      --ink:#121c2d;--ink2:#33445b;--muted:#55677f;
+      --ink:#121c2d;--ink2:#33445b;--muted:#4b5d74;
       --line:#c3d0df;--line2:#aebfd2;
-      --brand:#0b7a5c;--brand2:#0e9670;--brand-soft:#d6efe6;--brand-line:#8fd4bc;
-      --blue:#2563eb;--blue2:#1d4ed8;--blue-soft:#dce9fb;--blue-line:#9ec2f5;--blue-hover:#cde0fa;
+      --brand:#0b7a5c;--brand2:#0e9670;--brand-solid:#0b7a5c;--brand-soft:#d6efe6;--brand-line:#8fd4bc;
+      --blue:#2563eb;--blue2:#1d4ed8;--blue-solid:#2563eb;--blue-soft:#dce9fb;--blue-line:#9ec2f5;--blue-hover:#cde0fa;
       --amber:#c96d06;--amber-soft:#f3ead0;--amber-line:#e0c170;
       --red:#ef4444;--red2:#dc2626;--red-soft:#f5dfdf;--red-line:#e6a9a9;--red-hover:#efd0d0;
-      --ok:#059669;--ok-soft:#d6efe6;
+      --ok:#047857;--ok-soft:#d6efe6;
       --hero-bg:linear-gradient(135deg,#065f46 0%,#0b7a5c 52%,#0f766e 100%);
       --canvas-bg:radial-gradient(circle at 50% 45%,#e5ecf4 0%,#d7e1ec 100%);
       --canvas-bar-bg:linear-gradient(180deg,#ebf0f6,#e1e9f2);
@@ -38,14 +38,14 @@
     }
     :root[data-theme=dark]{
       color-scheme:dark;
-      /* 深色工控主题（零眩光暗底 + 高辨识度语义强调色） */
-      --bg:#0b1220;--bg-grad:radial-gradient(960px 520px at 8% -6%,rgba(16,185,129,.12),transparent 62%),radial-gradient(880px 520px at 94% 0%,rgba(59,130,246,.14),transparent 60%),#0b1220;
+      /* 深色工控主题（零眩光暗底 + 高辨识度语义强调色；实心高亮控件使用深饱和底色确保白字对比度） */
+      --bg-grad:radial-gradient(960px 520px at 8% -6%,rgba(16,185,129,.12),transparent 62%),radial-gradient(880px 520px at 94% 0%,rgba(59,130,246,.14),transparent 60%),#0b1220;
       --topbar:rgba(15,23,42,.88);
       --card:#131d2f;--surface:#1b273d;--soft:#182336;--soft2:#0f1727;
-      --ink:#e6edf7;--ink2:#b9c7dc;--muted:#8296b2;
+      --ink:#e6edf7;--ink2:#b9c7dc;--muted:#889db8;
       --line:#25344d;--line2:#334766;
-      --brand:#10b981;--brand2:#34d399;--brand-soft:rgba(16,185,129,.16);--brand-line:rgba(16,185,129,.38);
-      --blue:#60a5fa;--blue2:#93c5fd;--blue-soft:rgba(59,130,246,.16);--blue-line:rgba(96,165,250,.38);--blue-hover:rgba(59,130,246,.28);
+      --brand:#10b981;--brand2:#34d399;--brand-solid:#0b7a5c;--brand-soft:rgba(16,185,129,.16);--brand-line:rgba(16,185,129,.38);
+      --blue:#60a5fa;--blue2:#93c5fd;--blue-solid:#2563eb;--blue-soft:rgba(59,130,246,.16);--blue-line:rgba(96,165,250,.38);--blue-hover:rgba(59,130,246,.28);
       --amber:#fbbf24;--amber-soft:rgba(245,158,11,.15);--amber-line:rgba(251,191,36,.36);
       --red:#f87171;--red2:#fca5a5;--red-soft:rgba(239,68,68,.16);--red-line:rgba(248,113,113,.38);--red-hover:rgba(239,68,68,.26);
       --ok:#34d399;--ok-soft:rgba(16,185,129,.16);
@@ -66,7 +66,7 @@
     }
     *{box-sizing:border-box}
     body{margin:0;min-height:100vh;background:var(--bg-grad);background-attachment:fixed;color:var(--ink);-webkit-font-smoothing:antialiased;display:flex;flex-direction:column}
-    button,input,select{font:inherit}button{cursor:pointer}
+    button,input{font:inherit}button{cursor:pointer}
     :focus-visible{outline:2px solid var(--blue);outline-offset:2px}[hidden]{display:none!important}
     .num{font-variant-numeric:tabular-nums}
 
@@ -116,7 +116,7 @@
     input[type=text]:focus,input[type=number]:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.15);outline:none}
     .seg{display:inline-flex;gap:3px;padding:3px;border-radius:10px;background:var(--soft2);border:1px solid var(--line)}
     .seg button{border:0;border-radius:7px;padding:5px 12px;background:transparent;color:var(--muted);font-size:12px;font-weight:700;transition:.14s}
-    .seg button[aria-pressed=true],.seg button[aria-selected=true]{background:var(--surface);color:var(--blue);box-shadow:0 2px 6px rgba(15,23,42,.12)}
+    .seg button[aria-pressed=true]{background:var(--surface);color:var(--blue);box-shadow:0 2px 6px rgba(15,23,42,.12)}
 
     /* 点单页：49/51 可扩展多饮品 + 大画幅双视角相机 + 进度对照 */
     .menu-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:10px;margin:12px 0 12px}
@@ -125,7 +125,7 @@
     .drink-card[aria-pressed=true]{background:var(--drink-active);border-color:var(--brand);box-shadow:0 4px 14px rgba(11,122,92,.16)}
     .drink-card strong{font-size:15px;font-weight:800;display:block;line-height:1.2}
     .drink-card .check{margin-left:auto;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--line2);background:var(--surface);display:grid;place-items:center;font-size:11px;color:transparent;flex:none;transition:.15s}
-    .drink-card[aria-pressed=true] .check{background:var(--brand);border-color:var(--brand);color:#fff}
+    .drink-card[aria-pressed=true] .check{background:var(--brand-solid);border-color:var(--brand-solid);color:#fff}
     .opt-pair{display:flex;flex-wrap:wrap;align-items:center;gap:10px 36px;margin-top:10px}
     .opt-inline{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap}
     .opt-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
@@ -133,7 +133,7 @@
     .chips{display:flex;flex-wrap:wrap;gap:6px}
     .chip{border:1px solid var(--line2);background:var(--surface);color:var(--ink2);border-radius:999px;padding:5px 12px;font-size:12px;font-weight:650;transition:.14s}
     .chip:hover{border-color:var(--brand);color:var(--brand)}
-    .chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 3px 8px rgba(11,122,92,.22)}
+    .chip[aria-pressed=true]{background:var(--brand-solid);border-color:var(--brand-solid);color:#fff;box-shadow:0 3px 8px rgba(11,122,92,.22)}
     .qty{display:inline-flex;align-items:center;justify-self:start;width:fit-content;border:1px solid var(--line2);border-radius:999px;overflow:hidden;background:var(--surface);box-shadow:0 1px 2px rgba(15,23,42,.06)}
     .qty button{width:34px;height:34px;border:0;background:var(--soft);color:var(--brand);font-size:16px;font-weight:800;transition:.12s}.qty button:hover:enabled{background:var(--brand-soft)}
     .qty input{width:42px;min-height:34px;border:0;background:transparent;color:var(--ink);text-align:center;font-weight:800;font-size:13.5px;padding:0;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}
@@ -179,9 +179,9 @@
     .timeline li[data-verdict=fail] .node{background:var(--red);border-color:var(--red);color:#fff}
     .timeline li[aria-current=step]{background:var(--amber-soft);border-color:var(--amber-line);font-weight:750}
     .timeline li[aria-current=step] .node{border-color:var(--amber);background:var(--surface);box-shadow:0 0 0 3px rgba(217,119,6,.2);color:var(--amber)}
-    .timeline li[data-verdict=pass] .st{color:var(--ok);font-size:12px;font-weight:700}
-    .timeline li[data-verdict=fail] .st{color:var(--red2);font-size:12px;font-weight:700}
     .timeline li .st{color:var(--muted);font-size:12px;font-weight:650}
+    .timeline li[data-verdict=pass] .st{color:var(--ok);font-weight:700}
+    .timeline li[data-verdict=fail] .st{color:var(--red2);font-weight:700}
     .timeline li[aria-current=step] .st{color:var(--warn-ink);font-weight:750}
     .order-foot{margin-top:auto;padding-top:16px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
     .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:10px}
@@ -192,7 +192,7 @@
     /* 底盘导航页：层次丰富的机器人工程控制台 */
     .canvas-bar{padding:14px 18px;border-bottom:1px solid var(--line);background:var(--canvas-bar-bg);border-radius:var(--r) var(--r) 0 0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
     .pose-pill{padding:5px 12px;border-radius:10px;background:var(--blue-soft);border:1px solid var(--blue-line);color:var(--pose-ink);font-size:12.5px;font-weight:750}
-    .canvas-stage{position:relative;height:556px;background:var(--canvas-bg);overflow:hidden;user-select:none}
+    .canvas-stage{position:relative;height:556px;background:var(--canvas-bg);overflow:hidden;user-select:none;touch-action:none}
     .canvas-stage svg{width:100%;height:100%;display:block}
     .compass-badge{position:absolute;right:14px;top:14px;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:var(--glass);border:1px solid var(--blue-line);color:var(--blue2);font-size:11px;font-weight:750;box-shadow:0 4px 10px rgba(15,23,42,.12);pointer-events:none}
     .cursor-hud{position:absolute;left:14px;top:14px;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:rgba(15,23,42,.86);color:#f8fafc;font-size:11.5px;font-weight:700;box-shadow:0 4px 12px rgba(15,23,42,.22);pointer-events:none}
@@ -201,7 +201,7 @@
     .popover{position:absolute;z-index:25;background:var(--card);border:1px solid var(--blue-line);border-radius:14px;padding:14px;box-shadow:0 16px 36px rgba(15,23,42,.28);width:268px;max-height:calc(100% - 20px);overflow:auto}
     .popover h4{margin:0 0 8px;font-size:13.5px;color:var(--ink)}.popover .yaw-chips{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:8px 0}
     .popover .yaw-chips button{border:1px solid var(--line2);background:var(--soft);border-radius:8px;padding:6px 2px;font-size:11px;font-weight:700;color:var(--ink2);transition:.12s}
-    .popover .yaw-chips button:hover,.popover .yaw-chips button.active{background:var(--blue);border-color:var(--blue);color:#fff}
+    .popover .yaw-chips button:hover,.popover .yaw-chips button.active{background:var(--blue-solid);border-color:var(--blue-solid);color:#fff}
     .log-strip{padding:12px 18px;border-top:1px solid var(--line);background:var(--soft);border-radius:0 0 var(--r) var(--r);font-size:12px}
     .log-list{margin-top:8px;max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:5px}
     .log-item{display:flex;justify-content:space-between;gap:10px;padding:6px 10px;border-radius:8px;background:var(--surface);border:1px solid var(--line)}
@@ -230,14 +230,14 @@
     .toggle[aria-pressed=true]{background:var(--blue)}.toggle[aria-pressed=true]:after{left:23px}
     .step-line{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
     .step-line span{font-size:12.5px;font-weight:700;color:var(--ink2)}
-    .step-line .chip{padding:4px 11px}.step-line .chip[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 3px 8px rgba(37,99,235,.22)}
+    .step-line .chip{padding:4px 11px}.step-line .chip[aria-pressed=true]{background:var(--blue-solid);border-color:var(--blue-solid);color:#fff;box-shadow:0 3px 8px rgba(37,99,235,.22)}
     .keygrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}
     .keycap{min-height:78px;border-radius:14px;border:1px solid var(--blue-line);border-bottom:3px solid var(--key-border-b);background:var(--key-bg);color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;transition:.1s}
     .keycap[data-dir=turnL],.keycap[data-dir=turnR]{border-color:var(--amber-line);border-bottom-color:var(--key-turn-border-b);background:var(--key-turn-bg)}
     .keycap[data-dir=turnL] .k,.keycap[data-dir=turnR] .k{color:var(--warn-ink)}
     .keycap .k{font-size:17px;font-weight:850;line-height:1.1;color:var(--blue)}.keycap .d{font-size:12.5px;font-weight:700}.keycap small{font-size:11px;color:var(--muted)}
     .keycap:hover:enabled{transform:translateY(-1px);box-shadow:0 6px 14px rgba(37,99,235,.16);border-color:var(--blue)}
-    .keycap:active:enabled,.keycap.pressed{transform:translateY(2px);border-bottom-width:1px;background:var(--blue);border-color:var(--blue);color:#fff}
+    .keycap:active:enabled,.keycap.pressed{transform:translateY(2px);border-bottom-width:1px;background:var(--blue-solid);border-color:var(--blue-solid);color:#fff}
     .keycap:active:enabled .k,.keycap.pressed .k,.keycap:active:enabled small,.keycap.pressed small{color:#fff}
     .keycap:disabled{opacity:.42;cursor:not-allowed}
 
@@ -262,6 +262,7 @@
     .modal-stat small{display:block;font-size:11px;color:var(--muted)}.modal-stat strong{font-size:13.5px;color:var(--ink)}
 
     @media(max-width:1060px){.order-grid,.nav-grid{grid-template-columns:1fr}.canvas-stage{height:420px}}
+    @media(max-width:680px){.canvas-hint{display:none}}
     @media(max-width:560px){.opt-row{gap:6px}.bar{flex-wrap:wrap;padding-block:8px}}
   </style>
 </head>
@@ -288,7 +289,7 @@
 
   <!-- ==================== 页面 1：点单制作（49/51 大画幅双视角相机 + 进度对照） ==================== -->
   <main class="wrap" id="orderPage">
-    <div class="order-grid" id="layout">
+    <div class="order-grid">
       <div class="order-left">
         <section class="card order-card" style="padding:18px 20px" aria-labelledby="orderTitle">
           <div class="row-between">
@@ -304,11 +305,11 @@
               <input id="customOrder" type="text" placeholder="例如：大杯少冰标准糖拿铁" disabled>
             </div>
             <div id="specRows">
-              <div class="opt-pair spec">
+              <div class="opt-pair">
                 <div class="opt-inline"><span class="opt-lbl">杯型</span><div class="chips" id="chips_size"></div></div>
                 <div class="opt-inline"><span class="opt-lbl">加冰</span><div class="chips" id="chips_serving"></div></div>
               </div>
-              <div class="opt-row spec"><span class="opt-lbl">加糖</span><div class="chips" id="chips_sweetness"></div></div>
+              <div class="opt-row"><span class="opt-lbl">加糖</span><div class="chips" id="chips_sweetness"></div></div>
             </div>
             <div class="order-cta-inline">
               <div class="row" style="gap:8px">
@@ -354,7 +355,7 @@
         </section>
       </div>
 
-      <section class="card pad order-card monitor" aria-labelledby="monitorTitle">
+      <section class="card pad order-card" aria-labelledby="monitorTitle">
         <div class="row-between" style="margin-bottom:14px">
           <h2 id="monitorTitle">制作进度</h2>
           <span class="badge" id="cupBadge">待命</span>
@@ -367,7 +368,7 @@
           <div style="min-width:0;position:relative;z-index:1">
             <div class="kicker" id="boardKicker">当前任务</div>
             <h3 id="boardTitle">等待订单</h3>
-            <p id="boardDetail">右侧已按当前饮品规格预览预计执行步骤；提交后将实时显示动作与视觉 API 验收状态。</p>
+            <p id="boardDetail">下方已按当前饮品规格预览预计执行步骤；提交后将实时显示动作与视觉 API 验收状态。</p>
           </div>
         </div>
 
@@ -387,7 +388,7 @@
 
         <div class="order-foot">
           <button class="btn danger" id="stop" type="button" hidden disabled>停止 Agent 流程</button>
-          <details id="rawDetails" style="margin-left:auto;width:100%">
+          <details style="margin-left:auto;width:100%">
             <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--muted);text-align:right">步骤明细与原始 JSON</summary>
             <pre id="raw">等待订单</pre>
           </details>
@@ -538,7 +539,7 @@
           <div class="sub-body" id="paneRoute" hidden>
             <form id="savePlaceForm" class="row" style="gap:8px">
               <input id="newPlaceName" type="text" placeholder="输入点位名称（如 A 取杯区）" maxlength="80">
-              <button type="submit" class="btn primary" id="btnSaveHere">+ 保存当前位置</button>
+              <button type="submit" class="btn primary">+ 保存当前位置</button>
             </form>
 
             <div class="wp-list" id="wpList"></div>
@@ -601,7 +602,7 @@
       <div class="row-between" style="flex-wrap:wrap;gap:8px">
         <div class="row" style="gap:8px">
           <h3 style="font-size:16px">实时相机全屏监控</h3>
-          <span class="badge" id="camModalBadge">连接中</span>
+          <span class="badge" id="camModalBadge"><span class="dot" id="camModalDot"></span> <span id="camModalStateTxt">连接中</span></span>
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <div class="seg" id="camModalSeg" role="group" aria-label="全屏相机视角">
@@ -681,12 +682,18 @@
   const RING_C = 2 * Math.PI * 34;
 
   // -------------------- 全局与点单状态 --------------------
-  let drinks = [], selectedDrink = null, selectedOpts = {size:'', serving:'', sweetness:''}, custom = false, navigationEnabled = false;
-  let menuReady = false, connected = false, serverRunning = false, stopping = false, liveStatus = false;
-  let requestPending = false, statusPolling = false, generation = 0;
+  let drinks = [], selectedDrink = null, selectedOpts = {size:'', serving:'', sweetness:''}, custom = false;
+  let menuReady = false, menuLoading = false, connected = false, serverRunning = false, stopping = false, liveStatus = false;
+  let requestPending = false, statusPolling = false, statusRetry = false, generation = 0;
   let lastRunId = null, knownResult = null, runBeforeSubmit = null, lastProgress = '';
-  let activeMainTab = 'order', activeSubTab = 'jog';
+  let activeMainTab = 'order';
 
+  async function fetchJson(url, opts={}, fallbackErr='请求失败') {
+    const res = await fetch(url, opts);
+    let data = {};
+    try { data = await res.json(); } catch { data = {}; }
+    return {res, data, error: data.error || `${fallbackErr} (HTTP ${res.status})`};
+  }
   function stepName(s) { return stepNames[s] || s || '—'; }
   function drinkSvg(id) {
     if (id === 'latte') return '<svg width="36" height="36" viewBox="0 0 48 48" style="flex:none"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M10 18h24v8a12 12 0 0 1-24 0v-8Z" fill="#fff" stroke="#0f172a" stroke-width="2.2"/><path d="M34 20h3a4 4 0 0 1 0 8h-3" fill="none" stroke="#0f172a" stroke-width="2.2"/><ellipse cx="22" cy="18" rx="12" ry="5" fill="#d97706" stroke="#0f172a" stroke-width="2"/><path d="M22 14.3c2.1 1.8 3 3.1 3 4.4a3 3 0 1 1-6 0c0-1.3 1-2.6 3-4.4Z" fill="#fffbeb"/></svg>';
@@ -703,7 +710,7 @@
   function renderIdlePreview() {
     if (serverRunning || requestPending || lastRunId) return;
     const steps = predictedSteps();
-    $('estStepsBadge').textContent = `${steps.length} 步流程`;
+    $('estStepsBadge').textContent = custom ? '文本解析' : `${steps.length} 步流程`;
     $('timelineTitle').textContent = '预计制作流程（待命预览）';
     $('timelineSub').textContent = custom ? '将由订单文本自动解析具体步骤' : `当前配置共 ${steps.length} 步 · 切换冰量/加糖实时联动`;
     $('timeline').innerHTML = steps.map((id, i) =>
@@ -756,7 +763,7 @@
     $('customOrder').disabled = !custom;
     $('customOrder').required = custom;
     $('menuGrid').hidden = custom;
-    document.querySelectorAll('.spec').forEach(el => el.hidden = custom);
+    $('specRows').hidden = custom;
     $('menuMode').setAttribute('aria-pressed', String(!custom));
     $('textMode').setAttribute('aria-pressed', String(custom));
     preview();
@@ -899,37 +906,39 @@
       $('status').textContent = '可以下单';
     } else if (liveStatus && !data.run_id && (lastProgress || knownResult)) {
       knownResult = null;
-      clearOrderView('等待订单', '右侧已按当前饮品规格预览预计执行步骤；提交后将实时显示动作与视觉 API 验收状态。');
+      clearOrderView('等待订单', '下方已按当前饮品规格预览预计执行步骤；提交后将实时显示动作与视觉 API 验收状态。');
       $('status').textContent = '可以下单';
     } else if (!requestPending && !data.run_id && $('status').textContent === '等待连接') {
       $('status').textContent = '可以下单';
     }
   }
   async function refreshRunState() {
-    if (statusPolling) return;
+    if (statusPolling) { statusRetry = true; return; }
     statusPolling = true;
     const ver = generation;
     try {
       const q = knownResult ? '?known_result=' + encodeURIComponent(knownResult) : '';
-      const res = await fetch('/api/status' + q, {cache:'no-store', signal:AbortSignal.timeout(5000)});
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '查询失败');
+      const {res, data, error} = await fetchJson('/api/status' + q, {cache:'no-store', signal:AbortSignal.timeout(5000)}, '查询失败');
+      if (!res.ok) throw new Error(error);
       if (ver !== generation) return;
       setNetwork(true);
+      if (!menuReady && !menuLoading) loadMeta();
       applyRunState(data);
     } catch {
       if (ver !== generation) return;
       setNetwork(false);
       syncControls();
-    } finally { statusPolling = false; }
+    } finally {
+      statusPolling = false;
+      if (statusRetry) { statusRetry = false; refreshRunState(); }
+    }
   }
   $('stop').onclick = async () => {
     ++generation;
     $('stop').disabled = true;
     try {
-      const res = await fetch('/api/stop', {method:'POST'});
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '停止失败');
+      const {res, data, error} = await fetchJson('/api/stop', {method:'POST'}, '停止失败');
+      if (!res.ok) throw new Error(error);
       ++generation;
       serverRunning = Boolean(data.running);
       stopping = Boolean(data.stopping);
@@ -949,9 +958,8 @@
     $('status').textContent = '正在提交…';
     clearOrderView('正在提交', order, null, '提交中', 'warn');
     try {
-      const res = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({order, cups:Number($('cups').value)})});
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '下单失败');
+      const {res, data, error} = await fetchJson('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({order, cups:Number($('cups').value)})}, '下单失败');
+      if (!res.ok) throw new Error(error);
       if (!liveStatus) renderFinished(data);
     } catch (e) {
       $('status').textContent = '下单异常：' + e.message;
@@ -978,27 +986,27 @@
   let camStamps = [];
   const CAM_TARGET_MS = 1000 / 30;
   const camViewName = v => v === 'torso' ? '腰部 torso' : '头部 head';
+  const CAM_TARGETS = [['camBadge','camDot','camStateTxt','camHud','camImg','camEmpty'],
+                       ['navCamBadge','navCamDot','navCamStateTxt','navCamHud','navCamImg','navCamEmpty'],
+                       ['camModalBadge','camModalDot','camModalStateTxt','camModalHud','camModalImg','camModalEmpty']];
   function setCamStatus(state, text, hudText='') {
     const cls = state === 'ok' ? 'ok' : state === 'warn' ? 'warn' : 'fail';
     const dotCls = 'dot ' + (state === 'ok' ? 'ok' : state === 'warn' ? '' : 'fail');
-    $('camBadge').className = 'badge ' + cls;
-    $('camDot').className = dotCls;
-    $('camStateTxt').textContent = text;
-    $('navCamBadge').className = 'badge ' + cls;
-    $('navCamDot').className = dotCls;
-    $('navCamStateTxt').textContent = text;
-    $('camModalBadge').className = 'badge ' + cls;
-    $('camModalBadge').textContent = text;
-    if (hudText) {
-      $('camHud').textContent = hudText; $('camHud').hidden = false;
-      $('navCamHud').textContent = hudText; $('navCamHud').hidden = false;
-      $('camModalHud').textContent = hudText; $('camModalHud').hidden = false;
+    for (const [bId, dId, tId, hId] of CAM_TARGETS) {
+      $(bId).className = 'badge ' + cls;
+      $(dId).className = dotCls;
+      $(tId).textContent = text;
+      if (hudText) { $(hId).textContent = hudText; $(hId).hidden = false; }
     }
   }
+  function clearCamFrames() {
+    if (camPrevUrl) { URL.revokeObjectURL(camPrevUrl); camPrevUrl = null; }
+    if (camObjectUrl) { URL.revokeObjectURL(camObjectUrl); camObjectUrl = null; }
+  }
   function showCamEmpty(msg) {
-    $('camImg').hidden = true; $('camEmpty').hidden = false; $('camEmpty').textContent = msg; $('camHud').hidden = true;
-    $('navCamImg').hidden = true; $('navCamEmpty').hidden = false; $('navCamEmpty').textContent = msg; $('navCamHud').hidden = true;
-    $('camModalImg').hidden = true; $('camModalEmpty').hidden = false; $('camModalEmpty').textContent = msg; $('camModalHud').hidden = true;
+    for (const [, , , hId, imgId, emptyId] of CAM_TARGETS) {
+      $(imgId).hidden = true; $(emptyId).hidden = false; $(emptyId).textContent = msg; $(hId).hidden = true;
+    }
   }
   function syncCamControls() {
     document.querySelectorAll('#camViewSeg button,#navCamSeg button,#camModalSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === camView)));
@@ -1016,8 +1024,9 @@
     const w = Math.max(236, Math.min(560, Math.min(width || pip.offsetWidth || 292, window.innerWidth - 16)));
     pip.style.width = w + 'px';
     const h = pip.offsetHeight || Math.round(w * 9 / 16 + 52);
+    const minTop = Math.min((document.querySelector('.topbar')?.offsetHeight || 66) + 6, Math.max(8, window.innerHeight - h - 8));
     const x = Math.max(8, Math.min(window.innerWidth - w - 8, left));
-    const y = Math.max(72, Math.min(window.innerHeight - h - 8, top));
+    const y = Math.max(minTop, Math.min(window.innerHeight - h - 8, top));
     pip.style.left = x + 'px';
     pip.style.top = y + 'px';
     pip.style.right = 'auto';
@@ -1147,6 +1156,7 @@
     } catch (e) {
       if (gen !== camGen) return;
       camStamps = [];
+      clearCamFrames();
       setCamStatus('fail', '无画面');
       showCamEmpty(e.name === 'TimeoutError' ? `${camViewName(camView)} 取帧超时，正在重试…` : `${e.message}（若刚开启腰部视角请确认 Orin 桥接已启动）`);
       camTimer = setTimeout(() => pollCamera(gen), 1500);
@@ -1156,6 +1166,7 @@
     if (camView === b.dataset.view) return;
     camView = b.dataset.view;
     camStamps = [];
+    clearCamFrames();
     startCamLoop(true);
   });
   const toggleCamPause = () => { camPaused = !camPaused; startCamLoop(false); };
@@ -1182,8 +1193,19 @@
   const closeCamModal = () => { $('camModalMask').hidden = true; if (!shouldRunCam()) stopCamLoop(); };
   $('camModalClose').onclick = closeCamModal;
   $('camModalMask').onclick = e => { if (e.target === $('camModalMask')) closeCamModal(); };
-  document.addEventListener('visibilitychange', () => { if (shouldRunCam()) startCamLoop(false); else stopCamLoop(); });
-  window.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('camModalMask').hidden) { e.preventDefault(); closeCamModal(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (shouldRunCam()) startCamLoop(false); else stopCamLoop();
+    if (document.hidden) {
+      if (navPollTimer) { clearTimeout(navPollTimer); navPollTimer = null; }
+    } else if (activeMainTab === 'nav') {
+      refreshNavStatus(); scheduleNavPoll();
+    }
+  });
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (!$('camModalMask').hidden) { e.preventDefault(); closeCamModal(); }
+    else if (!$('mapPopover').hidden) { e.preventDefault(); closePopover(); }
+  });
 
   function switchMainTab(tab) {
     activeMainTab = tab;
@@ -1194,7 +1216,8 @@
     $('navReadyBadge').hidden = tab !== 'nav';
     closePopover();
     if (tab === 'nav') {
-      if (shouldRunCam()) { startCamLoop(false); restoreNavCamPip(false); } else { syncCamControls(); stopCamLoop(); }
+      if (shouldRunCam()) startCamLoop(false); else { syncCamControls(); stopCamLoop(); }
+      if (navCamOpen) restoreNavCamPip(false);
       refreshNavScene(); refreshNavStatus(); scheduleNavPoll();
     } else {
       syncCamControls();
@@ -1206,7 +1229,6 @@
   $('tabNav').onclick = () => switchMainTab('nav');
 
   function switchSubTab(sub) {
-    activeSubTab = sub;
     $('paneJog').hidden = sub !== 'jog';
     $('paneRoute').hidden = sub !== 'route';
     $('subTabJog').setAttribute('aria-selected', String(sub === 'jog'));
@@ -1215,8 +1237,9 @@
   $('subTabJog').onclick = () => switchSubTab('jog');
   $('subTabRoute').onclick = () => switchSubTab('route');
 
+  const isNavBlocked = () => navBusy || serverRunning || !navOnline || navState === 'navigating' || navState === 'stopping' || navState === 'error';
   function syncNavButtons() {
-    const blocked = navBusy || serverRunning || navState === 'navigating' || navState === 'stopping';
+    const blocked = isNavBlocked();
     document.querySelectorAll('.nav-move,.wp-go,.rt-go').forEach(b => { b.disabled = blocked; });
     $('navComboRun').disabled = blocked;
     $('btnSetOrigin').disabled = blocked;
@@ -1227,18 +1250,22 @@
     $('btnRunRoute').disabled = blocked || routeDraft.length === 0;
     $('btnSaveRoute').disabled = routeDraft.length < 2;
   }
+  function updateLogToggleLabel() {
+    const collapsed = $('logList').hidden;
+    $('toggleLogs').textContent = (collapsed ? '展开记录' : '收起记录') + ` (${navLogs.length}) ${collapsed ? '▾' : '▴'}`;
+  }
   function pushLog(action, ok, pose, note) {
     const t = new Date().toLocaleTimeString('zh-CN', {hour12:false});
     const pStr = Array.isArray(pose) && pose.length >= 3 ? `${Number(pose[0]).toFixed(2)}, ${Number(pose[1]).toFixed(2)}, ${(Number(pose[2])*180/Math.PI).toFixed(0)}°` : '—';
     navLogs.unshift({t, action, ok, pStr, note});
     if (navLogs.length > 20) navLogs.pop();
     $('latestLog').innerHTML = `最近：<strong>${esc(action)}</strong> · <span style="color:${ok ? 'var(--ok)' : 'var(--red2)'};font-weight:750">${ok ? '成功' : '失败'}</span> · <span class="num">${esc(note)}</span>`;
-    $('toggleLogs').textContent = ($('logList').hidden ? '展开记录' : '收起记录') + ` (${navLogs.length}) ▾`;
+    updateLogToggleLabel();
     $('logList').innerHTML = navLogs.map(r => `<div class="log-item"><span class="num">${esc(r.t)} · ${esc(r.action)}</span><span class="num" style="color:${r.ok ? 'var(--ok)' : 'var(--red2)'};font-weight:650">${r.ok ? '成功' : '失败'} (${esc(r.pStr)}) ${esc(r.note)}</span></div>`).join('');
   }
   $('toggleLogs').onclick = () => {
     $('logList').hidden = !$('logList').hidden;
-    $('toggleLogs').textContent = ($('logList').hidden ? '展开记录' : '收起记录') + ` (${navLogs.length}) ▾`;
+    updateLogToggleLabel();
   };
 
   // -------------------- 步幅、速度滑块与键盘操控 --------------------
@@ -1272,9 +1299,7 @@
   $('spdAng').oninput = () => { $('spdAngVal').textContent = Math.round(Number($('spdAng').value)) + ' °/s'; };
   async function applySpeed(linear, angular) {
     try {
-      const res = await fetch('/api/nav/speed', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({linear_mps:linear, angular_deg_s:angular})});
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || '调速失败');
+      const data = await navPost('/api/nav/speed', {linear_mps:linear, angular_deg_s:angular}, '调速失败');
       syncSpeedUI(data.speed);
       pushLog(`调速 ${Number(data.speed.linear_mps).toFixed(2)}m/s · ${Math.round(data.speed.angular_deg_s)}°/s`, true, navPose, '已生效');
     } catch (e) {
@@ -1289,7 +1314,7 @@
   // -------------------- 网络调用：状态 / 场景 / 原点 / 微调 / 急停 / 折线 --------------------
   function scheduleNavPoll() {
     if (navPollTimer) clearTimeout(navPollTimer);
-    if (activeMainTab !== 'nav') return;
+    if (activeMainTab !== 'nav' || document.hidden) return;
     const ms = (navBusy || navState === 'navigating' || navState === 'stopping') ? 250 : 1200;
     navPollTimer = setTimeout(async () => { await refreshNavStatus(); scheduleNavPoll(); }, ms);
   }
@@ -1297,8 +1322,7 @@
     if (navPolling) return;
     navPolling = true;
     try {
-      const res = await fetch('/api/nav/status', {cache:'no-store', signal:AbortSignal.timeout(3500)});
-      const data = await res.json();
+      const {data} = await fetchJson('/api/nav/status', {cache:'no-store', signal:AbortSignal.timeout(3500)});
       const prevStation = navStation;
       navOnline = Boolean(data.ok);
       navState = data.state || 'error';
@@ -1306,7 +1330,7 @@
       originCalibrated = Boolean(data.origin_calibrated);
       $('btnResetOrigin').hidden = !originCalibrated;
       $('btnSetOrigin').textContent = originCalibrated ? '重设原点 (已标定)' : '设为原点 (0,0,0°)';
-      if (data.speed && !$('spdLin').matches(':active') && !$('spdAng').matches(':active')) syncSpeedUI(data.speed);
+      if (data.speed && !$('spdLin').matches(':active,:focus') && !$('spdAng').matches(':active,:focus')) syncSpeedUI(data.speed);
       const stateMap = {ready:'空闲 · 可移动', idle:'空闲 · 可移动', navigating:'底盘移动中', stopping:'急停中', error:'未连接'};
       const pillCls = navState === 'ready' || navState === 'idle' ? 'ok' : navState === 'error' ? 'fail' : 'warn';
       $('navStatePill').className = 'badge ' + pillCls;
@@ -1329,12 +1353,12 @@
       $('navStateDot').className = 'dot fail';
       $('navReadyBadge').textContent = '8002 离线';
       $('navReadyBadge').className = 'badge fail';
+      syncNavButtons();
     } finally { navPolling = false; }
   }
   async function refreshNavScene() {
     try {
-      const res = await fetch('/api/nav/scene', {cache:'no-store', signal:AbortSignal.timeout(4000)});
-      const data = await res.json();
+      const {res, data} = await fetchJson('/api/nav/scene', {cache:'no-store', signal:AbortSignal.timeout(4000)});
       if (!res.ok || !data.ok) return;
       places = data.places || {};
       routes = data.routes || [];
@@ -1354,9 +1378,8 @@
   }
 
   async function navPost(path, body, fallbackErr='操作失败') {
-    const res = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-    const data = await res.json();
-    if (!res.ok || data.error || data.ok === false) throw new Error(data.error || `${fallbackErr} (HTTP ${res.status})`);
+    const {res, data, error} = await fetchJson(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}, fallbackErr);
+    if (!res.ok || data.error || data.ok === false) throw new Error(error);
     return data;
   }
 
@@ -1377,22 +1400,22 @@
     } catch (e) { pushLog('重置原点', false, [], e.message); }
   };
 
-  async function sendRelative(delta, label) {
-    if (navBusy || serverRunning || navState === 'navigating' || navState === 'stopping') return;
+  async function runNavMove(path, payload, label, verb) {
+    if (isNavBlocked()) return;
     document.activeElement?.blur?.();
     navBusy = true;
     syncNavButtons();
     scheduleNavPoll();
-    $('latestLog').textContent = `正在执行：${label}（按空格或点红色急停可随时刹停）…`;
+    $('latestLog').textContent = `正在${verb}：${label}（按空格或点红色急停可随时刹停）…`;
     try {
-      const res = await fetch('/api/nav/move_relative', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(delta)});
-      const data = await res.json();
-      const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)}ms` : (data.error || `HTTP ${res.status}`);
+      const {res, data, error} = await fetchJson(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)}, verb + '失败');
+      const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)}ms` : error;
       if (Array.isArray(data.pose) && data.pose.length >= 3) navPose = data.pose.map(Number);
-      pushLog(label, Boolean(data.ok), data.pose, note);
+      pushLog(label, Boolean(res.ok && data.ok), data.pose, note);
     } catch (e) { pushLog(label, false, [], e.message); }
     finally { navBusy = false; await refreshNavStatus(); scheduleNavPoll(); }
   }
+  const sendRelative = (delta, label) => runNavMove('/api/nav/move_relative', delta, label, '微调');
   function closeNavConfirm() {
     pendingGoTo = null;
     $('navConfirmMask').hidden = true;
@@ -1409,7 +1432,7 @@
     return null;
   }
   function sendGoTo(payload, label) {
-    if (navBusy || serverRunning || navState === 'navigating' || navState === 'stopping') return;
+    if (isNavBlocked()) return;
     let seq = Array.isArray(payload.waypoints) && payload.waypoints.length
       ? [...payload.waypoints]
       : (payload.station ? (matchSavedRoute(navStation, payload.station) || [payload.station]) : []);
@@ -1443,35 +1466,18 @@
     renderMap();
     $('ncCancel').focus();
   }
-  async function executeGoTo(payload, label) {
-    if (navBusy || serverRunning || navState === 'navigating' || navState === 'stopping') return;
-    document.activeElement?.blur?.();
-    navBusy = true;
-    syncNavButtons();
-    scheduleNavPoll();
-    $('latestLog').textContent = `正在导航：${label}（按空格可立即急停）…`;
-    try {
-      const res = await fetch('/api/nav/go_to', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
-      const data = await res.json();
-      const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)}ms` : (data.error || `HTTP ${res.status}`);
-      if (Array.isArray(data.pose) && data.pose.length >= 3) navPose = data.pose.map(Number);
-      pushLog(label, Boolean(data.ok), data.pose, note);
-    } catch (e) { pushLog(label, false, [], e.message); }
-    finally { navBusy = false; await refreshNavStatus(); scheduleNavPoll(); }
-  }
   $('ncCancel').onclick = closeNavConfirm;
   $('navConfirmMask').onclick = e => { if (e.target === $('navConfirmMask')) closeNavConfirm(); };
   $('ncOk').onclick = () => {
     const job = pendingGoTo;
     closeNavConfirm();
-    if (job) executeGoTo(job.payload, job.label);
+    if (job) runNavMove('/api/nav/go_to', job.payload, job.label, '导航');
   };
   async function sendCancel() {
     document.activeElement?.blur?.();
     $('latestLog').textContent = '正在下发急停 POST /cancel …';
     try {
-      const res = await fetch('/api/nav/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-      const data = await res.json();
+      const {data} = await fetchJson('/api/nav/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}, '急停失败');
       pushLog('紧急刹停 /cancel', Boolean(data.ok), navPose, data.ok ? '已刹停' : '下发失败');
     } catch (e) { pushLog('急停失败', false, [], e.message); }
     finally { await refreshNavStatus(); }
@@ -1499,7 +1505,7 @@
     sendRelative({forward_m:f, left_m:l, turn_deg:t}, `组合(${f}m, ${l}m, ${t}°)`);
   };
 
-  // 键盘事件：WASD / QE / Space（文本输入自动屏蔽 WASD；空格急停最高优先级，滑块/按钮聚焦不阻挡，移动中无条件刹停）
+  // 键盘事件：WASD / QE / Space（文本输入或全屏相机弹窗开启时屏蔽 WASD；空格急停最高优先级，移动中无条件刹停）
   const keyMap = {w:'fwd', s:'back', a:'left', d:'right', q:'turnL', e:'turnR'};
   const isTypingField = el => {
     if (!el) return false;
@@ -1520,7 +1526,7 @@
       if (!e.repeat) sendCancel();
       return;
     }
-    if (typing || !kbdEnabled || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (typing || !kbdEnabled || !$('camModalMask').hidden || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     const dir = keyMap[e.key.toLowerCase()];
     if (!dir) return;
     e.preventDefault();
@@ -1570,7 +1576,6 @@
     routeDraft.push(name);
     renderRouteBuilder();
     renderMap();
-    syncNavButtons();
   }
   function renderRouteBuilder() {
     if (!routeDraft.length) {
@@ -1584,7 +1589,6 @@
         routeDraft.splice(Number(b.dataset.rm), 1);
         renderRouteBuilder();
         renderMap();
-        syncNavButtons();
       });
     }
     syncNavButtons();
@@ -1683,6 +1687,8 @@
   $('zoomOut').onclick = () => { view.ppm = Math.max(18, view.ppm / 1.25); renderMap(); };
   $('zoomFit').onclick = fitView;
 
+  const estSvgWidth = (txt, pad=16, minW=58) => Math.max(minW, [...txt].reduce((s, ch) => s + (/[\u4e00-\u9fff]/.test(ch) ? 12.2 : 6.6), pad));
+
   function renderMap() {
     const step = gridStep();
     $('scaleLabel').textContent = `1格=${step}m`;
@@ -1695,13 +1701,11 @@
       ? {grid:'#1f3049', axX:'#3b82f6', axY:'#10b981', lbl:'#64748b', lblX:'#60a5fa', lblY:'#34d399',
          pillBg:'rgba(19,29,47,.94)', origStroke:'#10b981', origInk:'#6ee7b7',
          zFill:'#78350f', zOp:'.42', zInk:'#fde68a', zSub:'#fbbf24',
-         pinStroke:'#0f172a', pinInk:'#e6edf7', pinSub:'#94a3b8',
-         draftBg:'rgba(38,31,18,.95)', draftInk:'#fde68a'}
+         pinStroke:'#0f172a', pinInk:'#e6edf7', pinSub:'#94a3b8'}
       : {grid:'#c5d3e3', axX:'#60a5fa', axY:'#34d399', lbl:'#60738b', lblX:'#2563eb', lblY:'#059669',
          pillBg:'rgba(232,238,245,.94)', origStroke:'#8fd4bc', origInk:'#047857',
          zFill:'#f0e0b2', zOp:'.86', zInk:'#78350f', zSub:'#92400e',
-         pinStroke:'#e8eef5', pinInk:'#121c2d', pinSub:'#55677f',
-         draftBg:'rgba(245,236,210,.96)', draftInk:'#854d0e'};
+         pinStroke:'#e8eef5', pinInk:'#121c2d', pinSub:'#55677f'};
 
     let grid = '';
     for (let x = minX; x <= maxX + 1e-6; x += step) {
@@ -1777,7 +1781,7 @@
       const inDraft = routeDraft.includes(name), atHere = navStation === name;
       const pinClr = inDraft ? '#f59e0b' : atHere ? '#10b981' : '#3b82f6';
       const labelTxt = `${name} ${deg.toFixed(0)}°`;
-      const estW = Math.max(58, [...labelTxt].reduce((s, ch) => s + (/[\u4e00-\u9fff]/.test(ch) ? 12.2 : 6.6), 16));
+      const estW = estSvgWidth(labelTxt, 16, 58);
       pHtml += `<g class="pin-g" data-pin="${esc(name)}" transform="translate(${sx},${sy})" style="cursor:pointer">
         <circle r="${atHere ? 15 : 11}" fill="${pinClr}" fill-opacity="${atHere ? '.24' : '.18'}"/>
         <circle r="6" fill="${pinClr}" stroke="${C.pinStroke}" stroke-width="2.2"/>
@@ -1819,7 +1823,7 @@
       const [sx, sy] = w2s(draftPin.x, draftPin.y);
       const deg = Number(draftPin.yaw || 0);
       const lbl = `${draftPin.name || '待保存点位'} ${deg.toFixed(0)}°`;
-      const estW = Math.max(76, [...lbl].reduce((s, ch) => s + (/[\u4e00-\u9fff]/.test(ch) ? 12.2 : 6.6), 18));
+      const estW = estSvgWidth(lbl, 18, 76);
       html += `<g transform="translate(${sx},${sy})">
         <circle r="18" fill="#f59e0b" fill-opacity=".2" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="4 3"/>
         <g transform="rotate(${-deg})">
@@ -1840,12 +1844,20 @@
     $('mapPopover').innerHTML = '';
     if (draftPin) { draftPin = null; renderPreview(); }
   }
+  function svgToStagePx(sx, sy) {
+    const svg = $('mapSvg'), stage = $('canvasStage'), ctm = svg.getScreenCTM?.();
+    if (ctm) {
+      const sRect = stage.getBoundingClientRect();
+      return [sx * ctm.a + sy * ctm.c + ctm.e - sRect.left, sx * ctm.b + sy * ctm.d + ctm.f - sRect.top];
+    }
+    return [sx * (stage.clientWidth / SVG_W), sy * (stage.clientHeight / SVG_H)];
+  }
   function showPopover(sx, sy, html) {
     const pop = $('mapPopover'), stage = $('canvasStage');
     pop.innerHTML = html;
     pop.hidden = false;
     const pw = pop.offsetWidth || 272, ph = pop.offsetHeight || 270;
-    const px = sx * (stage.clientWidth / SVG_W), py = sy * (stage.clientHeight / SVG_H);
+    const [px, py] = svgToStagePx(sx, sy);
     const left = Math.max(10, Math.min(stage.clientWidth - pw - 10, px + pw + 34 > stage.clientWidth ? px - pw - 24 : px + 24));
     const top = Math.max(10, Math.min(stage.clientHeight - ph - 10, py + ph + 10 > stage.clientHeight ? py - ph - 12 : py - 18));
     pop.style.left = left + 'px';
@@ -1920,7 +1932,7 @@
       <h4>${esc(name)}</h4>
       <div class="muted num" style="margin-bottom:8px">(${Number(p.x).toFixed(2)}m, ${Number(p.y).toFixed(2)}m, ${deg}°)</div>
       <div class="row" style="flex-wrap:wrap;gap:6px">
-        <button type="button" class="btn sm primary" id="paGo">前往 go_to</button>
+        <button type="button" class="btn sm primary wp-go" id="paGo"${isNavBlocked() ? ' disabled' : ''}>前往 go_to</button>
         <button type="button" class="btn sm soft-blue" id="paRoute">+ 加入路线</button>
         <button type="button" class="btn sm" id="paEdit">改名 / 朝向</button>
         <button type="button" class="btn sm" id="paUpd">用当前位置更新</button>
@@ -1944,11 +1956,16 @@
         <div class="row" style="gap:6px"><button type="button" class="btn sm" id="znClose">关闭</button><button type="button" class="btn sm blue" id="znSave">保存名称</button></div>
       </div>`);
     $('znClose').onclick = closePopover;
-    $('znSave').onclick = async () => {
+    const saveZn = async () => {
       const name = $('znName').value.trim() || z.name;
-      await persistZone({...z, name});
-      closePopover();
+      try { await persistZone({...z, name}); closePopover(); }
+      catch (e) { pushLog('保存区域名称', false, [], e.message); }
     };
+    $('znSave').onclick = saveZn;
+    $('znName').addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); saveZn(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closePopover(); }
+    });
     $('znDel').onclick = async () => {
       try {
         await navPost('/api/nav/zones', {action:'delete', id:z.id}, '删除区域失败');
@@ -1966,7 +1983,12 @@
 
   let drag = null, dragZonePreview = null;
   function svgPt(e) {
-    const rect = $('mapSvg').getBoundingClientRect();
+    const svg = $('mapSvg'), ctm = svg.getScreenCTM?.();
+    if (ctm) {
+      const inv = ctm.inverse();
+      return [e.clientX * inv.a + e.clientY * inv.c + inv.e, e.clientX * inv.b + e.clientY * inv.d + inv.f];
+    }
+    const rect = svg.getBoundingClientRect();
     return [(e.clientX - rect.left) * (SVG_W / rect.width), (e.clientY - rect.top) * (SVG_H / rect.height)];
   }
   $('mapSvg').addEventListener('wheel', e => {
@@ -1985,7 +2007,7 @@
     if (handle) {
       const z = zones.find(item => item.id === handle.dataset.zid);
       if (z) {
-        drag = {type:'resize-zone', z: {...z}, corner: handle.dataset.corner, sx, sy, moved:false};
+        drag = {type:'resize-zone', z: {...z}, orig: {...z}, corner: handle.dataset.corner, sx, sy, moved:false};
         $('mapSvg').setPointerCapture(e.pointerId);
       }
       return;
@@ -2084,40 +2106,56 @@
     } else if (cur.type === 'move-zone') {
       const z = zones.find(item => item.id === cur.z.id);
       if (z && cur.moved) {
-        try { await persistZone(z); } catch (err) { pushLog('移动桌子', false, [], err.message); }
+        try { await persistZone(z); }
+        catch (err) { Object.assign(z, cur.orig); renderMap(); pushLog('移动桌子', false, [], err.message); }
       } else if (z) {
         openZoneActions(z, sx, sy);
       }
     } else if (cur.type === 'resize-zone') {
       const z = zones.find(item => item.id === cur.z.id);
       if (z && cur.moved) {
-        try { await persistZone(z); } catch (err) { pushLog('缩放桌子', false, [], err.message); }
+        try { await persistZone(z); }
+        catch (err) { Object.assign(z, cur.orig); renderMap(); pushLog('缩放桌子', false, [], err.message); }
       }
     }
   });
-  $('mapSvg').addEventListener('pointercancel', () => { drag = null; dragZonePreview = null; renderMap(); });
+  $('mapSvg').addEventListener('pointercancel', () => {
+    if (drag?.orig) {
+      const z = zones.find(item => item.id === drag.z?.id);
+      if (z) Object.assign(z, drag.orig);
+    }
+    drag = null; dragZonePreview = null; renderMap();
+  });
   $('mapSvg').addEventListener('pointerleave', () => { hoverPt = null; $('cursorHud').hidden = true; renderPreview(); });
 
-  // -------------------- 启动初始化 --------------------
+  // -------------------- 启动初始化（支持 Agent 断连恢复后自动重试加载菜单） --------------------
+  async function loadMeta() {
+    if (menuLoading) return;
+    menuLoading = true;
+    try {
+      const {res, data: meta, error} = await fetchJson('/api/meta', {cache:'no-store', signal:AbortSignal.timeout(5000)}, '菜单加载失败');
+      if (!res.ok) throw new Error(error);
+      $('sceneMode').hidden = false;
+      $('sceneMode').textContent = meta.runtime?.navigation_enabled !== false ? '多点位导航' : '单桌制作';
+      drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name, name}));
+      if (!drinks.length) throw new Error('没有饮品配置');
+      const subMap = {latte:'意式浓缩 · 鲜奶', americano:'经典意式 · 醇厚'};
+      $('menuGrid').innerHTML = drinks.map(d =>
+        `<button type="button" class="drink-card" data-id="${esc(d.id)}" aria-pressed="false">${drinkSvg(d.id)}<div><strong>${esc(d.name)}</strong><span class="muted">${esc(subMap[d.id] || '现磨现制')}</span></div><span class="check">✓</span></button>`
+      ).join('');
+      document.querySelectorAll('.drink-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
+      applyDrink(drinks[0].id);
+      menuReady = true;
+      syncControls();
+    } catch (e) {
+      if (!menuReady) $('orderSummary').textContent = '菜单加载失败，连接恢复后将自动重试：' + e.message;
+    } finally { menuLoading = false; }
+  }
   updateStepLabels();
   refreshRunState();
   startCamLoop(true);
   setInterval(refreshRunState, 1000);
-  fetch('/api/meta').then(async r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(meta => {
-    navigationEnabled = meta.runtime?.navigation_enabled !== false;
-    $('sceneMode').hidden = false;
-    $('sceneMode').textContent = navigationEnabled ? '多点位导航' : '单桌制作';
-    drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name, name}));
-    if (!drinks.length) throw new Error('没有饮品配置');
-    const subMap = {latte:'意式浓缩 · 鲜奶', americano:'经典意式 · 醇厚'};
-    $('menuGrid').innerHTML = drinks.map(d =>
-      `<button type="button" class="drink-card" data-id="${esc(d.id)}" aria-pressed="false">${drinkSvg(d.id)}<div><strong>${esc(d.name)}</strong><span class="muted">${esc(subMap[d.id] || '现磨现制')}</span></div><span class="check">✓</span></button>`
-    ).join('');
-    document.querySelectorAll('.drink-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
-    applyDrink(drinks[0].id);
-    menuReady = true;
-    syncControls();
-  }).catch(e => { $('orderSummary').textContent = '菜单加载失败，请刷新页面：' + e.message; });
+  loadMeta();
 </script>
 </body>
 </html>

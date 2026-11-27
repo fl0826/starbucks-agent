@@ -133,6 +133,7 @@
     .canvas-stage{position:relative;height:556px;background:radial-gradient(circle at 50% 45%,#ffffff 0%,#f3f7fc 100%);overflow:hidden;user-select:none}
     .canvas-stage svg{width:100%;height:100%;display:block}
     .compass-badge{position:absolute;right:14px;top:14px;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:rgba(255,255,255,.92);border:1px solid var(--blue-line);color:var(--blue2);font-size:11px;font-weight:750;box-shadow:0 4px 10px rgba(37,99,235,.08);pointer-events:none}
+    .cursor-hud{position:absolute;left:14px;top:14px;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:rgba(15,23,42,.82);color:#f8fafc;font-size:11.5px;font-weight:700;box-shadow:0 4px 12px rgba(15,23,42,.16);pointer-events:none}
     .canvas-tools{position:absolute;right:14px;bottom:14px;display:flex;gap:6px;align-items:center;background:rgba(255,255,255,.95);padding:5px 8px;border-radius:11px;border:1px solid var(--line);box-shadow:0 6px 16px rgba(15,23,42,.08)}
     .canvas-hint{position:absolute;left:14px;bottom:14px;background:rgba(255,255,255,.94);padding:6px 11px;border-radius:9px;border:1px solid var(--line);font-size:11.5px;color:var(--ink2);box-shadow:0 4px 12px rgba(15,23,42,.05)}
     .popover{position:absolute;z-index:25;background:#fff;border:1px solid var(--blue-line);border-radius:14px;padding:14px;box-shadow:0 16px 36px rgba(15,23,42,.18);width:268px;max-height:calc(100% - 20px);overflow:auto}
@@ -343,7 +344,9 @@
             <g id="layerRoute"></g>
             <g id="layerPlaces"></g>
             <g id="layerRobot"></g>
+            <g id="layerPreview" style="pointer-events:none"></g>
           </svg>
+          <div class="cursor-hud num" id="cursorHud" hidden></div>
           <div class="compass-badge">↑ 原点正前 +X (0°) · 左 +Y</div>
           <div class="canvas-hint" id="canvasHint">查看模式：滚轮缩放 · 拖空白平移 · 点点位前往/改名/加入路线 · 点桌子选中编辑</div>
           <div class="canvas-tools">
@@ -804,6 +807,7 @@
   let navState = 'error', navPose = [0, 0, 0], navStation = '', originCalibrated = false, kbdEnabled = true;
   let navStepDist = 0.05, navStepTurn = 5;
   let places = {}, routes = [], zones = [], routeDraft = [], hoveredRoute = null, pendingGoTo = null, selectedZoneId = null;
+  let hoverPt = null, draftPin = null;
   let canvasTool = 'view'; // 'view' | 'pin' | 'zone'
   const navLogs = [];
   // 视图参数：坐标系固定朝向（原点 0° 朝上，+X 向上，+Y 向左，-Y 向右）。
@@ -1405,18 +1409,53 @@
       <polygon points="0,-16 11,11 0,5.5 -11,11" fill="#059669" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
       <circle cx="0" cy="-6" r="2.2" fill="#fde68a"/>
     </g>`;
+    renderPreview();
+  }
+
+  function renderPreview() {
+    let html = '';
+    if (hoverPt && canvasTool === 'pin' && !draftPin && !drag) {
+      const [sx, sy] = w2s(hoverPt[0], hoverPt[1]);
+      html += `<g transform="translate(${sx},${sy})">
+        <circle r="13" fill="#2563eb" fill-opacity=".1" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="4 3"/>
+        <line x1="-8" y1="0" x2="8" y2="0" stroke="#2563eb" stroke-width="1.4"/>
+        <line x1="0" y1="-8" x2="0" y2="8" stroke="#2563eb" stroke-width="1.4"/>
+        <circle r="3" fill="#2563eb"/>
+      </g>`;
+    }
+    if (draftPin) {
+      const [sx, sy] = w2s(draftPin.x, draftPin.y);
+      const deg = Number(draftPin.yaw || 0);
+      const lbl = `${draftPin.name || '待保存点位'} ${deg.toFixed(0)}°`;
+      const estW = Math.max(76, [...lbl].reduce((s, ch) => s + (/[\u4e00-\u9fff]/.test(ch) ? 12.2 : 6.6), 18));
+      html += `<g transform="translate(${sx},${sy})">
+        <circle r="18" fill="#f59e0b" fill-opacity=".18" stroke="#d97706" stroke-width="1.8" stroke-dasharray="4 3"/>
+        <g transform="rotate(${-deg})">
+          <line x1="0" y1="0" x2="0" y2="-24" stroke="#d97706" stroke-width="3" stroke-linecap="round"/>
+          <polygon points="0,-30 -6,-19 6,-19" fill="#d97706"/>
+        </g>
+        <circle r="6.5" fill="#2563eb" stroke="#fff" stroke-width="2.4"/>
+        <rect x="14" y="-12" width="${estW}" height="22" rx="7" fill="rgba(255,251,235,.96)" stroke="#f59e0b" stroke-width="1.4"/>
+        <text x="20" y="3" font-size="11.5" font-weight="800" fill="#92400e">${esc(lbl)}</text>
+      </g>`;
+    }
+    $('layerPreview').innerHTML = html;
   }
 
   // -------------------- 画布工具与鼠标交互 --------------------
-  function closePopover() { $('mapPopover').hidden = true; $('mapPopover').innerHTML = ''; }
+  function closePopover() {
+    $('mapPopover').hidden = true;
+    $('mapPopover').innerHTML = '';
+    if (draftPin) { draftPin = null; renderPreview(); }
+  }
   function showPopover(sx, sy, html) {
     const pop = $('mapPopover'), stage = $('canvasStage');
     pop.innerHTML = html;
     pop.hidden = false;
     const pw = pop.offsetWidth || 272, ph = pop.offsetHeight || 270;
     const px = sx * (stage.clientWidth / SVG_W), py = sy * (stage.clientHeight / SVG_H);
-    const left = Math.max(10, Math.min(stage.clientWidth - pw - 10, px + pw + 22 > stage.clientWidth ? px - pw - 12 : px + 12));
-    const top = Math.max(10, Math.min(stage.clientHeight - ph - 10, py + ph + 10 > stage.clientHeight ? py - ph - 8 : py - 18));
+    const left = Math.max(10, Math.min(stage.clientWidth - pw - 10, px + pw + 34 > stage.clientWidth ? px - pw - 24 : px + 24));
+    const top = Math.max(10, Math.min(stage.clientHeight - ph - 10, py + ph + 10 > stage.clientHeight ? py - ph - 12 : py - 18));
     pop.style.left = left + 'px';
     pop.style.top = top + 'px';
   }
@@ -1437,6 +1476,8 @@
 
   function openPinCreator(sx, sy, wx, wy, presetName='', presetYaw=null) {
     const defYaw = presetYaw != null ? Math.round(presetYaw) : Math.round((navPose[2] || 0) * 180 / Math.PI);
+    draftPin = {x: wx, y: wy, yaw: defYaw, name: presetName};
+    renderPreview();
     showPopover(sx, sy, `
       <h4>${presetName ? `编辑点位「${esc(presetName)}」` : '画布新增点位'}</h4>
       <div class="muted num" style="margin-bottom:6px">坐标：X ${wx.toFixed(2)}m, Y ${wy.toFixed(2)}m</div>
@@ -1454,11 +1495,13 @@
         <button type="button" class="btn sm blue" id="popSave">保存</button>
       </div>`);
     const updateYawActive = () => {
-      const cur = Number($('popYaw').value);
+      const cur = Number($('popYaw').value || 0);
       $('mapPopover').querySelectorAll('[data-y]').forEach(b => b.classList.toggle('active', Number(b.dataset.y) === cur));
+      if (draftPin) { draftPin.yaw = cur; renderPreview(); }
     };
     $('mapPopover').querySelectorAll('[data-y]').forEach(b => b.onclick = () => { $('popYaw').value = b.dataset.y; updateYawActive(); });
     $('popYaw').oninput = updateYawActive;
+    $('popName').oninput = () => { if (draftPin) { draftPin.name = $('popName').value.trim(); renderPreview(); } };
     updateYawActive();
     $('popCancel').onclick = closePopover;
     const doSave = async () => {
@@ -1590,8 +1633,15 @@
   });
 
   $('mapSvg').addEventListener('pointermove', e => {
-    if (!drag) return;
     const [sx, sy] = svgPt(e);
+    const [wx, wy] = s2w(sx, sy);
+    hoverPt = [wx, wy];
+    $('cursorHud').hidden = false;
+    $('cursorHud').textContent = `${canvasTool === 'pin' ? '标点坐标' : '光标'}：X ${wx.toFixed(2)}m · Y ${wy.toFixed(2)}m`;
+    if (!drag) {
+      if (canvasTool === 'pin' && !draftPin) renderPreview();
+      return;
+    }
     if (Math.hypot(sx - drag.sx, sy - drag.sy) > 4) drag.moved = true;
     if (drag.type === 'pan') {
       view.cy = drag.origCy + (sx - drag.sx) / view.ppm;
@@ -1654,6 +1704,7 @@
     }
   });
   $('mapSvg').addEventListener('pointercancel', () => { drag = null; dragZonePreview = null; renderMap(); });
+  $('mapSvg').addEventListener('pointerleave', () => { hoverPt = null; $('cursorHud').hidden = true; renderPreview(); });
 
   // -------------------- 启动初始化 --------------------
   updateStepLabels();

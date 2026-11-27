@@ -105,6 +105,11 @@
     .cam-empty{text-align:center;padding:20px;color:#cbd5e1;font-size:13px;line-height:1.6}
     .cam-hud{position:absolute;left:10px;bottom:10px;padding:4px 9px;border-radius:8px;background:rgba(15,23,42,.74);color:#f8fafc;font-size:11px;font-weight:700;backdrop-filter:blur(6px);pointer-events:none}
     .cam-modal-box{width:min(1160px,94vw);background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;box-shadow:0 24px 64px rgba(15,23,42,.38)}
+    .nav-cam-pip{position:absolute;right:14px;top:48px;z-index:20;width:min(308px,calc(100% - 28px));background:rgba(255,255,255,.96);backdrop-filter:blur(10px);border:1px solid var(--blue-line);border-radius:14px;padding:9px 10px 10px;box-shadow:0 12px 30px rgba(15,23,42,.16)}
+    .nav-cam-pip .seg button{padding:3px 8px;font-size:11px}
+    .nav-cam-pip .btn.sm{padding:3px 7px;font-size:11px}
+    .nav-cam-pip .cam-stage{margin-top:8px;border-radius:10px}
+    .nav-cam-pip .cam-empty{padding:12px;font-size:11.5px}
 
     .hero{position:relative;overflow:hidden;display:flex;align-items:center;gap:20px;padding:22px 24px;border-radius:16px;background:linear-gradient(135deg,#065f46 0%,#0b7a5c 52%,#0f766e 100%);color:#fff;box-shadow:0 10px 26px rgba(6,95,70,.22)}
     .hero:after{content:"";position:absolute;right:-40px;top:-40px;width:190px;height:190px;border-radius:50%;background:radial-gradient(circle,rgba(251,191,36,.22),transparent 70%);pointer-events:none}
@@ -355,6 +360,7 @@
           <div class="row" style="flex-wrap:wrap;gap:6px">
             <button type="button" class="btn sm soft-blue" id="btnSetOrigin" title="将机器人当前位置设为局部原点 (0,0,0°)">设为原点 (0,0,0°)</button>
             <button type="button" class="btn sm" id="btnResetOrigin" hidden title="恢复为底盘默认硬件原点">重置原点</button>
+            <button type="button" class="btn sm" id="btnNavCam" aria-pressed="false" title="展开或折叠实时相机小窗（默认折叠省流）">📷 相机</button>
             <div class="seg" id="canvasToolSeg" role="group" aria-label="画布工具">
               <button type="button" data-tool="view" aria-pressed="true">查看</button>
               <button type="button" data-tool="pin" aria-pressed="false">+ 标点</button>
@@ -388,6 +394,25 @@
             <button type="button" class="btn sm" id="zoomOut">−</button>
             <button type="button" class="btn sm" id="zoomIn">+</button>
             <button type="button" class="btn sm soft-blue" id="zoomFit">自适应</button>
+          </div>
+          <!-- 画布右上角可折叠双视角迷你相机小窗（默认折叠，不占流） -->
+          <div class="nav-cam-pip" id="navCamPip" hidden aria-label="底盘导航实时相机小窗">
+            <div class="row-between" style="gap:6px">
+              <span class="badge" id="navCamBadge" style="padding:3px 8px;font-size:11px"><span class="dot" id="navCamDot"></span> <span id="navCamStateTxt">连接中</span></span>
+              <div class="row" style="gap:4px">
+                <div class="seg" id="navCamSeg" role="group" aria-label="导航小窗视角">
+                  <button type="button" data-view="head" aria-pressed="true">head</button>
+                  <button type="button" data-view="torso" aria-pressed="false">torso</button>
+                </div>
+                <button type="button" class="btn sm soft-blue" id="navCamFull" title="全屏放大">⛶</button>
+                <button type="button" class="btn sm" id="navCamClose" title="收起相机小窗">✕</button>
+              </div>
+            </div>
+            <div class="cam-stage">
+              <img id="navCamImg" alt="导航小窗实时相机画面" hidden>
+              <div class="cam-empty" id="navCamEmpty">正在读取 head 画面…</div>
+              <div class="cam-hud num" id="navCamHud" hidden>head</div>
+            </div>
           </div>
           <!-- 画布浮动弹框（标点 / 改名 / 改朝向 / 桌子编辑） -->
           <div class="popover" id="mapPopover" hidden></div>
@@ -875,39 +900,61 @@
   const w2s = (wx, wy) => [SVG_W / 2 - (wy - view.cy) * view.ppm, SVG_H / 2 - (wx - view.cx) * view.ppm];
   const s2w = (sx, sy) => [view.cx - (sy - SVG_H / 2) / view.ppm, view.cy - (sx - SVG_W / 2) / view.ppm];
 
-  // ==================== 实时双视角相机监控（head / torso · 目标 30 fps · 自动节能） ====================
-  let camView = 'head', camPaused = false, camGen = 0, camTimer = null, camObjectUrl = null, camPrevUrl = null;
+  // ==================== 实时双视角相机监控（head / torso · 目标 30 fps · 全局单流节能） ====================
+  let camView = 'head', camPaused = false, navCamOpen = false, camGen = 0, camTimer = null, camObjectUrl = null, camPrevUrl = null;
   let camStamps = [];
   const CAM_TARGET_MS = 1000 / 30;
   const camViewName = v => v === 'torso' ? '腰部 torso' : '头部 head';
   function setCamStatus(state, text, hudText='') {
     const cls = state === 'ok' ? 'ok' : state === 'warn' ? 'warn' : 'fail';
+    const dotCls = 'dot ' + (state === 'ok' ? 'ok' : state === 'warn' ? '' : 'fail');
     $('camBadge').className = 'badge ' + cls;
-    $('camDot').className = 'dot ' + (state === 'ok' ? 'ok' : state === 'warn' ? '' : 'fail');
+    $('camDot').className = dotCls;
     $('camStateTxt').textContent = text;
+    $('navCamBadge').className = 'badge ' + cls;
+    $('navCamDot').className = dotCls;
+    $('navCamStateTxt').textContent = text;
     $('camModalBadge').className = 'badge ' + cls;
     $('camModalBadge').textContent = text;
     if (hudText) {
       $('camHud').textContent = hudText; $('camHud').hidden = false;
+      $('navCamHud').textContent = hudText; $('navCamHud').hidden = false;
       $('camModalHud').textContent = hudText; $('camModalHud').hidden = false;
     }
   }
   function showCamEmpty(msg) {
     $('camImg').hidden = true; $('camEmpty').hidden = false; $('camEmpty').textContent = msg; $('camHud').hidden = true;
+    $('navCamImg').hidden = true; $('navCamEmpty').hidden = false; $('navCamEmpty').textContent = msg; $('navCamHud').hidden = true;
     $('camModalImg').hidden = true; $('camModalEmpty').hidden = false; $('camModalEmpty').textContent = msg; $('camModalHud').hidden = true;
   }
   function syncCamControls() {
-    document.querySelectorAll('#camViewSeg button,#camModalSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === camView)));
+    document.querySelectorAll('#camViewSeg button,#navCamSeg button,#camModalSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === camView)));
     const pTxt = camPaused ? '继续' : '暂停';
     $('camPause').textContent = pTxt;
     $('camModalPause').textContent = pTxt;
+    $('navCamPip').hidden = !navCamOpen;
+    $('btnNavCam').setAttribute('aria-pressed', String(navCamOpen));
+    $('btnNavCam').className = navCamOpen ? 'btn sm soft-blue' : 'btn sm';
+    $('btnNavCam').textContent = navCamOpen ? '📷 收起相机' : '📷 相机';
   }
   function stopCamLoop() {
     ++camGen;
     if (camTimer) { clearTimeout(camTimer); camTimer = null; }
   }
   function shouldRunCam() {
-    return !camPaused && !document.hidden && (activeMainTab === 'order' || !$('camModalMask').hidden);
+    if (camPaused || document.hidden) return false;
+    return activeMainTab === 'order' || navCamOpen || !$('camModalMask').hidden;
+  }
+  function paintVisibleCamTargets(url) {
+    if (!url) return;
+    if (activeMainTab === 'order') {
+      $('camImg').src = url; $('camImg').hidden = false; $('camEmpty').hidden = true;
+    } else if (navCamOpen) {
+      $('navCamImg').src = url; $('navCamImg').hidden = false; $('navCamEmpty').hidden = true;
+    }
+    if (!$('camModalMask').hidden) {
+      $('camModalImg').src = url; $('camModalImg').hidden = false; $('camModalEmpty').hidden = true;
+    }
   }
   function startCamLoop(resetFrame=false) {
     stopCamLoop();
@@ -915,6 +962,7 @@
     if (camPaused) { setCamStatus('warn', '已暂停'); return; }
     if (!shouldRunCam()) return;
     if (resetFrame) showCamEmpty(`正在读取 ${camViewName(camView)} 画面…`);
+    else paintVisibleCamTargets(camObjectUrl);
     const gen = ++camGen;
     pollCamera(gen);
   }
@@ -931,10 +979,7 @@
       if (camPrevUrl) URL.revokeObjectURL(camPrevUrl);
       camPrevUrl = camObjectUrl;
       camObjectUrl = url;
-      $('camImg').src = url; $('camImg').hidden = false; $('camEmpty').hidden = true;
-      if (!$('camModalMask').hidden) {
-        $('camModalImg').src = url; $('camModalImg').hidden = false; $('camModalEmpty').hidden = true;
-      }
+      paintVisibleCamTargets(url);
       const now = performance.now(), ms = Math.round(now - t0);
       camStamps.push(now);
       camStamps = camStamps.filter(ts => now - ts <= 1500);
@@ -949,7 +994,7 @@
       camTimer = setTimeout(() => pollCamera(gen), 1500);
     }
   }
-  document.querySelectorAll('#camViewSeg button,#camModalSeg button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#camViewSeg button,#navCamSeg button,#camModalSeg button').forEach(b => b.onclick = () => {
     if (camView === b.dataset.view) return;
     camView = b.dataset.view;
     camStamps = [];
@@ -957,11 +1002,19 @@
   });
   const toggleCamPause = () => { camPaused = !camPaused; startCamLoop(false); };
   $('camPause').onclick = $('camModalPause').onclick = toggleCamPause;
-  $('camFullBtn').onclick = () => {
+  const openCamModal = () => {
     $('camModalMask').hidden = false;
-    if (camObjectUrl) { $('camModalImg').src = camObjectUrl; $('camModalImg').hidden = false; $('camModalEmpty').hidden = true; }
+    paintVisibleCamTargets(camObjectUrl);
     startCamLoop(false);
   };
+  $('camFullBtn').onclick = $('navCamFull').onclick = openCamModal;
+  const setNavCamOpen = open => {
+    navCamOpen = open;
+    if (open) { camPaused = false; startCamLoop(!camObjectUrl); }
+    else { syncCamControls(); if (!shouldRunCam()) stopCamLoop(); }
+  };
+  $('btnNavCam').onclick = () => setNavCamOpen(!navCamOpen);
+  $('navCamClose').onclick = () => setNavCamOpen(false);
   const closeCamModal = () => { $('camModalMask').hidden = true; if (!shouldRunCam()) stopCamLoop(); };
   $('camModalClose').onclick = closeCamModal;
   $('camModalMask').onclick = e => { if (e.target === $('camModalMask')) closeCamModal(); };
@@ -976,8 +1029,10 @@
     $('tabNav').setAttribute('aria-selected', String(tab === 'nav'));
     $('navReadyBadge').hidden = tab !== 'nav';
     closePopover();
-    if (tab === 'nav') { stopCamLoop(); refreshNavScene(); refreshNavStatus(); scheduleNavPoll(); }
-    else {
+    if (tab === 'nav') {
+      if (shouldRunCam()) startCamLoop(false); else stopCamLoop();
+      refreshNavScene(); refreshNavStatus(); scheduleNavPoll();
+    } else {
       if (navPollTimer) { clearTimeout(navPollTimer); navPollTimer = null; }
       startCamLoop(false);
     }

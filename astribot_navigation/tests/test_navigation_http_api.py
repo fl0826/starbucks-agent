@@ -283,19 +283,45 @@ class NavigationApiTest(unittest.TestCase):
         self.assertEqual(result_box["go_to"]["error"], "cancelled")
         self.assertEqual(api.status()["state"], "ready")
 
-    def test_cancel_is_always_idempotent_when_idle(self):
-        api = self.make_api()
+    def test_cancel_is_always_idempotent_and_stops_backend_when_idle(self):
+        class CountingStopBackend(DryRunBackend):
+            def __init__(self):
+                super().__init__()
+                self.stop_calls = 0
+
+            def stop(self):
+                self.stop_calls += 1
+                super().stop()
+
+        backend = CountingStopBackend()
+        api, handler_cls, _, _ = self.make_env(backend)
         self.assertTrue(api.go_to({
             "station": "咖啡机旁",
             "request_id": "nav-001",
             "cancel_token": "tok-1",
         })["ok"])
         self.assertEqual(api.status()["state"], "ready")
+        self.assertEqual(backend.stop_calls, 0)
 
         res1 = api.cancel({"request_id": "other-id", "cancel_token": "wrong-token"})
         self.assertEqual(res1, {"ok": True, "request_id": "other-id"})
+        self.assertEqual(backend.stop_calls, 1)
+        self.assertTrue(backend.stopped)
+        self.assertEqual(api.status()["state"], "ready")
+
         res2 = api.cancel({})
         self.assertEqual(res2, {"ok": True, "request_id": "nav-001"})
+        self.assertEqual(backend.stop_calls, 2)
+
+        code, http_res = _dispatch_http(handler_cls, "POST", "/cancel", {})
+        self.assertEqual(code, 200)
+        self.assertEqual(http_res, {"ok": True, "request_id": "nav-001"})
+        self.assertEqual(backend.stop_calls, 3)
+
+        # Idle stop must not poison subsequent navigation commands
+        follow_up = api.go_to({"station": "出杯口", "request_id": "nav-002"})
+        self.assertTrue(follow_up["ok"])
+        self.assertEqual(follow_up["station"], "出杯口")
 
     def test_timeout_stops_navigation_and_exposes_error(self):
         backend = SlowBackend(delay_s=0.02)

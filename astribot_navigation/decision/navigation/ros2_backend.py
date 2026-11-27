@@ -144,12 +144,18 @@ class Bridge(Node):
         msg.command = [float(x) for x in pose] + [0.0, 0.0, 0.0] + [0.0, 0.0, 0.0]
         self.pub.publish(msg)
 
-    def stop(self):
-        msg = RobotJointController()
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.mode = 2
-        msg.command = [0.0, 0.0, 0.0]
-        self.pub.publish(msg)
+    def stop(self, repeat=12, interval_s=0.02):
+        count = max(1, int(repeat))
+        step = max(0.0, float(interval_s))
+        for idx in range(count):
+            msg = RobotJointController()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.mode = 2
+            msg.name = ["astribot_chassis_x", "astribot_chassis_y", "astribot_chassis_z_rot"]
+            msg.command = [0.0, 0.0, 0.0]
+            self.pub.publish(msg)
+            if idx + 1 < count and step > 0.0:
+                time.sleep(step)
 
 
 def reply(obj):
@@ -191,7 +197,10 @@ for raw in sys.stdin:
         elif op == "get_image":
             reply({"ok": True, "image": node.get_image()})
         elif op == "stop":
-            node.stop()
+            node.stop(
+                repeat=req.get("repeat", 12),
+                interval_s=req.get("interval_s", 0.02),
+            )
             reply({"ok": True, "pose": node.get_pose()})
         elif op == "close":
             reply({"ok": True})
@@ -230,6 +239,8 @@ class Ros2SshBackend:
     """Chassis backend that publishes official ROS 2 messages on the Orin host."""
 
     is_dry_run = False
+    STOP_BURST_COUNT = 12
+    STOP_BURST_INTERVAL_S = 0.02
 
     def __init__(
         self,
@@ -346,8 +357,18 @@ class Ros2SshBackend:
         return image if isinstance(image, dict) else None
 
     def stop(self) -> None:
-        self._request({"op": "stop"})
-        self.sync_pose()
+        response = self._request({
+            "op": "stop",
+            "repeat": self.STOP_BURST_COUNT,
+            "interval_s": self.STOP_BURST_INTERVAL_S,
+        })
+        pose = response.get("pose")
+        if isinstance(pose, list) and len(pose) == 3:
+            measured = Pose2D(*map(float, pose)).normalized()
+            self._pose = measured
+            self._commanded_pose = measured
+        else:
+            self.sync_pose()
 
     def close(self) -> None:
         proc = getattr(self, "_proc", None)

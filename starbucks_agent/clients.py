@@ -143,11 +143,11 @@ class _RobotRemote:
             return RobotStatus(state="error", error=f"transport:{type(exc).__name__}")
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
-        """取消一次会话；超时设得很短，因为取消本身不该阻塞主流程。"""
+        """取消一次会话；给足底层连发刹停帧的裕量，同时避免长时间阻塞主流程。"""
         try:
             body = self.http.post(
                 "/cancel", {"request_id": request_id, "cancel_token": cancel_token},
-                timeout_s=min(self.http.timeout_s, 1.0),
+                timeout_s=min(self.http.timeout_s, 2.0),
             )
             return bool(body.get("ok", False)) if isinstance(body, dict) else False
         except (OSError, ValueError, TypeError):

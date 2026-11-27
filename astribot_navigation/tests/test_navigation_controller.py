@@ -146,6 +146,27 @@ class NavigationControllerTest(unittest.TestCase):
             self.assertLessEqual(cmd[0], 2.1001)
         self.assertAlmostEqual(measured[0], 2.10, places=3)
 
+    def test_ros2_backend_stop_sends_burst_and_syncs_pose(self):
+        backend = Ros2SshBackend.__new__(Ros2SshBackend)
+        backend._pose = Pose2D(0.0, 0.0, 0.0)
+        backend._commanded_pose = Pose2D(0.0, 0.0, 0.0)
+        seen_payloads: list[dict] = []
+
+        def fake_request(payload):
+            seen_payloads.append(dict(payload))
+            if payload.get("op") == "stop":
+                return {"ok": True, "pose": [0.12, -0.34, 0.05]}
+            raise AssertionError(f"unexpected op: {payload}")
+
+        backend._request = fake_request
+        backend.stop()
+        self.assertEqual(len(seen_payloads), 1)
+        self.assertEqual(seen_payloads[0]["op"], "stop")
+        self.assertGreaterEqual(seen_payloads[0]["repeat"], 5)
+        self.assertLessEqual(seen_payloads[0]["interval_s"], 0.05)
+        self.assertAlmostEqual(backend._pose.x, 0.12, places=6)
+        self.assertAlmostEqual(backend._commanded_pose.y, -0.34, places=6)
+
     def test_ros2_ssh_backend_enforces_motion_confirmation_lock(self):
         parser = cli.build_parser()
         locked_args = parser.parse_args(["--backend", "ros2-ssh", "--orin-host", "192.168.0.99", "status"])

@@ -767,25 +767,29 @@ class NavigationApi:
             active_id = self._request_id
             is_busy = self._state in ("navigating", "stopping") or self.navigator.active
             if not is_busy:
-                return {"ok": True, "request_id": request_id or active_id or ""}
-            if active_id and request_id and request_id != active_id:
-                return {
-                    "ok": False,
-                    "request_id": request_id,
-                    "error": "request_id_mismatch",
-                }
-            if self._cancel_token and cancel_token and cancel_token != self._cancel_token:
-                return {
-                    "ok": False,
-                    "request_id": request_id or active_id or "",
-                    "error": "cancel_token_mismatch",
-                }
-            self._cancel_requested = True
-            self._state = "stopping"
-            if self._active_cancel_event is not None:
-                self._active_cancel_event.set()
-            self._cancels_in_flight += 1
-            effective_id = active_id or request_id or ""
+                # Idle E-stop stays idempotent on request_id/cancel_token, but MUST still
+                # forward hardware stop to the chassis backend unconditionally.
+                self._cancels_in_flight += 1
+                effective_id = request_id or active_id or ""
+            else:
+                if active_id and request_id and request_id != active_id:
+                    return {
+                        "ok": False,
+                        "request_id": request_id,
+                        "error": "request_id_mismatch",
+                    }
+                if self._cancel_token and cancel_token and cancel_token != self._cancel_token:
+                    return {
+                        "ok": False,
+                        "request_id": request_id or active_id or "",
+                        "error": "cancel_token_mismatch",
+                    }
+                self._cancel_requested = True
+                self._state = "stopping"
+                if self._active_cancel_event is not None:
+                    self._active_cancel_event.set()
+                self._cancels_in_flight += 1
+                effective_id = active_id or request_id or ""
         self._finish_navigator_cancel()
         return {"ok": True, "request_id": effective_id}
 

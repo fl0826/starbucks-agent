@@ -387,7 +387,7 @@
         <div id="resultTables"></div>
 
         <div class="order-foot">
-          <button class="btn danger" id="stop" type="button" hidden disabled>停止 Agent 流程</button>
+          <button class="btn danger" id="stop" type="button" hidden disabled>■ 紧急停止流程 [空格 Space]</button>
           <details style="margin-left:auto;width:100%">
             <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--muted);text-align:right">步骤明细与原始 JSON</summary>
             <pre id="raw">等待订单</pre>
@@ -967,7 +967,7 @@
       if (statusRetry) { statusRetry = false; refreshRunState(); }
     }
   }
-  $('stop').onclick = async () => {
+  async function stopOrderFlow() {
     ++generation;
     $('stop').disabled = true;
     try {
@@ -979,7 +979,16 @@
       syncControls();
     } catch (e) { $('status').textContent = '停止失败：' + e.message; }
     finally { await refreshRunState(); }
-  };
+  }
+  async function triggerGlobalEstop() {
+    document.activeElement?.blur?.();
+    const hadOrder = serverRunning || requestPending;
+    if (hadOrder) $('status').textContent = '已触发急停：正在刹停底盘并中止订单…';
+    const tasks = [sendCancel()];
+    if (hadOrder) tasks.push(stopOrderFlow());
+    await Promise.allSettled(tasks);
+  }
+  $('stop').onclick = triggerGlobalEstop;
   $('orderForm').onsubmit = async e => {
     e.preventDefault();
     if ($('run').disabled || !$('orderForm').reportValidity()) return;
@@ -1516,7 +1525,7 @@
     } catch (e) { pushLog('急停失败', false, [], e.message); }
     finally { await refreshNavStatus(); }
   }
-  $('navCancel').onclick = sendCancel;
+  $('navCancel').onclick = triggerGlobalEstop;
 
   const dirPayload = dir => {
     const d = navStepDist, t = navStepTurn;
@@ -1539,7 +1548,7 @@
     sendRelative({forward_m:f, left_m:l, turn_deg:t}, `组合(${f}m, ${l}m, ${t}°)`);
   };
 
-  // 键盘事件：WASD / QE / Space（文本输入或全屏相机弹窗开启时屏蔽 WASD；空格急停最高优先级，移动中无条件刹停）
+  // 键盘事件：全局空格急停（订单运行或底盘移动中在任意页签无条件刹停底盘并中止流程）；WASD / QE 仅在底盘导航页生效
   const keyMap = {w:'fwd', s:'back', a:'left', d:'right', q:'turnL', e:'turnR'};
   const isTypingField = el => {
     if (!el) return false;
@@ -1547,17 +1556,20 @@
     return el.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'button', 'submit'].includes((el.type || 'text').toLowerCase());
   };
   window.addEventListener('keydown', e => {
+    const typing = isTypingField(document.activeElement);
+    const moving = navBusy || navState === 'navigating' || navState === 'stopping';
+    const activeTask = serverRunning || requestPending || moving;
+    if (e.code === 'Space') {
+      if (activeTask || (activeMainTab === 'nav' && !typing)) {
+        e.preventDefault();
+        if (!e.repeat) triggerGlobalEstop();
+        return;
+      }
+      return;
+    }
     if (activeMainTab !== 'nav') return;
     if (pendingGoTo) {
       if (e.key === 'Escape') { e.preventDefault(); closeNavConfirm(); }
-      return;
-    }
-    const typing = isTypingField(document.activeElement);
-    const moving = navBusy || navState === 'navigating' || navState === 'stopping';
-    if (e.code === 'Space') {
-      if (typing && !moving) return;
-      e.preventDefault();
-      if (!e.repeat) sendCancel();
       return;
     }
     if (typing || !kbdEnabled || !$('camModalMask').hidden || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1570,7 +1582,9 @@
     sendRelative(delta, label);
   }, true);
   window.addEventListener('keyup', e => {
-    if (activeMainTab === 'nav' && e.code === 'Space' && !isTypingField(document.activeElement)) e.preventDefault();
+    const typing = isTypingField(document.activeElement);
+    const activeTask = serverRunning || requestPending || navBusy || navState === 'navigating' || navState === 'stopping';
+    if (e.code === 'Space' && (activeTask || (activeMainTab === 'nav' && !typing))) e.preventDefault();
   }, true);
 
   // -------------------- 点位与任意折线路线管理 --------------------

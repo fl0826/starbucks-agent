@@ -271,6 +271,7 @@ class Ctx:
     instruction_override: str = ""
     step_timeout_s: float = 0.0
     completion_confirmations: int = 1
+    stillness_interval_s: float = 0.0
     active_request_id: str = ""
     active_port: str = ""
     step_index: int | None = None
@@ -283,7 +284,8 @@ class Ctx:
         if self.on_progress:
             snap: dict[str, Any] = {
                 "cup": self.cup_id, "phase": phase, "step_index": self.step_index,
-                "steps": [{"id": step.get("id"), "instruction": step.get("instruction", ""),
+                "steps": [{"id": step.get("id"), "station": step.get("station", ""),
+                           "instruction": step.get("instruction", ""),
                            "verdict": self.records[i].verdict if i < len(self.records) else None,
                            "elapsed_s": round(self.records[i].elapsed_s, 1) if i < len(self.records) else None}
                           for i, step in enumerate(self.plan)],

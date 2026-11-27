@@ -1,7 +1,7 @@
 # 遥操配置：VLA、相机和 LLM 使用真实 HTTP 服务。
 runtime:
   impl: remote
-  impl_overrides: {nav: mock}   # 当前 scene 不调用导航；后续接入时改为 remote
+  impl_overrides: {}           # VLA、相机、LLM 与导航（8002）均使用真实 HTTP 服务
   timeout_s: 5.0               # 局域网服务（VLA/相机/导航）单次远程调用超时（秒）
   max_visual_polls_per_step: 0  # 0 表示持续识别直到完成；正整数为每步验收轮数上限。
   history_sample_interval_s: 2.5  # 预留等待期内本地抽帧缓存间隔（秒），用于 7 帧动态拼图
@@ -40,3 +40,4 @@ instructions:
   pour_coffee: "拿起接浓缩的小杯，将浓缩咖啡倒入贴标饮用杯；倒完后把小杯放在桌面正前方、饮用杯前方的指定位置"
   add_ice: "用冰铲将冰块加入贴标饮用杯"
   seal_lid: "取杯盖沿杯口压紧；确认杯盖压好后，把盖好的饮用杯放到桌面中央偏前、白色底板左前方的最终位置"
+  navigate_to: "确认机械臂与画面已完全静止后，导航至{station_name}点位"

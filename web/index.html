@@ -668,7 +668,7 @@
     waiting:'动作执行中', waiting_frame:'读取相机画面', verifying:'视觉 API 验收中', finishing:'结束当前指令', recovering:'恢复中', done:'本杯完成', aborted:'本杯已中止'};
   const verdicts = {pass:'已完成', fail:'失败', unknown:'待确认'};
   const obsText = {completed:'已识别完成', candidate:'候选完成（二次确认）', incomplete:'尚未识别完成', camera_unavailable:'相机无图', verifier_error:'识别请求异常'};
-  const stepNames = {accept_order:'接单',prepare_cup:'取杯贴标',brew:'接浓缩',add_syrup:'加糖浆',add_milk:'倒奶',add_ice:'加冰',pour_coffee:'倒入浓缩',seal_lid:'压盖'};
+  const stepNames = {accept_order:'接单',prepare_cup:'取杯贴标',brew:'接浓缩',add_syrup:'加糖浆',add_milk:'倒奶',add_ice:'加冰',pour_coffee:'倒入浓缩',seal_lid:'压盖',navigate_to:'底盘导航'};
   const stepHints = {
     accept_order:'确认饮品规格并生成动作计划',
     prepare_cup:'杯架取饮用杯，贴标并放置工作区',
@@ -678,11 +678,12 @@
     add_ice:'按冰量规格铲入适量冰块',
     pour_coffee:'将浓缩倒入饮用杯，小杯放回正前方',
     seal_lid:'压紧杯盖并将成品杯移至出杯位置',
+    navigate_to:'连续 3 次视觉确认机械臂与视角静止后，导航前往目标点位',
   };
   const RING_C = 2 * Math.PI * 34;
 
   // -------------------- 全局与点单状态 --------------------
-  let drinks = [], selectedDrink = null, selectedOpts = {size:'', serving:'', sweetness:''}, custom = false;
+  let drinks = [], stationsMap = {}, selectedDrink = null, selectedOpts = {size:'', serving:'', sweetness:''}, custom = false;
   let menuReady = false, menuLoading = false, connected = false, serverRunning = false, stopping = false, liveStatus = false;
   let requestPending = false, statusPolling = false, statusRetry = false, generation = 0;
   let lastRunId = null, knownResult = null, runBeforeSubmit = null, lastProgress = '';
@@ -694,28 +695,61 @@
     try { data = await res.json(); } catch { data = {}; }
     return {res, data, error: data.error || `${fallbackErr} (HTTP ${res.status})`};
   }
-  function stepName(s) { return stepNames[s] || s || '—'; }
+  function stepName(s, station='') {
+    if (s === 'navigate_to' && station) {
+      const label = stationsMap[station]?.name || station;
+      return `导航至${label}`;
+    }
+    return stepNames[s] || s || '—';
+  }
   function drinkSvg(id) {
     if (id === 'latte') return '<svg width="36" height="36" viewBox="0 0 48 48" style="flex:none"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M10 18h24v8a12 12 0 0 1-24 0v-8Z" fill="#fff" stroke="#0f172a" stroke-width="2.2"/><path d="M34 20h3a4 4 0 0 1 0 8h-3" fill="none" stroke="#0f172a" stroke-width="2.2"/><ellipse cx="22" cy="18" rx="12" ry="5" fill="#d97706" stroke="#0f172a" stroke-width="2"/><path d="M22 14.3c2.1 1.8 3 3.1 3 4.4a3 3 0 1 1-6 0c0-1.3 1-2.6 3-4.4Z" fill="#fffbeb"/></svg>';
     return '<svg width="36" height="36" viewBox="0 0 48 48" style="flex:none"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M11 17h22l-2 15a4 4 0 0 1-4 3.5H17a4 4 0 0 1-4-3.5l-2-15Z" fill="#fff" stroke="#0f172a" stroke-width="2.2"/><path d="M13 21h18l-1.4 10a2.5 2.5 0 0 1-2.5 2.2h-10.2a2.5 2.5 0 0 1-2.5-2.2L13 21Z" fill="#5c3317"/><ellipse cx="22" cy="21" rx="9" ry="2.6" fill="#b45309"/></svg>';
   }
+  function matchesStepWhen(when, sel) {
+    if (!when || typeof when !== 'object') return true;
+    for (const [k, expected] of Object.entries(when)) {
+      const actual = sel[k];
+      if (expected && typeof expected === 'object' && 'not' in expected) {
+        if (actual === String(expected.not)) return false;
+      } else if (actual !== String(expected)) {
+        return false;
+      }
+    }
+    return true;
+  }
   function predictedSteps() {
+    const serving = selectedOpts.serving || 'hot';
+    const temp = serving === 'hot' ? 'hot' : 'iced';
+    const sel = {
+      size: selectedOpts.size || 'medium',
+      serving,
+      temperature: temp,
+      ice: temp === 'hot' ? 'none' : serving,
+      sweetness: selectedOpts.sweetness || 'none',
+    };
+    if (!custom && Array.isArray(selectedDrink?.steps) && selectedDrink.steps.length) {
+      return selectedDrink.steps.filter(s => matchesStepWhen(s.when, sel));
+    }
     const list = ['accept_order', 'prepare_cup', 'brew'];
-    if (!custom && selectedOpts.sweetness && selectedOpts.sweetness !== 'none') list.push('add_syrup');
+    if (!custom && sel.sweetness !== 'none') list.push('add_syrup');
     list.push('add_milk', 'pour_coffee');
-    if (!custom && ['less', 'standard', 'extra'].includes(selectedOpts.serving)) list.push('add_ice');
+    if (!custom && ['less', 'standard', 'extra'].includes(serving)) list.push('add_ice');
     list.push('seal_lid');
-    return list;
+    return list.map(id => ({id, station:'', instruction:''}));
   }
   function renderIdlePreview() {
     if (serverRunning || requestPending || lastRunId) return;
     const steps = predictedSteps();
     $('estStepsBadge').textContent = custom ? '文本解析' : `${steps.length} 步流程`;
     $('timelineTitle').textContent = '预计制作流程（待命预览）';
-    $('timelineSub').textContent = custom ? '将由订单文本自动解析具体步骤' : `当前配置共 ${steps.length} 步 · 切换冰量/加糖实时联动`;
-    $('timeline').innerHTML = steps.map((id, i) =>
-      `<li><span class="node num">${i + 1}</span><span><strong>${i + 1}. ${esc(stepName(id))}</strong> <span class="muted" style="margin-left:6px">${esc(stepHints[id] || '')}</span></span><span class="st">待执行</span></li>`
-    ).join('');
+    $('timelineSub').textContent = custom ? '将由订单文本自动解析具体步骤' : `当前配置共 ${steps.length} 步 · 切换饮品/冰量/加糖实时联动`;
+    $('timeline').innerHTML = steps.map((step, i) => {
+      const id = typeof step === 'string' ? step : step.id;
+      const stn = typeof step === 'string' ? '' : (step.station || '');
+      const hint = (typeof step === 'object' && step.instruction) ? step.instruction : (stepHints[id] || '');
+      return `<li><span class="node num">${i + 1}</span><span><strong>${i + 1}. ${esc(stepName(id, stn))}</strong> <span class="muted" style="margin-left:6px">${esc(hint)}</span></span><span class="st">待执行</span></li>`;
+    }).join('');
   }
   function orderParts() {
     return [...options.map(k => selectedDrink?.labels?.[k]?.[selectedOpts[k]] ?? selectedOpts[k]), selectedDrink?.name].filter(Boolean);
@@ -824,7 +858,7 @@
       const doneCount = steps.filter(s => s.verdict === 'pass').length;
       const cupStr = (p.cup_number && p.cups) ? `第 ${p.cup_number}/${p.cups} 杯 · ${p.order || ''}` : (p.order || '制作中');
       const kicker = Number.isInteger(idx) ? `当前步骤 · 第 ${idx + 1} / ${steps.length} 步` : '制作中';
-      const title = cur ? stepName(cur.id) : (phases[p.phase] || '制作中');
+      const title = cur ? stepName(cur.id, cur.station) : (phases[p.phase] || '制作中');
       const detail = cur?.instruction || phases[p.phase] || '';
       setHero(kicker, title, detail, doneCount, steps.length, data.stopping ? '停止中' : cupStr, 'warn');
 
@@ -850,7 +884,7 @@
           : s.verdict ? (verdicts[s.verdict] || s.verdict)
           : active ? (p.polls > 0 ? `API 识别第 ${p.polls} 次` : (phases[p.phase] || '执行中'))
           : '待执行';
-        return `<li${active ? ' aria-current="step"' : ''}${s.verdict ? ` data-verdict="${esc(s.verdict)}"` : ''}><span class="node num">${mark}</span><span><strong>${i + 1}. ${esc(stepName(s.id))}</strong> <span class="muted" style="margin-left:6px">${esc(s.instruction || '')}</span></span><span class="st num">${esc(st)}</span></li>`;
+        return `<li${active ? ' aria-current="step"' : ''}${s.verdict ? ` data-verdict="${esc(s.verdict)}"` : ''}><span class="node num">${mark}</span><span><strong>${i + 1}. ${esc(stepName(s.id, s.station))}</strong> <span class="muted" style="margin-left:6px">${esc(s.instruction || '')}</span></span><span class="st num">${esc(st)}</span></li>`;
       }).join('');
       $('resultTables').replaceChildren();
       $('raw').textContent = JSON.stringify(p, null, 2);
@@ -880,10 +914,10 @@
     $('timeline').innerHTML = (lastCup?.steps || []).map((s, i) => {
       const mark = s.verdict === 'pass' ? '✓' : s.verdict === 'fail' ? '✕' : String(i + 1);
       const st = (verdicts[s.verdict] || s.verdict) + ` · ${Number(s.elapsed_s || 0).toFixed(1)}s` + (s.completion_polls ? ` · 识别${s.completion_polls}次` : '');
-      return `<li data-verdict="${esc(s.verdict)}"><span class="node num">${mark}</span><span><strong>${i + 1}. ${esc(stepName(s.step))}</strong></span><span class="st num">${esc(st)}</span></li>`;
+      return `<li data-verdict="${esc(s.verdict)}"><span class="node num">${mark}</span><span><strong>${i + 1}. ${esc(stepName(s.step, s.station))}</strong></span><span class="st num">${esc(st)}</span></li>`;
     }).join('');
     const timings = a => a?.length ? a.map(x => Number(x).toFixed(0)).join(', ') + ' ms' : '—';
-    $('resultTables').innerHTML = cups.map((cup, i) => `<details style="margin-top:12px"${!cup.ok ? ' open' : ''}><summary style="cursor:pointer;font-size:12px;font-weight:750;color:var(--brand)">第 ${i + 1} 杯明细 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap"><table><thead><tr><th>步骤</th><th>判定</th><th>识别次数</th><th>总耗时</th><th>单轮识别</th><th>工位</th><th>说明</th></tr></thead><tbody>${(cup.steps || []).map(s => `<tr><td>${esc(stepName(s.step))}</td><td>${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${s.completion_polls || 0}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || s.vision_reason || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
+    $('resultTables').innerHTML = cups.map((cup, i) => `<details style="margin-top:12px"${!cup.ok ? ' open' : ''}><summary style="cursor:pointer;font-size:12px;font-weight:750;color:var(--brand)">第 ${i + 1} 杯明细 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap"><table><thead><tr><th>步骤</th><th>判定</th><th>识别次数</th><th>总耗时</th><th>单轮识别</th><th>工位</th><th>说明</th></tr></thead><tbody>${(cup.steps || []).map(s => `<tr><td>${esc(stepName(s.step, s.station))}</td><td>${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${s.completion_polls || 0}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || s.vision_reason || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
     $('raw').textContent = JSON.stringify(data, null, 2);
   }
   function applyRunState(data) {
@@ -2137,9 +2171,10 @@
       if (!res.ok) throw new Error(error);
       $('sceneMode').hidden = false;
       $('sceneMode').textContent = meta.runtime?.navigation_enabled !== false ? '多点位导航' : '单桌制作';
+      stationsMap = meta.stations || {};
       drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name, name}));
       if (!drinks.length) throw new Error('没有饮品配置');
-      const subMap = {latte:'意式浓缩 · 鲜奶', americano:'经典意式 · 醇厚'};
+      const subMap = {latte:'导航联调 · 贴标后前往制冰机', americano:'经典意式 · 醇厚'};
       $('menuGrid').innerHTML = drinks.map(d =>
         `<button type="button" class="drink-card" data-id="${esc(d.id)}" aria-pressed="false">${drinkSvg(d.id)}<div><strong>${esc(d.name)}</strong><span class="muted">${esc(subMap[d.id] || '现磨现制')}</span></div><span class="check">✓</span></button>`
       ).join('');

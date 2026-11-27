@@ -1,7 +1,8 @@
 # 饮品标识和用户可输入的名称。
+# 当前拿铁配置为「取杯贴标 → 连续视觉静止确认 → 导航至制冰机」3 步联调流程；美式保持完整 6 步不变。
 id: latte
 name: 拿铁
-station: coffee_table  # 所有操作共用此桌面；未来某步换地点时在该步骤覆盖 station
+station: coffee_table  # 桌面操作在原点原地完成；navigate_to 步骤覆盖为制冰机点位
 aliases: [拿铁咖啡]
 
 # 可选值；serving 合并热饮与加冰档位。
@@ -20,7 +21,7 @@ labels:
 defaults:
   size: medium
   serving: hot
-  sweetness: none  # 经典拿铁原味默认不加糖浆。
+  sweetness: none
 
 # 不同杯型的配料用量。
 sizes:
@@ -28,14 +29,14 @@ sizes:
   medium: {espresso_shots: 2, milk_ml: 240}
   large: {espresso_shots: 3, milk_ml: 300}
 
-# 甜度对应泵数（界面 4 档：0/1/2/3 泵，保留 5/7 兼容自定义文本），冰量对应冰块数。
+# 甜度对应泵数与冰量对应冰块数。
 sweetness_pumps: {none: 0, 3: 1, 5: 2, 7: 3, standard: 2, full: 3}
 ice_cubes: {none: 0, less: 3, standard: 5, extra: 7}
 
-# timeout_s：本步下发后多久开始视觉验收（秒）。
-# 历史证据：整步期间本地按间隔缓存缩略图，每次验收从 [0s, NOW] 动态均匀挑选最多 6 张 PAST
-#          （2x3 排布在 NOW 大图下方，组成 7 帧清晰拼图），始终保留起点与最新一帧。
-# completion_check / completion_criteria：以当前 NOW 帧判断本步是否结束，分项全部为 true 才放行。
+# 3 步导航联调流程：
+#   1. accept_order : 线上接单
+#   2. prepare_cup  : 原地取杯贴标并放稳工作区（视觉验收通过后结束 VLA 会话）
+#   3. navigate_to  : 连续 3 次视觉 API 确认视角不动、机械臂静止、画面无变化后，调用 8002 导航至制冰机（原点右侧 30cm）并停止
 steps:
   - id: accept_order  # 线上接单，直接进入制作流程。
   - id: prepare_cup
@@ -46,53 +47,16 @@ steps:
       label_applied: "杯身可见标签贴纸，或历史帧出现过把标签贴到杯身的动作"
       hands_clear: "NOW 画面中双手均已明显松开并离开饮用杯"
     timeout_s: 30.0
-  - id: brew
-    # 现场接浓缩通常较快，10 秒后开始视觉验收，未完成就继续轮询。
-    completion_check: "必须同时确认：1）金属小杯已从中央白色底盒移到右侧黑色咖啡机下方托盘（即使 NOW 中右臂暂时挡住托盘，只要白盒已空且历史帧已放到托盘即满足；小杯仍在白盒上或手中时必须判未完成）；2）历史帧明确可见右手食指抬高触碰到咖啡机上部银色按键面板按压，或咖啡机已进入萃取状态（仅在下方托盘放小杯、或刚伸指未按上部银色面板时必须判未完成）；3）NOW 中右手已停止按压并明显向左撤离咖啡机区域（如撤回至蓝色奶盒附近或桌面中央）。无需等待出液停止。"
+  - id: navigate_to
+    station: ice_machine
+    instruction: "连续 3 次视觉确认机械臂与视角完全静止后，导航至制冰机点位（原点右侧 30cm）"
+    stillness_check: true
+    stillness_interval_s: 1.0
+    completion_confirmations: 3
+    completion_check: "对比下方历史帧（PAST）与上方当前帧（NOW），必须同时确认：1）相机视角与桌面背景位置完全一致，没有晃动、平移或旋转；2）机器人机械臂与双手位置相对上一帧完全静止不动（或已完全离开画面），没有继续移动、伸手或操作物品；3）画面中杯子与桌面场景整体无明显变化，说明上一步遥操动作已彻底停止。只要机械臂、手或视角仍在移动，必须判未完成。"
     completion_criteria:
-      pitcher_moved_to_machine: "NOW 画面中桌面中央白色底盒上已经没有金属小杯（已被移走），且历史帧或 NOW 可见金属小杯已放到右侧黑色咖啡机下方托盘（若 NOW 中右臂暂时遮挡托盘但白盒已空且历史帧已放到托盘，仍填 true；若小杯仍在白盒上或正在搬运途中，必须填 false）"
-      button_pressed: "历史帧（如 #4~#6）明确可见右手手指抬高按压右侧咖啡机上部银色按键面板，或咖啡机已进入萃取状态（注意：仅在下方托盘放小杯、手指刚朝咖啡机伸出但尚未触碰上部银色面板时，必须填 false）"
-      hand_withdrawn: "NOW 画面中右手已经明显向左撤离咖啡机托盘和按键区（例如手已回到蓝色奶盒上方/附近或桌面中央；如果手仍停在咖啡机托盘旁或指尖正指向/触碰咖啡机，必须填 false）"
-    timeout_s: 10.0
-    completion_confirmations: 2
-  - id: add_syrup
-    when: {sweetness: {not: none}}
-    completion_check: "糖浆已加到贴标饮用杯，按泵动作已结束。可结合先前饮用杯对准糖浆泵并按压的动作和当前已松手的状态判断，无需看清液流或逐泵计数。"
-    completion_criteria:
-      syrup_pumped: "历史帧出现过饮用杯对准糖浆泵并按压的动作"
-      hands_clear: "NOW 画面中按泵动作已结束且手已离开糖浆泵"
-    timeout_s: 20.0
-  - id: add_milk
-    # 视频约 65 秒完成，55 秒后开始视觉验收，之后持续轮询。
-    completion_check: "只有同时满足以下条件才算完成：牛奶已经倒入贴标饮用杯；奶盒盖已经盖好；奶盒已经放回桌面右侧、咖啡机左侧的原位置；双手都已经离开奶盒和杯子，奶盒与杯子保持稳定。奶盒刚放到桌面、仍有一只手压着盒盖、手还在扶着奶盒或动作仍在进行时必须判未完成，不要只根据倒奶动作或奶盒接触桌面通过。"
-    completion_criteria:
-      milk_poured: "历史帧出现过蓝色奶盒向贴标饮用杯倾斜倒奶（或杯内出现明显奶液变化）"
-      cap_closed: "NOW 画面中蓝色奶盒顶部的白色盒盖已盖好"
-      carton_returned: "NOW 画面中蓝色奶盒已直立放回白色底盒右侧、咖啡机左侧的桌面原位"
-      hands_clear: "NOW 画面中双手均已明显松开并离开奶盒与饮用杯，没有手扶着或压着盒盖"
-    timeout_s: 55.0
-    completion_confirmations: 2
-  - id: pour_coffee
-    # 视频约 42 秒完成，35 秒后开始视觉验收，之后持续轮询。
-    completion_check: "小杯中的浓缩咖啡已倒入贴标饮用杯（历史帧有倾倒动作，或 NOW 中饮用杯内已呈咖啡棕褐色且右侧咖啡机托盘已空）；金属小杯已稳放在桌面中央白色底盒上（饮用杯后侧指定位置）；且 NOW 中双手已明显松开并离开小杯与饮用杯。手仍握着小杯或杯子时必须判未完成。"
-    completion_criteria:
-      espresso_poured: "历史帧出现过金属小杯向饮用杯倾倒，或 NOW 中饮用杯内已呈咖啡棕褐色且右侧咖啡机托盘已空"
-      pitcher_placed: "NOW 画面中金属小杯已稳放在桌面中央白色底盒上（已离开咖啡机托盘）"
-      hands_clear: "NOW 画面中双手均已明显松开并离开金属小杯和饮用杯"
-    timeout_s: 35.0
-    completion_confirmations: 2
-  - id: add_ice
-    when: {temperature: iced, ice: {not: none}}
-    completion_check: "当前向饮用杯加冰的动作已结束。冰铲曾对着该杯杯口倒冰，或能看到杯中已有冰块，即可确认。"
-    completion_criteria:
-      ice_added: "历史帧出现过冰铲对着杯口加冰，或 NOW 中可见杯内已有冰块"
-      hands_clear: "NOW 画面中加冰动作已结束，冰铲与手均已离开饮用杯"
-    timeout_s: 20.0
-  - id: seal_lid
-    # 视频约 46 秒完成，40 秒后开始视觉验收，之后持续轮询。
-    completion_check: "白色杯盖已盖紧在蓝色饮用杯杯口上，且该饮用杯已放到中央白色矩形底盒表面左半边（紧邻金属小杯左侧），前方木桌操作区已空，双手已明显松开并离开杯子。注意：不要把木桌上平放的备用空杯盖当成盖好的咖啡杯；杯子仍在前方木桌上或手仍盖在/扶着杯盖时必须判未完成。"
-    completion_criteria:
-      lid_sealed: "NOW 画面中白色杯盖已盖紧在立体直立的蓝白饮用杯杯口上（木桌上平放的备用空杯盖不算；若左手仍盖在杯盖上方未撤开，填 false）"
-      cup_at_final_spot: "NOW 画面中盖好杯盖的饮用杯已经放在中央白色矩形底盒表面左半边（紧邻金属小杯左侧），且白色底盒前方的木桌操作区已经没有饮用杯"
-      hands_clear: "NOW 画面中机械臂左手和右手都已完全松开并撤离杯子与杯盖，没有手覆在杯盖上方"
-    timeout_s: 40.0
+      view_steady: "NOW 与最近的历史帧（PAST）相比，相机视角和桌面背景边缘位置完全对齐，没有晃动或视角移动"
+      arms_still: "NOW 与最近的历史帧相比，机器人机械臂和双手位置完全静止（或已完全离开画面），没有继续移动、调整姿态或操作物品"
+      scene_unchanged: "NOW 与最近的历史帧相比，杯子与整体桌面画面保持不变，遥操动作已完全停止"
+    timeout_s: 1.0
+    nav_timeout_s: 30.0

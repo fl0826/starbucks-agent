@@ -316,6 +316,15 @@ class Handler(BaseHTTPRequestHandler):
                     "options": drink.get("options", {}),
                     "defaults": drink.get("defaults", {}),
                     "labels": drink.get("labels", {}),
+                    "steps": [
+                        {
+                            "id": str(step.get("id", "")),
+                            "station": str(step.get("station", "")),
+                            "when": dict(step.get("when", {})) if isinstance(step.get("when"), dict) else {},
+                            "instruction": str(step.get("instruction", "")),
+                        }
+                        for step in drink.get("steps", [])
+                    ],
                 })
                 steps.update(str(step.get("id")) for step in drink.get("steps", []))
             self._json(200, {
@@ -685,9 +694,19 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
         return int(obs["timestamp_ms"]), set(images)
 
     problems = []
-    if (any(cfg.impl_for(port) != "remote" for port in ("vla", "camera", "llm")) or cfg.navigation_enabled or
+    if (any(cfg.impl_for(port) != "remote" for port in ("vla", "camera", "llm")) or
             "head" not in cfg.camera_views or cfg.recovery_enabled or not cfg.drinks):
-        problems.append("请检查配置：VLA/相机/LLM 应为 remote、相机视图须包含 head、单桌不导航、恢复关闭，并有饮品配方。")
+        problems.append("请检查配置：VLA/相机/LLM 应为 remote、相机视图须包含 head、恢复关闭，并有饮品配方。")
+    if cfg.navigation_enabled and cfg.impl_for("nav") == "remote":
+        try:
+            nav_status = read(cfg.endpoints.nav, "/status")
+            nav_state = str(nav_status.get("state", ""))
+            if nav_state not in {"idle", "ready"}:
+                problems.append(f"导航服务状态未就绪（{nav_state or 'unknown'}）；请确认底盘已停止。")
+            else:
+                print(f"导航服务: {nav_state}")
+        except (OSError, ValueError, AttributeError) as exc:
+            problems.append(f"导航 /status 不可用：{exc}")
     try:
         status = read(cfg.endpoints.vla, "/status")
         if status.get("state", status.get("status")) != "idle":

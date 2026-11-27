@@ -1,12 +1,17 @@
 # 导航点位与桌面物品。物品不单独作为导航目标。
 scene:
   name: coffee_tabletop
-  description: 机器人静止在同一张桌前完成制作；接单由线上后台处理
-  navigation_enabled: false  # false：连位置/状态查询也不调用；增加真实站点后再开启
+  description: 支持单桌制作与多工位导航；接单由线上后台处理
+  navigation_enabled: true  # 开启导航端口：pose 为 null 的原地工位不移动，有 pose 的工位或 navigate_to 步骤调用 8002 导航
 
 stations:
   coffee_table:
     name: 咖啡制作桌
-    pose: null  # 单桌面模式无需位姿；启用真实导航后再填写
+    pose: null  # 原地操作桌面；pose 为 null 时不触发前置底盘移动，保持原有美式单桌流程
     contains: [cup_rack, labels, syrup, coffee_machine, coffee_pitcher, milk, ice, lids, handoff_area]
     capabilities: [prepare_cup, brew, add_syrup, add_milk, pour_coffee, add_ice, seal_lid]
+  ice_machine:
+    name: 制冰机
+    pose: [0.0, -0.3, 0.0]  # 原点右侧 30cm（REP-103：+X 正前，+Y 左侧，-Y 右侧）
+    contains: [ice_maker, ice]
+    capabilities: [navigate_to, add_ice]

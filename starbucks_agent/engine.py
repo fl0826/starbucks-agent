@@ -496,6 +496,8 @@ class Orchestrator:
                 backoff = min(self.rt.cfg.visual_error_backoff_s, self.rt.cfg.timeout_s)
                 if backoff > 0:
                     self.rt.stop_event.wait(backoff)
+            elif ctx.stillness_interval_s > 0:
+                self.rt.stop_event.wait(ctx.stillness_interval_s)
 
         return self._stop_step(ctx, outcome)
 
@@ -537,7 +539,10 @@ class Orchestrator:
                 name = step["id"]
                 if name not in SKILLS:
                     raise ValueError(f"unknown_skill:{name}")
-                step["instruction"] = render_instruction(name, cfg, ctx.recipe, step.get("instruction", ""))
+                step["instruction"] = render_instruction(
+                    name, cfg, ctx.recipe, step.get("instruction", ""),
+                    station=str(step.get("station") or ""),
+                )
                 if step.get("success_example"):
                     # 在派发动作前验证示例图片。
                     try:
@@ -585,10 +590,15 @@ class Orchestrator:
             ctx.instruction_override = str(step_cfg.get("instruction", ""))
             ctx.step_timeout_s = max(0.001, step_timeout_s)
             ctx.completion_confirmations = max(1, int(step_cfg.get("completion_confirmations", 1)))
+            ctx.stillness_interval_s = max(0.0, float(step_cfg.get("stillness_interval_s", 0.0)))
+
+            if name == "navigate_to":
+                self._run_navigation_step(skill, step_cfg, ctx, step_timeout_s, nav_timeout_s)
+                continue
 
             nav_degraded: list[str] = []
-            # 单桌模式 navigation_enabled=false，且各步 station 相同，所以这里通常不触发。
-            if cfg.navigation_enabled and skill.station:
+            # 单桌或 pose 为 null 的原地工位不触发前置底盘移动。
+            if cfg.navigation_enabled and skill.station and self._station_is_navigable(skill.station):
                 nav_degraded = self._ensure_station(skill, ctx, nav_timeout_s)
                 if ctx.abort:
                     break
@@ -801,6 +811,91 @@ class Orchestrator:
         action = candidate if _permitted(candidate) else (default_action if _permitted(default_action) else "manual")
         diagnosis["action"] = action
         return diagnosis
+
+    def _station_is_navigable(self, station_id: str) -> bool:
+        """判断工位是否可导航；显式配置 pose: null 的原地桌面不触发前置底盘移动。"""
+        station_cfg = self.rt.cfg.stations.get(station_id)
+        if isinstance(station_cfg, dict) and "pose" in station_cfg and station_cfg["pose"] is None:
+            return False
+        return True
+
+    def _run_navigation_step(self, skill: Skill, step_cfg: dict[str, Any], ctx: Ctx,
+                             step_timeout_s: float, nav_timeout_s: float) -> None:
+        """独立纯导航步骤：先连续视觉确认机械臂与视角静止，再调用底盘导航（不下发 VLA）。"""
+        t0 = time.perf_counter()
+        ctx.current_instruction = str(step_cfg.get("instruction") or "")
+        outcome = StepOutcome(ok=True)
+        cfg = self.rt.cfg
+
+        needs_stillness = (
+            bool(step_cfg.get("stillness_check", False))
+            and bool(ctx.completion_check or ctx.completion_criteria)
+            and any(cfg.impl_for(port) == "remote" for port in ("llm", "vla", "camera"))
+        )
+        if needs_stillness:
+            if ctx.visual_history:
+                before = self._visual_frame(skill)
+                if before and before.images.get("head"):
+                    outcome.meta["_before"] = before
+            ctx.transition(TaskState.VERIFYING, reason="stillness_check", step=skill.name)
+            verdict = self._monitor_visual_completion(skill, ctx, outcome)
+            if verdict is not Verdict.PASS or ctx.abort or self.rt.stop_event.is_set():
+                if not ctx.abort:
+                    reason = "manual_stop" if self.rt.stop_event.is_set() else f"step_{verdict.value}:{skill.name}"
+                    self._abort(ctx, reason)
+                ctx.record(StepRecord(
+                    step=skill.name, station=skill.station, verdict=verdict.value,
+                    instruction=ctx.current_instruction, timeout_s=step_timeout_s,
+                    nav_timeout_s=nav_timeout_s,
+                    completion_polls=int(outcome.meta.get("completion_polls", 0)),
+                    completion_latency_ms=list(outcome.meta.get("completion_latency_ms", [])),
+                    frame_latency_ms=list(outcome.meta.get("frame_latency_ms", [])),
+                    vision_cycle_latency_ms=list(outcome.meta.get("vision_cycle_latency_ms", [])),
+                    attempts=1, degraded=[], elapsed_s=time.perf_counter() - t0,
+                    error=outcome.error or ("manual_stop" if self.rt.stop_event.is_set() else "stillness_unconfirmed"),
+                    state=ctx.state.value,
+                    attempt_verdicts=[verdict.value],
+                    vision_reason=str(outcome.meta.get("vision_reason", "") or ""),
+                ))
+                self.rt.memory.bump(skill.name, verdict.value)
+                return
+
+        if not cfg.navigation_enabled:
+            self._abort_nav_step(ctx, skill, nav_timeout_s, 0, [], "navigation_disabled",
+                                 verdict=Verdict.FAIL, reason=f"navigation_disabled:{skill.name}")
+            return
+        if not skill.station:
+            self._abort_nav_step(ctx, skill, nav_timeout_s, 0, [], "station_missing",
+                                 verdict=Verdict.FAIL, reason=f"station_missing:{skill.name}")
+            return
+
+        nav_degraded = self._ensure_station(skill, ctx, nav_timeout_s)
+        if ctx.abort:
+            if ctx.records and ctx.records[-1].step == skill.name:
+                rec = ctx.records[-1]
+                rec.instruction = ctx.current_instruction
+                rec.completion_polls = int(outcome.meta.get("completion_polls", 0))
+                rec.completion_latency_ms = list(outcome.meta.get("completion_latency_ms", []))
+                rec.frame_latency_ms = list(outcome.meta.get("frame_latency_ms", []))
+                rec.vision_cycle_latency_ms = list(outcome.meta.get("vision_cycle_latency_ms", []))
+                rec.elapsed_s = time.perf_counter() - t0
+                rec.vision_reason = str(outcome.meta.get("vision_reason", "") or "")
+            return
+
+        ctx.record(StepRecord(
+            step=skill.name, station=skill.station, verdict=Verdict.PASS.value,
+            instruction=ctx.current_instruction, timeout_s=step_timeout_s,
+            nav_timeout_s=nav_timeout_s,
+            completion_polls=int(outcome.meta.get("completion_polls", 0)),
+            completion_latency_ms=list(outcome.meta.get("completion_latency_ms", [])),
+            frame_latency_ms=list(outcome.meta.get("frame_latency_ms", [])),
+            vision_cycle_latency_ms=list(outcome.meta.get("vision_cycle_latency_ms", [])),
+            attempts=1, degraded=nav_degraded, elapsed_s=time.perf_counter() - t0,
+            error=None, state=ctx.state.value,
+            attempt_verdicts=[Verdict.PASS.value],
+            vision_reason=str(outcome.meta.get("vision_reason", "") or ""),
+        ))
+        self.rt.memory.bump(skill.name, Verdict.PASS.value)
 
     def _abort_nav_step(self, ctx: Ctx, skill: Skill, timeout_s: float, attempts: int,
                         events: list[str], error: str | None, *, verdict: Verdict,

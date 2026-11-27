@@ -56,6 +56,8 @@ def make_dynamic_runtime(injects: list[str] | None = None, *, step_timeout_s: fl
         for drink in drinks.values():
             for step in drink["steps"]:
                 step["timeout_s"] = step_timeout_s
+                if "stillness_interval_s" in step:
+                    step["stillness_interval_s"] = step_timeout_s
     cfg = Config(
         impl="mock",
         mock_latency_ms=0.0,
@@ -83,7 +85,8 @@ def make_visual_runtime(*, wait_s: float = 0.001) -> Runtime:
     from starbucks_agent.state import VlaResult
 
     rt = make_dynamic_runtime(step_timeout_s=wait_s)
-    rt.cfg.drinks["latte"]["steps"] = rt.cfg.drinks["latte"]["steps"][:3]
+    # 借用美式前 3 步（accept_order / prepare_cup / brew）作为双动作视觉夹具，不受拿铁导航联调流程影响。
+    rt.cfg.drinks["latte"]["steps"] = deepcopy(rt.cfg.drinks["americano"]["steps"][:3])
     # 视觉循环夹具默认只测一次确认，敏感步骤的双确认由专门测试显式打开。
     for step in rt.cfg.drinks["latte"]["steps"]:
         step["completion_confirmations"] = 1
@@ -146,7 +149,7 @@ class TestFlow(unittest.TestCase):
         variants = [("", 0), ("无糖", 0), ("不要加糖", 0), ("不用加糖", 0),
                     ("不要额外加糖", 0), ("也别给我再加糖", 0),
                     ("标准糖", 2), ("加糖", 2), ("三分糖", 1)]
-        for drink, (sweetness, pumps) in product(("美式", "拿铁"), variants):
+        for drink, (sweetness, pumps) in product(("美式",), variants):
             with self.subTest(drink=drink, sweetness=sweetness):
                 rt = make_dynamic_runtime()
                 summary = Orchestrator(rt).run_cup(sweetness + drink, "syrup-order")
@@ -335,7 +338,7 @@ class TestFlow(unittest.TestCase):
                     rt.cfg.instructions.pop("brew")
                 else:
                     rt.cfg.instructions["brew"] = template
-                summary = Orchestrator(rt).run_cup("拿铁", "bad-instruction")
+                summary = Orchestrator(rt).run_cup("美式", "bad-instruction")
                 self.assertFalse(summary["ok"])
                 self.assertIn(reason, summary["abort_reason"])
                 self.assertEqual(summary["steps"], [])
@@ -351,7 +354,7 @@ class TestFlow(unittest.TestCase):
 
         for method in ("status", "current_location", "go_to", "cancel"):
             setattr(rt.ports.nav.inner, method, forbidden)
-        summary = Orchestrator(rt).run_cup("大杯冰拿铁", "single-table")
+        summary = Orchestrator(rt).run_cup("大杯冰美式", "single-table")
         self.assertTrue(summary["ok"])
         self.assertEqual(summary["calls"]["nav"], 0)
         self.assertEqual(summary["steps"][0]["station"], "")
@@ -360,8 +363,9 @@ class TestFlow(unittest.TestCase):
     def test_future_station_override_can_enable_navigation(self) -> None:
         rt = make_dynamic_runtime()
         rt.cfg = replace(rt.cfg, navigation_enabled=True,
-                         stations={**rt.cfg.stations, "ice_room": {"name": "冰块间", "pose": None}})
-        ice = next(step for step in rt.cfg.drinks["latte"]["steps"] if step["id"] == "add_ice")
+                         stations={"coffee_table": {"name": "咖啡制作桌", "pose": [0.0, 0.0, 0.0]},
+                                   "ice_room": {"name": "冰块间", "pose": [1.0, 0.0, 0.0]}})
+        ice = next(step for step in rt.cfg.drinks["americano"]["steps"] if step["id"] == "add_ice")
         ice["station"] = "ice_room"
         targets = []
         go_to = rt.ports.nav.inner.go_to
@@ -371,7 +375,7 @@ class TestFlow(unittest.TestCase):
             return go_to(goal)
 
         rt.ports.nav.inner.go_to = capture_goal
-        summary = Orchestrator(rt).run_cup("冰拿铁", "expanded-scene")
+        summary = Orchestrator(rt).run_cup("冰美式", "expanded-scene")
         self.assertTrue(summary["ok"])
         self.assertEqual(targets, [("prepare_cup", "coffee_table"), ("add_ice", "ice_room"),
                                    ("seal_lid", "coffee_table")])
@@ -406,7 +410,7 @@ class TestFlow(unittest.TestCase):
             return {"completed": len(checked) > 1}
 
         rt.ports.llm.inner.verify_completion = verify
-        summary = Orchestrator(rt).run_cup("热拿铁", "remote-measure")
+        summary = Orchestrator(rt).run_cup("热美式", "remote-measure")
         self.assertTrue(summary["ok"])
         self.assertEqual(rt.memory.stats("prepare_cup"), {"pass": 1, "fail": 0, "unknown": 0})
         self.assertEqual(summary["steps"][1]["completion_polls"], 2)
@@ -458,7 +462,7 @@ class TestFlow(unittest.TestCase):
             return {"completed": completed}
 
         rt.ports.llm.inner.verify_completion = verify
-        summary = Orchestrator(rt).run_cup("热拿铁", "remote-retry-visual")
+        summary = Orchestrator(rt).run_cup("热美式", "remote-retry-visual")
         self.assertTrue(summary["ok"])
         pick = next(step for step in summary["steps"] if step["step"] == "prepare_cup")
         self.assertEqual(pick["attempts"], 2)
@@ -473,7 +477,7 @@ class TestFlow(unittest.TestCase):
     def test_dynamic_plan_controls_instruction_order(self) -> None:
         """LLM 只识别选项；执行顺序和 instruction 来自 YAML plan/config。"""
         rt = make_dynamic_runtime()
-        summary = Orchestrator(rt).run_cup("大杯冰五分糖拿铁", "instruction-1")
+        summary = Orchestrator(rt).run_cup("大杯冰五分糖美式", "instruction-1")
         self.assertTrue(summary["ok"])
         self.assertEqual(
             [(req.step, req.instruction) for req in rt.ports.vla.inner.requests],
@@ -491,6 +495,9 @@ class TestFlow(unittest.TestCase):
                     selected = dict(drink_id=drink_id, size=size, serving=serving, sweetness=sweetness)
                     recipe = resolve_recipe("", selected, cfg.recipes, cfg.drinks)
                     steps = [s["id"] for s in recipe["plan_steps"]]
+                    if drink_id == "latte":
+                        self.assertEqual(steps, ["accept_order", "prepare_cup", "navigate_to"])
+                        continue
                     expected = tabletop_actions(syrup=sweetness != "none", ice=serving in ("less", "standard", "extra"))
                     self.assertEqual(steps, ["accept_order", *expected])
                     for step in recipe["plan_steps"]:
@@ -747,7 +754,7 @@ class TestFlow(unittest.TestCase):
 
         rt.ports.llm.inner.parse_recipe = slow_parse
         with patch("starbucks_agent.engine.time.perf_counter", side_effect=lambda: clock["now"]):
-            summary = Orchestrator(rt).run_cup("拿铁", "budget-exceeded")
+            summary = Orchestrator(rt).run_cup("美式", "budget-exceeded")
         self.assertTrue(summary["ok"])
         self.assertGreater(summary["elapsed_s"], 300)
         self.assertEqual(summary["steps"][-1]["step"], "seal_lid")
@@ -1194,9 +1201,9 @@ class TestPortContract(unittest.TestCase):
         self.assertFalse(cfg.recovery_enabled)
         self.assertEqual(cfg.recipes, {})
         self.assertIsNone(cfg.scene["stations"]["coffee_table"]["pose"])
-        self.assertFalse(cfg.navigation_enabled)
-        self.assertEqual(cfg.impl_for("nav"), "mock")
-        for port in ("vla", "camera", "llm"):
+        self.assertEqual(cfg.scene["stations"]["ice_machine"]["pose"], [0.0, -0.3, 0.0])
+        self.assertTrue(cfg.navigation_enabled)
+        for port in ("nav", "vla", "camera", "llm"):
             self.assertEqual(cfg.impl_for(port), "remote")
         self.assertTrue(cfg.llm_model.strip())
         self.assertEqual(set(cfg.drinks), {"americano", "latte"})
@@ -1231,9 +1238,14 @@ class TestPortContract(unittest.TestCase):
                         "pour_coffee": 35.0,
                         "add_ice": 20.0,
                         "seal_lid": 40.0,
+                        "navigate_to": 1.0,
                     }[step["id"]]
                     self.assertEqual(step["timeout_s"], expected_timeout)
-                    expected_confirmations = 2 if step["id"] in {"brew", "add_milk", "pour_coffee"} else 1
+                    expected_confirmations = (
+                        3 if step["id"] == "navigate_to"
+                        else 2 if step["id"] in {"brew", "add_milk", "pour_coffee"}
+                        else 1
+                    )
                     self.assertEqual(step.get("completion_confirmations", 1), expected_confirmations)
                     self.assertIs(step["visual_history"], True)
                     self.assertTrue(step["completion_check"].strip())
@@ -1290,7 +1302,7 @@ class TestPortContract(unittest.TestCase):
 
         rt.ports.vla.inner.infer = running_infer
         rt.ports.llm.inner.verify_completion = Mock(return_value={"completed": True})
-        summary = Orchestrator(rt).run_cup("热拿铁", "confirmation-guard")
+        summary = Orchestrator(rt).run_cup("热美式", "confirmation-guard")
         self.assertTrue(summary["ok"])
         polls_by_step = {item["step"]: item["completion_polls"] for item in summary["steps"]}
         self.assertEqual(polls_by_step["prepare_cup"], 1)
@@ -1341,17 +1353,17 @@ class TestPortContract(unittest.TestCase):
         ]
         for order, llm_sweetness, expected in cases:
             with self.subTest(order=order, llm_sweetness=llm_sweetness):
-                parsed = {"drink_id": "latte"}
+                parsed = {"drink_id": "americano"}
                 if llm_sweetness is not None:
                     parsed["sweetness"] = llm_sweetness
-                recipe = resolve_recipe(order, parsed, cfg.recipes, cfg.drinks)
+                recipe = resolve_recipe(order.replace("拿铁", "美式"), parsed, cfg.recipes, cfg.drinks)
                 self.assertEqual(recipe["sweetness"], expected)
                 self.assertEqual([s["id"] for s in recipe["plan_steps"]],
                                  ["accept_order", *tabletop_actions(syrup=expected != "none")])
 
     def test_dynamic_iced_large_sweet_latte_plan(self) -> None:
         rt = make_dynamic_runtime()
-        summary = Orchestrator(rt).run_cup("大杯冰五分糖拿铁", "dynamic-latte")
+        summary = Orchestrator(rt).run_cup("大杯冰五分糖美式", "dynamic-americano-iced")
         self.assertTrue(summary["ok"])
         names = [step["step"] for step in summary["steps"]]
         self.assertIn("add_ice", names)
@@ -1391,7 +1403,7 @@ class TestPortContract(unittest.TestCase):
     def test_remote_vla_receives_both_drinks_rendered_instructions(self) -> None:
         from starbucks_agent.clients import VlaRemote
 
-        for drink, sweetness in product(("美式", "拿铁"), ("", "标准糖")):
+        for drink, sweetness in product(("美式",), ("", "标准糖")):
             with self.subTest(drink=drink, sweetness=sweetness):
                 rt = make_dynamic_runtime(step_timeout_s=0.001)
                 rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
@@ -1928,11 +1940,11 @@ class TestNavigationContract(unittest.TestCase):
         from starbucks_agent.mock import FaultPlan, MockPlant, NavMock
         from starbucks_agent.state import NavRelativeMove
 
-        with patch.dict("os.environ", {"COFFEE_NAVIGATION_ENABLED": "true"}):
-            self.assertTrue(Config.from_env().navigation_enabled)
+        with patch.dict("os.environ", {"COFFEE_NAVIGATION_ENABLED": "false"}):
+            self.assertFalse(Config.from_env().navigation_enabled)
         prod = Config.from_env()
-        self.assertFalse(prod.navigation_enabled)
-        self.assertEqual(prod.impl_for("nav"), "mock")
+        self.assertTrue(prod.navigation_enabled)
+        self.assertEqual(prod.impl_for("nav"), "remote")
 
         plant = MockPlant()
         nav = NavMock(plant, FaultPlan(), latency_ms=0.0)
@@ -1960,7 +1972,7 @@ class TestNavigationContract(unittest.TestCase):
                 "handoff": {"name": "出杯区", "pose": [0.6, 0.4, 0.0]},
             },
         )
-        rt.cfg.drinks["latte"]["steps"][-1]["station"] = "handoff"
+        rt.cfg.drinks["americano"]["steps"][-1]["station"] = "handoff"
         rt.ports.plant.station = ""
         first_call = {"done": False}
         orig_loc = rt.ports.nav.inner.current_location
@@ -1974,7 +1986,7 @@ class TestNavigationContract(unittest.TestCase):
         rt.ports.nav.inner.current_location = initial_unlabeled
         phases: list[str] = []
         summary = Orchestrator(rt, on_progress=lambda snap: phases.append(snap["phase"])).run_cup(
-            "热拿铁", "unlabeled-start"
+            "热美式", "unlabeled-start"
         )
         self.assertTrue(summary["ok"], summary.get("abort_reason"))
         self.assertEqual(
@@ -1992,6 +2004,7 @@ class TestNavigationContract(unittest.TestCase):
             navigation_enabled=True,
             recovery_enabled=False,
             nav_timeout_s=2.0,
+            stations={**rt.cfg.stations, "coffee_table": {"name": "咖啡制作桌", "pose": [0.0, 0.0, 0.0]}},
         )
         entered = threading.Event()
         release = threading.Event()
@@ -2006,7 +2019,7 @@ class TestNavigationContract(unittest.TestCase):
         rt.ports.nav.inner.go_to = slow_go_to
         summaries: list[dict] = []
         worker = threading.Thread(
-            target=lambda: summaries.append(Orchestrator(rt).run_cup("热拿铁", "nav-stop")),
+            target=lambda: summaries.append(Orchestrator(rt).run_cup("热美式", "nav-stop")),
             daemon=True,
         )
         worker.start()
@@ -2209,6 +2222,98 @@ class TestNavigationContract(unittest.TestCase):
             h_off = make_get("/api/camera/image.jpg?camera=torso")
             h_off.do_GET()
             self.assertEqual(h_off._json.call_args.args[0], 503)
+
+    def test_latte_three_step_stillness_gate_before_navigating_to_ice_machine(self) -> None:
+        from starbucks_agent.state import VlaResult
+
+        rt = make_dynamic_runtime(step_timeout_s=0.001)
+        rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
+
+        def running_infer(req):
+            rt.ports.vla.inner.requests.append(req)
+            return VlaResult(ok=True, request_id=req.request_id, meta={"task_status": "running"})
+
+        # prepare_cup: 1 次通过；navigate_to 静止确认：先通过 1 次、检测到移动打断清零、再连续 3 次静止通过！
+        nav_verdicts = iter([True, False, True, True, True])
+        events: list[tuple[str, str]] = []
+
+        def verify(payload):
+            step = payload["step"]
+            if step == "prepare_cup":
+                events.append(("verify", step))
+                return {"completed": True}
+            ok = next(nav_verdicts)
+            events.append(("stillness", f"{step}:{ok}"))
+            return {"completed": ok}
+
+        orig_go_to = rt.ports.nav.inner.go_to
+
+        def track_go_to(goal):
+            events.append(("go_to", f"{goal.step}:{goal.station}"))
+            self.assertEqual(goal.metadata.get("name"), "制冰机")
+            self.assertEqual(goal.metadata.get("pose"), [0.0, -0.3, 0.0])
+            return orig_go_to(goal)
+
+        rt.ports.vla.inner.infer = running_infer
+        rt.ports.llm.inner.verify_completion = verify
+        rt.ports.nav.inner.go_to = track_go_to
+
+        summary = Orchestrator(rt).run_cup("拿铁", "latte-nav-gate")
+        self.assertTrue(summary["ok"], summary.get("abort_reason"))
+        self.assertEqual([s["step"] for s in summary["steps"]], ["accept_order", "prepare_cup", "navigate_to"])
+        self.assertEqual([r.step for r in rt.ports.vla.inner.requests], ["prepare_cup"])
+        self.assertEqual(summary["steps"][2]["station"], "ice_machine")
+        self.assertEqual(summary["steps"][2]["completion_polls"], 5)
+        self.assertEqual(events, [
+            ("verify", "prepare_cup"),
+            ("stillness", "navigate_to:True"),
+            ("stillness", "navigate_to:False"),
+            ("stillness", "navigate_to:True"),
+            ("stillness", "navigate_to:True"),
+            ("stillness", "navigate_to:True"),
+            ("go_to", "navigate_to:ice_machine"),
+        ])
+
+    def test_manual_stop_during_stillness_check_never_moves_chassis(self) -> None:
+        from starbucks_agent.state import VlaResult
+
+        rt = make_dynamic_runtime(step_timeout_s=0.001)
+        rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
+        rt.ports.vla.inner.infer = lambda req: VlaResult(ok=True, request_id=req.request_id, meta={"task_status": "running"})
+
+        def stop_on_stillness(payload):
+            if payload["step"] == "navigate_to":
+                rt.stop_event.set()
+                return {"completed": False}
+            return {"completed": True}
+
+        rt.ports.llm.inner.verify_completion = stop_on_stillness
+        rt.ports.nav.inner.go_to = Mock(side_effect=AssertionError("must not navigate after manual stop"))
+        summary = Orchestrator(rt).run_cup("拿铁", "stillness-stop")
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "manual_stop")
+        rt.ports.nav.inner.go_to.assert_not_called()
+
+    def test_check_teleop_accepts_ready_navigation_service(self) -> None:
+        cfg = replace(
+            Config(), impl="remote", navigation_enabled=True, camera_views=("head",),
+            llm_api_key="test", drinks={"latte": {}},
+        )
+        stamps = [1, 2]
+
+        def fake_get(url, timeout):
+            if url.endswith("/status") and "8002" in url:
+                body = {"state": "ready"}
+            elif url.endswith("/status"):
+                body = {"state": "idle"}
+            else:
+                body = {"observation": {"images": {"head": "data:image/jpeg;base64,/9j/2Q=="},
+                                        "timestamp_ms": stamps.pop(0)}}
+            return io.BytesIO(json.dumps(body).encode())
+
+        with patch("starbucks_agent.clients.open_robot_url", side_effect=fake_get), patch("time.sleep"), \
+                redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            self.assertTrue(check_teleop(cfg))
 
 
 if __name__ == "__main__":

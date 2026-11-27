@@ -182,16 +182,21 @@ def parse_local_recipe(text: str, catalog: dict[str, dict[str, Any]] | None = No
     return dict(entry) if entry is not None else None
 
 
-def render_instruction(step: str, cfg: Config, recipe: dict[str, Any], override: str = "") -> str:
+def render_instruction(step: str, cfg: Config, recipe: dict[str, Any], override: str = "",
+                       *, station: str = "") -> str:
     """按饮品覆盖或全局模板渲染；缺失和无效模板在执行前报错。"""
     if step == "accept_order":
         return ""
     template = override or cfg.instructions.get(step, "")
     if not isinstance(template, str) or not template.strip():
         raise ValueError(f"missing_instruction:{step}")
+    station_cfg = cfg.stations.get(station, {}) if station else {}
+    station_name = str(station_cfg.get("name", station)) if isinstance(station_cfg, dict) else station
     values = {
         **recipe,
         "drink": recipe.get("name", "coffee"),
+        "station": station,
+        "station_name": station_name or station or "目标",
         "pumps": int(recipe.get("pumps", 2)),
         "cubes": int(recipe.get("cubes", 4)),
         "grams": f"{float(recipe.get('grams', 18.0)):g}",
@@ -269,9 +274,13 @@ class Skill:
             ok = bool(ctx.recipe.get("name"))
             return StepOutcome(ok=ok, meta={"measure": {"recipe_ok": ok}},
                                error=None if ok else "recipe_missing")
+        if self.name == "navigate_to":
+            return StepOutcome(ok=True, meta={"measure": {"arrived": True}, "nav_only": True})
         if self.name == "add_ice" and int(ctx.recipe.get("cubes", self.minimum)) <= 0:
             return StepOutcome(ok=True, meta={"measure": {"ice_skipped": True, "ice_cubes": 0}})
-        instruction = ctx.instruction_override or render_instruction(self.name, rt.cfg, ctx.recipe)
+        instruction = ctx.instruction_override or render_instruction(
+            self.name, rt.cfg, ctx.recipe, station=self.station
+        )
         return _vla_step(ctx, rt, self.name, instruction)
 
     def oracle(self, out: StepOutcome, ctx: Ctx) -> Verdict:
@@ -343,6 +352,7 @@ SKILLS = {skill.name: skill for skill in (
     Skill("pour_coffee", "coffee_poured", irreversible=True),
     Skill("add_ice", "ice_cubes", "cubes", 4),
     Skill("seal_lid", "lid_ok", irreversible=True),
+    Skill("navigate_to", "arrived", fallback="none"),
     Skill("package", "packaged", fallback="none"),
     Skill("deliver", "delivered", fallback="none"),
 )}

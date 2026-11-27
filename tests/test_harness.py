@@ -163,6 +163,18 @@ class TestStub(unittest.TestCase):
         self.assertEqual(status["history"][0]["end_reason"], "cancelled")
         self.assertNotIn("completed", status["history"][0])
 
+    def test_vla_stub_root_returns_json_status_without_html(self) -> None:
+        from services.vla_stub.vla_stub import Handler as StubHandler
+
+        h = StubHandler.__new__(StubHandler)
+        h.path = "/"
+        h._json = Mock()
+        h.do_GET()
+        code, body = h._json.call_args.args
+        self.assertEqual(code, 200)
+        self.assertEqual(body["service"], "starbucks-vla-stub")
+        self.assertIn("state", body)
+
 
 class TestFlow(unittest.TestCase):
     def test_only_explicit_extra_sugar_dispatches_a_separate_syrup_step(self):
@@ -1822,7 +1834,7 @@ class TeleopStartupTest(unittest.TestCase):
                 names = [call.args[0] for call in ensure.call_args_list]
                 self.assertEqual(names, ["lan", "wifi"] if online else ["lan"])
                 for name, ip in hosts.items():
-                    for port in (workstation.PORT, workstation.PREVIEW_PORT, 8001):
+                    for port in (workstation.PORT, workstation.PREVIEW_PORT):
                         self.assertEqual(f"http://{ip}:{port}/" in output.getvalue(), name in names)
 
     def test_exit_signal_respects_order_lock(self):
@@ -2333,6 +2345,50 @@ class TestNavigationContract(unittest.TestCase):
                     h_busy = make_handler(locked_path, locked_body)
                     h_busy.do_POST()
                     self.assertEqual(h_busy._json.call_args.args[0], 409)
+
+    def test_camera_image_proxy_supports_head_torso_and_rejects_invalid_view(self) -> None:
+        class FakeResp(io.BytesIO):
+            headers = {"Content-Type": "image/jpeg"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def make_get(path: str):
+            h = Handler.__new__(Handler)
+            h.path = path
+            h.headers = {}
+            h.wfile = io.BytesIO()
+            h._json = Mock()
+            h.send_response = Mock()
+            h.send_header = Mock()
+            h.end_headers = Mock()
+            return h
+
+        seen_urls: list[str] = []
+
+        def fake_open(url, timeout=None):
+            seen_urls.append(str(url))
+            return FakeResp(b"\xff\xd8\xff\xd9")
+
+        with patch("starbucks_agent.clients.open_robot_url", side_effect=fake_open):
+            for view in ("head", "torso"):
+                h = make_get(f"/api/camera/image.jpg?camera={view}&t=123")
+                h.do_GET()
+                h.send_response.assert_called_once_with(200)
+                self.assertEqual(h.wfile.getvalue(), b"\xff\xd8\xff\xd9")
+                self.assertTrue(seen_urls[-1].endswith(f"/image.jpg?camera={view}"))
+
+            h_bad = make_get("/api/camera/image.jpg?camera=evil")
+            h_bad.do_GET()
+            self.assertEqual(h_bad._json.call_args.args[0], 400)
+
+        with patch("starbucks_agent.clients.open_robot_url", side_effect=OSError("offline")):
+            h_off = make_get("/api/camera/image.jpg?camera=torso")
+            h_off.do_GET()
+            self.assertEqual(h_off._json.call_args.args[0], 503)
 
 
 if __name__ == "__main__":

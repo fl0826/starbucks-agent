@@ -10,7 +10,6 @@ import time
 import uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any
 
 
@@ -158,13 +157,12 @@ class Handler(BaseHTTPRequestHandler):
         return value if isinstance(value, dict) else {}
 
     def do_GET(self) -> None:
-        """查状态，或返回给遥操员看的指令页面。"""
+        """纯 JSON 状态接口（独立遥操页面已收口至主控制台 18765）。"""
         if self.path == "/status":
             self._json(200, STORE.status())
             return
         if self.path in {"/", "/index.html"}:
-            raw = Path(__file__).with_name("index.html").read_bytes()
-            self._send(200, "text/html; charset=utf-8", raw)
+            self._json(200, {"service": "starbucks-vla-stub", **STORE.status()})
             return
         self._json(404, {"ok": False, "error": "not_found"})
 

@@ -52,11 +52,12 @@
     @keyframes pulse{0%,100%{opacity:1}50%{opacity:.32}}
 
     /* 主容器与卡片 */
-    .wrap{padding-block:24px 40px;flex:1}
-    .order-grid{display:grid;grid-template-columns:minmax(380px,43%) minmax(0,57%);gap:24px;align-items:stretch}
+    .wrap{padding-block:20px 32px;flex:1}
+    .order-grid{display:grid;grid-template-columns:minmax(430px,49%) minmax(0,51%);gap:20px;align-items:stretch}
+    .order-left{display:flex;flex-direction:column;gap:18px;min-width:0}
     .nav-grid{display:grid;grid-template-columns:minmax(0,61%) minmax(360px,39%);gap:22px;align-items:start}
     .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);min-width:0}
-    .pad{padding:24px}
+    .pad{padding:22px}
     .order-card{display:flex;flex-direction:column}
     .order-card form{flex:1;display:flex;flex-direction:column}
     h2{margin:0;font-size:18px;font-weight:800;letter-spacing:-.01em}h3{margin:0;font-size:14px;font-weight:750}p{margin:0}
@@ -75,27 +76,35 @@
     .seg button{border:0;border-radius:7px;padding:5px 12px;background:transparent;color:var(--muted);font-size:12px;font-weight:700;transition:.14s}
     .seg button[aria-pressed=true],.seg button[aria-selected=true]{background:#fff;color:var(--blue);box-shadow:0 2px 6px rgba(15,23,42,.08)}
 
-    /* 点单页：清爽翡翠青 + 暖琥珀金 + 紧凑控件 + 待命流程预览 */
-    .menu-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:18px 0 20px}
-    .drink-card{position:relative;display:flex;flex-direction:column;align-items:center;gap:7px;padding:20px 14px;border-radius:16px;border:1.5px solid var(--line);background:linear-gradient(180deg,#ffffff,#fafcfe);transition:.16s}
-    .drink-card:hover{border-color:var(--brand2);transform:translateY(-1px);box-shadow:0 8px 18px rgba(11,122,92,.08)}
-    .drink-card[aria-pressed=true]{background:linear-gradient(180deg,#ecfdf5,#f7fefb);border-color:var(--brand);box-shadow:0 6px 18px rgba(11,122,92,.12)}
-    .drink-card strong{font-size:16px;font-weight:800}.drink-card .check{position:absolute;top:11px;left:11px;width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line2);background:#fff;display:grid;place-items:center;font-size:12px;color:transparent;transition:.15s}
+    /* 点单页：49/51 可扩展多饮品 + 大画幅双视角相机 + 进度对照 */
+    .menu-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:10px;margin:12px 0 12px}
+    .drink-card{position:relative;display:flex;flex-direction:row;align-items:center;gap:10px;padding:10px 13px;border-radius:13px;border:1.5px solid var(--line);background:linear-gradient(180deg,#ffffff,#fafcfe);text-align:left;transition:.16s}
+    .drink-card:hover{border-color:var(--brand2);transform:translateY(-1px);box-shadow:0 6px 14px rgba(11,122,92,.08)}
+    .drink-card[aria-pressed=true]{background:linear-gradient(180deg,#ecfdf5,#f7fefb);border-color:var(--brand);box-shadow:0 4px 14px rgba(11,122,92,.12)}
+    .drink-card strong{font-size:15px;font-weight:800;display:block;line-height:1.2}
+    .drink-card .check{margin-left:auto;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--line2);background:#fff;display:grid;place-items:center;font-size:11px;color:transparent;flex:none;transition:.15s}
     .drink-card[aria-pressed=true] .check{background:var(--brand);border-color:var(--brand);color:#fff}
-    .opt-row{display:grid;grid-template-columns:82px 1fr;align-items:center;gap:12px;margin-top:14px}
-    .opt-row .opt-lbl{font-size:13px;font-weight:700;color:var(--ink2)}
-    .chips{display:flex;flex-wrap:wrap;gap:7px}
-    .chip{border:1px solid var(--line2);background:#fff;color:var(--ink2);border-radius:999px;padding:6px 14px;font-size:12px;font-weight:650;transition:.14s}
+    .opt-pair{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:10px}
+    .opt-inline{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .opt-row{display:grid;grid-template-columns:64px 1fr;align-items:center;gap:10px;margin-top:10px}
+    .opt-lbl{font-size:12.5px;font-weight:750;color:var(--ink2);white-space:nowrap}
+    .chips{display:flex;flex-wrap:wrap;gap:6px}
+    .chip{border:1px solid var(--line2);background:#fff;color:var(--ink2);border-radius:999px;padding:5px 12px;font-size:12px;font-weight:650;transition:.14s}
     .chip:hover{border-color:var(--brand);color:var(--brand)}
     .chip[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:0 3px 8px rgba(11,122,92,.22)}
-    /* 修复杯数控件被拉宽：固定紧凑胶囊 */
     .qty{display:inline-flex;align-items:center;justify-self:start;width:fit-content;border:1px solid var(--line2);border-radius:999px;overflow:hidden;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.04)}
-    .qty button{width:38px;height:36px;border:0;background:var(--soft);color:var(--brand);font-size:17px;font-weight:800;transition:.12s}.qty button:hover:enabled{background:var(--brand-soft)}
-    .qty input{width:50px;min-height:36px;border:0;text-align:center;font-weight:800;font-size:14px;padding:0;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}
-    .order-cta-box{margin-top:auto;padding-top:20px}
-    .preview-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:12px;background:var(--soft);border:1px solid var(--line);margin-bottom:14px}
-    .preview-bar strong{font-size:14px;color:var(--ink)}
-    .meta-strip{margin-top:14px;padding-top:12px;border-top:1px dashed var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+    .qty button{width:34px;height:34px;border:0;background:var(--soft);color:var(--brand);font-size:16px;font-weight:800;transition:.12s}.qty button:hover:enabled{background:var(--brand-soft)}
+    .qty input{width:42px;min-height:34px;border:0;text-align:center;font-weight:800;font-size:13.5px;padding:0;appearance:textfield;-moz-appearance:textfield}.qty input::-webkit-inner-spin-button{appearance:none}
+    .order-cta-inline{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)}
+    .order-meta-foot{margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+
+    /* 实时双视角相机监控卡片 */
+    .cam-card{padding:16px 18px;display:flex;flex-direction:column;flex:1}
+    .cam-stage{position:relative;aspect-ratio:16/9;width:100%;border-radius:13px;overflow:hidden;background:linear-gradient(135deg,#0f172a,#1e293b);border:1px solid var(--line);margin-top:12px;display:grid;place-items:center}
+    .cam-stage img{width:100%;height:100%;object-fit:cover;display:block}
+    .cam-empty{text-align:center;padding:20px;color:#cbd5e1;font-size:13px;line-height:1.6}
+    .cam-hud{position:absolute;left:10px;bottom:10px;padding:4px 9px;border-radius:8px;background:rgba(15,23,42,.74);color:#f8fafc;font-size:11px;font-weight:700;backdrop-filter:blur(6px);pointer-events:none}
+    .cam-modal-box{width:min(1160px,94vw);background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;box-shadow:0 24px 64px rgba(15,23,42,.38)}
 
     .hero{position:relative;overflow:hidden;display:flex;align-items:center;gap:20px;padding:22px 24px;border-radius:16px;background:linear-gradient(135deg,#065f46 0%,#0b7a5c 52%,#0f766e 100%);color:#fff;box-shadow:0 10px 26px rgba(6,95,70,.22)}
     .hero:after{content:"";position:absolute;right:-40px;top:-40px;width:190px;height:190px;border-radius:50%;background:radial-gradient(circle,rgba(251,191,36,.22),transparent 70%);pointer-events:none}
@@ -223,48 +232,73 @@
     </div>
   </div></header>
 
-  <!-- ==================== 页面 1：点单制作 ==================== -->
+  <!-- ==================== 页面 1：点单制作（49/51 大画幅双视角相机 + 进度对照） ==================== -->
   <main class="wrap" id="orderPage">
     <div class="order-grid" id="layout">
-      <section class="card pad order-card" aria-labelledby="orderTitle">
-        <div class="row-between">
-          <h2 id="orderTitle">选择饮品</h2>
-          <div class="seg" role="group" aria-label="下单方式">
-            <button id="menuMode" type="button" aria-pressed="true">选菜单</button>
-            <button id="textMode" type="button" aria-pressed="false">自定义文本</button>
+      <div class="order-left">
+        <section class="card order-card" style="padding:18px 20px" aria-labelledby="orderTitle">
+          <div class="row-between">
+            <h2 id="orderTitle">选择饮品</h2>
+            <div class="seg" role="group" aria-label="下单方式">
+              <button id="menuMode" type="button" aria-pressed="true">选菜单</button>
+              <button id="textMode" type="button" aria-pressed="false">自定义文本</button>
+            </div>
           </div>
-        </div>
-        <form id="orderForm">
-          <div class="menu-grid" id="menuGrid" role="group" aria-label="饮品"></div>
-          <div id="customFields" style="margin:18px 0" hidden>
-            <input id="customOrder" type="text" placeholder="例如：大杯少冰七分糖拿铁" disabled>
-          </div>
-          <div id="specRows">
-            <div class="opt-row spec"><span class="opt-lbl">杯型</span><div class="chips" id="chips_size"></div></div>
-            <div class="opt-row spec"><span class="opt-lbl">冷热 / 冰量</span><div class="chips" id="chips_serving"></div></div>
-            <div class="opt-row spec"><span class="opt-lbl">额外加糖</span><div class="chips" id="chips_sweetness"></div></div>
-            <div class="opt-row">
-              <span class="opt-lbl">杯数</span>
-              <div class="qty">
-                <button type="button" id="minusCup" aria-label="减少">−</button>
-                <input id="cups" class="num" type="number" min="1" max="20" step="1" value="1" required>
-                <button type="button" id="plusCup" aria-label="增加">+</button>
+          <form id="orderForm">
+            <div class="menu-grid" id="menuGrid" role="group" aria-label="饮品"></div>
+            <div id="customFields" style="margin:12px 0" hidden>
+              <input id="customOrder" type="text" placeholder="例如：大杯少冰七分糖拿铁" disabled>
+            </div>
+            <div id="specRows">
+              <div class="opt-pair spec">
+                <div class="opt-inline"><span class="opt-lbl">杯型</span><div class="chips" id="chips_size"></div></div>
+                <div class="opt-inline"><span class="opt-lbl">加冰</span><div class="chips" id="chips_serving"></div></div>
+              </div>
+              <div class="opt-row spec"><span class="opt-lbl">额外加糖</span><div class="chips" id="chips_sweetness"></div></div>
+            </div>
+            <div class="order-cta-inline">
+              <div class="row" style="gap:8px">
+                <span class="opt-lbl">杯数</span>
+                <div class="qty">
+                  <button type="button" id="minusCup" aria-label="减少">−</button>
+                  <input id="cups" class="num" type="number" min="1" max="20" step="1" value="1" required>
+                  <button type="button" id="plusCup" aria-label="增加">+</button>
+                </div>
+              </div>
+              <div class="row" style="gap:10px;flex-wrap:wrap;margin-left:auto">
+                <strong id="orderSummary" style="font-size:13.5px">正在读取饮品菜单…</strong>
+                <button class="btn primary" id="run" type="submit" style="padding:9px 18px;font-weight:750" disabled>提交制作 →</button>
               </div>
             </div>
-          </div>
-          <div class="order-cta-box">
-            <div class="preview-bar">
-              <strong id="orderSummary">正在读取饮品菜单…</strong>
-              <span class="badge ok num" id="estStepsBadge">6 步流程</span>
-            </div>
-            <button class="btn primary full" id="run" type="submit" disabled>提交制作 →</button>
-            <div class="meta-strip">
+            <div class="order-meta-foot">
               <span class="muted" id="status">等待连接</span>
-              <span class="muted">视觉多模态自动验收 · 全程可随时停止</span>
+              <span class="badge ok num" id="estStepsBadge" style="padding:3px 9px;font-size:11.5px">6 步流程</span>
+            </div>
+          </form>
+        </section>
+
+        <section class="card cam-card" aria-label="实时相机监控">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div class="row" style="gap:8px">
+              <h3 style="font-size:15px">实时相机</h3>
+              <span class="badge" id="camBadge"><span class="dot" id="camDot"></span> <span id="camStateTxt">连接中</span></span>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <div class="seg" id="camViewSeg" role="group" aria-label="相机视角">
+                <button type="button" data-view="head" aria-pressed="true">头部 head</button>
+                <button type="button" data-view="torso" aria-pressed="false">腰部 torso</button>
+              </div>
+              <button type="button" class="btn sm" id="camPause">暂停</button>
+              <button type="button" class="btn sm soft-blue" id="camFullBtn">⛶ 全屏</button>
             </div>
           </div>
-        </form>
-      </section>
+          <div class="cam-stage">
+            <img id="camImg" alt="机器人实时相机画面" hidden>
+            <div class="cam-empty" id="camEmpty">正在读取 head 实时画面…</div>
+            <div class="cam-hud num" id="camHud" hidden>head</div>
+          </div>
+        </section>
+      </div>
 
       <section class="card pad order-card monitor" aria-labelledby="monitorTitle">
         <div class="row-between" style="margin-bottom:14px">
@@ -482,6 +516,31 @@
     </div>
   </main>
 
+  <!-- 实时相机全屏放大弹窗 -->
+  <div class="modal-mask" id="camModalMask" hidden role="dialog" aria-modal="true" aria-label="实时相机全屏放大">
+    <div class="cam-modal-box">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px">
+        <div class="row" style="gap:8px">
+          <h3 style="font-size:16px">实时相机全屏监控</h3>
+          <span class="badge" id="camModalBadge">连接中</span>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <div class="seg" id="camModalSeg" role="group" aria-label="全屏相机视角">
+            <button type="button" data-view="head" aria-pressed="true">头部 head</button>
+            <button type="button" data-view="torso" aria-pressed="false">腰部 torso</button>
+          </div>
+          <button type="button" class="btn sm" id="camModalPause">暂停</button>
+          <button type="button" class="btn sm" id="camModalClose">关闭 [ESC]</button>
+        </div>
+      </div>
+      <div class="cam-stage" style="margin-top:12px">
+        <img id="camModalImg" alt="机器人实时相机全屏画面" hidden>
+        <div class="cam-empty" id="camModalEmpty">正在读取实时画面…</div>
+        <div class="cam-hud num" id="camModalHud" hidden>head</div>
+      </div>
+    </div>
+  </div>
+
   <!-- 导航出发二次确认弹窗（防止误触） -->
   <div class="modal-mask" id="navConfirmMask" hidden role="dialog" aria-modal="true" aria-labelledby="ncTitle">
     <div class="modal-box">
@@ -532,8 +591,8 @@
 
   function stepName(s) { return stepNames[s] || s || '—'; }
   function drinkSvg(id) {
-    if (id === 'latte') return '<svg width="48" height="48" viewBox="0 0 48 48"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M10 18h24v8a12 12 0 0 1-24 0v-8Z" fill="#fff" stroke="#0f172a" stroke-width="2"/><path d="M34 20h3a4 4 0 0 1 0 8h-3" fill="none" stroke="#0f172a" stroke-width="2"/><ellipse cx="22" cy="18" rx="12" ry="5" fill="#d97706" stroke="#0f172a" stroke-width="1.8"/><path d="M22 14.3c2.1 1.8 3 3.1 3 4.4a3 3 0 1 1-6 0c0-1.3 1-2.6 3-4.4Z" fill="#fffbeb"/></svg>';
-    return '<svg width="48" height="48" viewBox="0 0 48 48"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M11 17h22l-2 15a4 4 0 0 1-4 3.5H17a4 4 0 0 1-4-3.5l-2-15Z" fill="#fff" stroke="#0f172a" stroke-width="2"/><path d="M13 21h18l-1.4 10a2.5 2.5 0 0 1-2.5 2.2h-10.2a2.5 2.5 0 0 1-2.5-2.2L13 21Z" fill="#5c3317"/><ellipse cx="22" cy="21" rx="9" ry="2.6" fill="#b45309"/></svg>';
+    if (id === 'latte') return '<svg width="36" height="36" viewBox="0 0 48 48" style="flex:none"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M10 18h24v8a12 12 0 0 1-24 0v-8Z" fill="#fff" stroke="#0f172a" stroke-width="2.2"/><path d="M34 20h3a4 4 0 0 1 0 8h-3" fill="none" stroke="#0f172a" stroke-width="2.2"/><ellipse cx="22" cy="18" rx="12" ry="5" fill="#d97706" stroke="#0f172a" stroke-width="2"/><path d="M22 14.3c2.1 1.8 3 3.1 3 4.4a3 3 0 1 1-6 0c0-1.3 1-2.6 3-4.4Z" fill="#fffbeb"/></svg>';
+    return '<svg width="36" height="36" viewBox="0 0 48 48" style="flex:none"><ellipse cx="24" cy="37" rx="16" ry="5" fill="#d1fae5"/><path d="M11 17h22l-2 15a4 4 0 0 1-4 3.5H17a4 4 0 0 1-4-3.5l-2-15Z" fill="#fff" stroke="#0f172a" stroke-width="2.2"/><path d="M13 21h18l-1.4 10a2.5 2.5 0 0 1-2.5 2.2h-10.2a2.5 2.5 0 0 1-2.5-2.2L13 21Z" fill="#5c3317"/><ellipse cx="22" cy="21" rx="9" ry="2.6" fill="#b45309"/></svg>';
   }
   function predictedSteps() {
     const list = ['accept_order', 'prepare_cup', 'brew'];
@@ -816,6 +875,91 @@
   const w2s = (wx, wy) => [SVG_W / 2 - (wy - view.cy) * view.ppm, SVG_H / 2 - (wx - view.cx) * view.ppm];
   const s2w = (sx, sy) => [view.cx - (sy - SVG_H / 2) / view.ppm, view.cy - (sx - SVG_W / 2) / view.ppm];
 
+  // ==================== 实时双视角相机监控（head / torso · 自动节能） ====================
+  let camView = 'head', camPaused = false, camGen = 0, camTimer = null, camObjectUrl = null;
+  let camStamps = [];
+  const camViewName = v => v === 'torso' ? '腰部 torso' : '头部 head';
+  function setCamStatus(state, text, hudText='') {
+    const cls = state === 'ok' ? 'ok' : state === 'warn' ? 'warn' : 'fail';
+    $('camBadge').className = 'badge ' + cls;
+    $('camDot').className = 'dot ' + (state === 'ok' ? 'ok' : state === 'warn' ? '' : 'fail');
+    $('camStateTxt').textContent = text;
+    $('camModalBadge').className = 'badge ' + cls;
+    $('camModalBadge').textContent = text;
+    if (hudText) {
+      $('camHud').textContent = hudText; $('camHud').hidden = false;
+      $('camModalHud').textContent = hudText; $('camModalHud').hidden = false;
+    }
+  }
+  function showCamEmpty(msg) {
+    $('camImg').hidden = true; $('camEmpty').hidden = false; $('camEmpty').textContent = msg; $('camHud').hidden = true;
+    $('camModalImg').hidden = true; $('camModalEmpty').hidden = false; $('camModalEmpty').textContent = msg; $('camModalHud').hidden = true;
+  }
+  function syncCamControls() {
+    document.querySelectorAll('#camViewSeg button,#camModalSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === camView)));
+    const pTxt = camPaused ? '继续' : '暂停';
+    $('camPause').textContent = pTxt;
+    $('camModalPause').textContent = pTxt;
+  }
+  function stopCamLoop() {
+    ++camGen;
+    if (camTimer) { clearTimeout(camTimer); camTimer = null; }
+  }
+  function shouldRunCam() {
+    return !camPaused && !document.hidden && (activeMainTab === 'order' || !$('camModalMask').hidden);
+  }
+  function startCamLoop(resetFrame=false) {
+    stopCamLoop();
+    syncCamControls();
+    if (camPaused) { setCamStatus('warn', '已暂停'); return; }
+    if (!shouldRunCam()) return;
+    if (resetFrame) showCamEmpty(`正在读取 ${camViewName(camView)} 画面…`);
+    const gen = ++camGen;
+    pollCamera(gen);
+  }
+  async function pollCamera(gen) {
+    if (gen !== camGen || !shouldRunCam()) return;
+    const t0 = performance.now();
+    try {
+      const res = await fetch(`/api/camera/image.jpg?camera=${encodeURIComponent(camView)}&t=${Date.now()}`, {cache:'no-store', signal:AbortSignal.timeout(3500)});
+      if (gen !== camGen) return;
+      if (!res.ok) throw new Error(res.status === 503 ? `${camViewName(camView)} 暂无画面` : `HTTP ${res.status}`);
+      const blob = await res.blob();
+      if (gen !== camGen) return;
+      const url = URL.createObjectURL(blob);
+      if (camObjectUrl) URL.revokeObjectURL(camObjectUrl);
+      camObjectUrl = url;
+      $('camImg').src = url; $('camImg').hidden = false; $('camEmpty').hidden = true;
+      $('camModalImg').src = url; $('camModalImg').hidden = false; $('camModalEmpty').hidden = true;
+      const now = performance.now(), ms = Math.round(now - t0);
+      camStamps.push(now);
+      camStamps = camStamps.filter(ts => now - ts <= 1500);
+      const fps = camStamps.length >= 2 ? Math.max(1, Math.round((camStamps.length - 1) * 1000 / Math.max(1, now - camStamps[0]))) : 1;
+      setCamStatus('ok', `LIVE · ${fps} fps`, `${camView} · 延迟 ${ms}ms`);
+      camTimer = setTimeout(() => pollCamera(gen), 65);
+    } catch (e) {
+      if (gen !== camGen) return;
+      camStamps = [];
+      setCamStatus('fail', '无画面');
+      showCamEmpty(e.name === 'TimeoutError' ? `${camViewName(camView)} 取帧超时，正在重试…` : `${e.message}（若刚开启腰部视角请确认 Orin 桥接已启动）`);
+      camTimer = setTimeout(() => pollCamera(gen), 1500);
+    }
+  }
+  document.querySelectorAll('#camViewSeg button,#camModalSeg button').forEach(b => b.onclick = () => {
+    if (camView === b.dataset.view) return;
+    camView = b.dataset.view;
+    camStamps = [];
+    startCamLoop(true);
+  });
+  const toggleCamPause = () => { camPaused = !camPaused; startCamLoop(false); };
+  $('camPause').onclick = $('camModalPause').onclick = toggleCamPause;
+  $('camFullBtn').onclick = () => { $('camModalMask').hidden = false; startCamLoop(false); };
+  const closeCamModal = () => { $('camModalMask').hidden = true; if (!shouldRunCam()) stopCamLoop(); };
+  $('camModalClose').onclick = closeCamModal;
+  $('camModalMask').onclick = e => { if (e.target === $('camModalMask')) closeCamModal(); };
+  document.addEventListener('visibilitychange', () => { if (shouldRunCam()) startCamLoop(false); else stopCamLoop(); });
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('camModalMask').hidden) { e.preventDefault(); closeCamModal(); } });
+
   function switchMainTab(tab) {
     activeMainTab = tab;
     $('orderPage').hidden = tab !== 'order';
@@ -824,8 +968,11 @@
     $('tabNav').setAttribute('aria-selected', String(tab === 'nav'));
     $('navReadyBadge').hidden = tab !== 'nav';
     closePopover();
-    if (tab === 'nav') { refreshNavScene(); refreshNavStatus(); scheduleNavPoll(); }
-    else if (navPollTimer) { clearTimeout(navPollTimer); navPollTimer = null; }
+    if (tab === 'nav') { stopCamLoop(); refreshNavScene(); refreshNavStatus(); scheduleNavPoll(); }
+    else {
+      if (navPollTimer) { clearTimeout(navPollTimer); navPollTimer = null; }
+      startCamLoop(false);
+    }
   }
   $('tabOrder').onclick = () => switchMainTab('order');
   $('tabNav').onclick = () => switchMainTab('nav');
@@ -1709,6 +1856,7 @@
   // -------------------- 启动初始化 --------------------
   updateStepLabels();
   refreshRunState();
+  startCamLoop(true);
   setInterval(refreshRunState, 1000);
   fetch('/api/meta').then(async r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(meta => {
     navigationEnabled = meta.runtime?.navigation_enabled !== false;
@@ -1716,9 +1864,9 @@
     $('sceneMode').textContent = navigationEnabled ? '多点位导航' : '单桌制作';
     drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name, name}));
     if (!drinks.length) throw new Error('没有饮品配置');
-    const subMap = {latte:'意式浓缩 · 鲜奶融合', americano:'经典意式 · 清爽醇厚'};
+    const subMap = {latte:'意式浓缩 · 鲜奶', americano:'经典意式 · 醇厚'};
     $('menuGrid').innerHTML = drinks.map(d =>
-      `<button type="button" class="drink-card" data-id="${esc(d.id)}" aria-pressed="false"><span class="check">✓</span>${drinkSvg(d.id)}<strong>${esc(d.name)}</strong><span class="muted">${esc(subMap[d.id] || '现磨现制')}</span></button>`
+      `<button type="button" class="drink-card" data-id="${esc(d.id)}" aria-pressed="false">${drinkSvg(d.id)}<div><strong>${esc(d.name)}</strong><span class="muted">${esc(subMap[d.id] || '现磨现制')}</span></div><span class="check">✓</span></button>`
     ).join('');
     document.querySelectorAll('.drink-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
     applyDrink(drinks[0].id);

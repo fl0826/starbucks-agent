@@ -34,6 +34,7 @@ VLA = ROOT / "services/vla_stub/vla_stub.py"
 NAV = ROOT / "astribot_navigation/tools/astribot_navigation.py"
 CAMERA = Path("/home/astribot/camera_bridge.py")
 TOPIC = "head=/astribot_camera/head_rgbd/color_compress/compressed"
+TORSO_TOPIC = "torso=/astribot_camera/torso_rgbd/color_compress/compressed"
 LOGS = ROOT / "runs/services"
 CAM_LOG = Path.home() / ".local/state/starbucks-agent"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -260,7 +261,7 @@ def start_pages():
                 continue
         ensure(name, [sys.executable, str(SELF), name])
         label = "无线" if name == "wifi" else "有线"
-        print(f"{label}  下单 http://{host}:{PORT}/   相机 http://{host}:{PREVIEW_PORT}/   指令 http://{host}:8001/")
+        print(f"{label}  控制台 http://{host}:{PORT}/   相机备用 http://{host}:{PREVIEW_PORT}/")
 
 
 async def relay(host, port, reader, writer):
@@ -312,14 +313,14 @@ def main(args):
             stop()
         elif args == ["camera-start"]:
             cmd = ('source /opt/astribot_ros/middle_ware/setup.bash && source /opt/astribot_ros/software/setup.bash && '
-                   'export ROS_DOMAIN_ID=25 && exec python3 -u "$1" --host 0.0.0.0 --port 8003 --topic "$2"')
-            ensure("camera", ["bash", "-c", cmd, "camera", str(CAMERA), TOPIC])
+                   'export ROS_DOMAIN_ID=25 && exec python3 -u "$1" --host 0.0.0.0 --port 8003 --topic "$2" --topic "$3"')
+            ensure("camera", ["bash", "-c", cmd, "camera", str(CAMERA), TOPIC, TORSO_TOPIC])
         elif args == ["camera-stop"]:
             pid = owner("camera")
             if pid is not None:
                 terminate("camera", pid)
         else:
-            raise ValueError("用法：bash 一键启动.sh [--check] 或 bash 一键停止.sh")
+            raise ValueError("用法：bash start.sh [--check] 或 bash stop.sh")
 
 
 if __name__ == "__main__":

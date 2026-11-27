@@ -347,6 +347,31 @@ class Handler(BaseHTTPRequestHandler):
             code, data = self._nav_proxy("GET", "/scene", timeout_s=2.0)
             self._json(code, data)
             return
+        if url.path == "/api/camera/image.jpg":
+            view = (parse_qs(url.query).get("camera", ["head"])[0] or "head").strip()
+            if view not in {"head", "torso"}:
+                self._json(400, {"ok": False, "error": "仅支持 head 或 torso 视角"})
+                return
+            cfg = self.config()
+            upstream = cfg.endpoints.camera.rstrip("/") + f"/image.jpg?camera={view}"
+            try:
+                with clients.open_robot_url(upstream, timeout=min(cfg.timeout_s, 3.0)) as resp:
+                    raw = resp.read()
+                    ctype = resp.headers.get("Content-Type", "image/jpeg")
+            except urllib.error.HTTPError as exc:
+                self._json(exc.code, {"ok": False, "camera": view, "error": f"camera_http_{exc.code}"})
+                return
+            except (OSError, ValueError) as exc:
+                self._json(503, {"ok": False, "camera": view, "error": f"相机暂不可用（{type(exc).__name__}）"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Camera-View", view)
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if self.path in {"/", "/index.html"}:
             body = (WEB_DIR / "index.html").read_bytes()
             self.send_response(200)
@@ -588,6 +613,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(code, response)
         except ConnectionError:
             pass  # 运行中刷新会断开原请求，最终结果仍可从 /api/status 获取。
+
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        """抑制 200 的高频相机画面轮询日志，避免刷满 agent.log。"""
+        if str(self.path).startswith("/api/camera/image.jpg") and str(code) == "200":
+            return
+        super().log_request(code, size)
 
     def log_message(self, fmt: str, *args: object) -> None:
         """把访问日志前缀统一成 [agent]，方便和其它服务日志区分。"""

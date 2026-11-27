@@ -37,7 +37,7 @@ def _option_from_text(text: str, key: str, drink: dict[str, Any]) -> str | None:
     aliases = {str(label): str(value) for value, label in labels.items()}
     if key == "sweetness" and re.search(r"(?:不(?:用|要|必|需(?:要)?)?|无需|别)(?:给我)?(?:再|另(?:外)?|额外)*(?:加|放|添)糖", text):
         return "none"
-    extra = {"serving": {"不加冰": "none", "冰": "standard", "冷": "standard"},
+    extra = {"serving": {"去冰": "none", "不加冰": "none", "冰": "standard", "冷": "standard"},
              "sweetness": {"无糖": "none", "不要糖": "none",
                            "少糖": "3", "半糖": "5", "加糖": "standard"}}
     aliases.update(extra.get(key, {}))

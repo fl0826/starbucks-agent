@@ -4,16 +4,16 @@ name: 美式
 station: coffee_table  # 所有操作共用此桌面；未来某步换地点时在该步骤覆盖 station
 aliases: [美式咖啡]
 
-# 可选值；serving 合并冷热和冰量。
+# 可选值；serving 合并热饮与加冰档位。
 options:
   size: [small, medium, large]
-  serving: [hot, none, less, standard, extra]
+  serving: [hot, less, standard, extra]
   sweetness: [none, 3, 5, 7, standard, full]
 
 # 页面显示名称。
 labels:
   size: {small: 小杯, medium: 中杯, large: 大杯}
-  serving: {hot: 热, none: 去冰, less: 少冰, standard: 正常冰, extra: 多冰}
+  serving: {hot: 热, less: 少冰, standard: 正常冰, extra: 多冰}
   sweetness: {none: 不额外加糖, 3: 三分糖, 5: 五分糖, 7: 七分糖, standard: 标准糖, full: 全糖}
 
 # 未指定选项时使用的默认值。

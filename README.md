@@ -29,7 +29,7 @@ python -m unittest discover -s tests -q
 python -m starbucks_agent --impl mock --cups 1 --order "大杯拿铁"
 ```
 
-网页和 CLI 共用 `starbucks_agent/app.py`。读代码可依次看 `plan.py`（生成配方和指令）、`engine.py`（按步调度）、`clients.py`（调用服务和拼图）。`web/index.html` 是下单页，`services/vla_stub/index.html` 是遥操员指令页。
+网页和 CLI 共用 `starbucks_agent/app.py`。读代码可依次看 `plan.py`（生成配方和指令）、`engine.py`（按步调度）、`clients.py`（调用服务和拼图）。`web/index.html` 是集成了点单、实时相机与底盘导航的统一控制台，`services/vla_stub/vla_stub.py` 提供 8001 纯接口桩。
 
 CLI 将杯次结果写入 `runs/`。每轮视觉识别日志在 `runs/services/vision.log`，查看命令见[启动手册](docs/启动手册.md)。部署交接信息见本机私有文件 `docs/PROJECT_CONTEXT.md`。
 

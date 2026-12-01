@@ -24,6 +24,7 @@ _REMOTE_BRIDGE = r'''
 from collections import deque
 import json
 import base64
+import math
 import sys
 import threading
 import time
@@ -286,19 +287,33 @@ class Bridge(Node):
         msg = RobotJointController()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.mode = 1
+        msg.name = ["astribot_chassis_x", "astribot_chassis_y", "astribot_chassis_z_rot"]
         msg.command = [float(x) for x in pose] + [0.0, 0.0, 0.0] + [0.0, 0.0, 0.0]
         self._record_own_stamp(msg.header.stamp)
         self.pub.publish(msg)
 
     def stop(self, repeat=12, interval_s=0.02):
+        # Hold the measured current pose in position mode (mode=1) with zero
+        # velocity/acceleration instead of sending velocity mode (mode=2) with
+        # command=[0, 0, 0]. Astribot SDK get_desired_joints_position() reads
+        # command[0:3] without checking mode, so mode=2 [0, 0, 0] poisons other
+        # SDK clients (e.g. teleop) into commanding a jump back to origin (0,0,0).
+        hold_pose = self.get_pose()
+        if (
+            hold_pose is None
+            or len(hold_pose) != 3
+            or not all(math.isfinite(float(x)) for x in hold_pose)
+        ):
+            return
         count = max(1, int(repeat))
         step = max(0.0, float(interval_s))
+        cmd = [float(x) for x in hold_pose] + [0.0, 0.0, 0.0] + [0.0, 0.0, 0.0]
         for idx in range(count):
             msg = RobotJointController()
             msg.header.stamp = self.get_clock().now().to_msg()
-            msg.mode = 2
+            msg.mode = 1
             msg.name = ["astribot_chassis_x", "astribot_chassis_y", "astribot_chassis_z_rot"]
-            msg.command = [0.0, 0.0, 0.0]
+            msg.command = list(cmd)
             self._record_own_stamp(msg.header.stamp)
             self.pub.publish(msg)
             if idx + 1 < count and step > 0.0:

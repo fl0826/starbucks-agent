@@ -288,6 +288,23 @@ class Navigator:
         with self._lock:
             self._last_result = "stopped"
 
+    def cancel_if_active(self) -> bool:
+        """Cancel and brake only if a navigation motion is currently active.
+
+        Always sets the cancel event so a racing startup cannot proceed during
+        shutdown, while avoiding unnecessary chassis topic traffic when idle.
+        """
+        with self._cmd_lock:
+            self._cancel.set()
+            with self._lock:
+                if not self._active:
+                    return False
+            self.backend.stop()
+            self._stopped_for_cancel = True
+        with self._lock:
+            self._last_result = "stopped"
+        return True
+
     def _is_cancelled(self, cancel_event: Optional[threading.Event] = None) -> bool:
         return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
 

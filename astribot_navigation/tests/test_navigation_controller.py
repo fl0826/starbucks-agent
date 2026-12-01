@@ -304,12 +304,13 @@ class NavigationControllerTest(unittest.TestCase):
                 self._pubs = []
                 self._raise_info = False
                 self._clock_ns = 1_000_000_000
+                self._published = []
 
             def get_name(self):
                 return self._name
 
             def create_publisher(self, *_a, **_kw):
-                return types.SimpleNamespace(publish=lambda _m: None)
+                return types.SimpleNamespace(publish=lambda m: self._published.append(m))
 
             def create_subscription(self, *_a, **_kw):
                 return object()
@@ -424,6 +425,27 @@ class NavigationControllerTest(unittest.TestCase):
             self.assertEqual(img_out["format"], "jpeg")
             self.assertEqual(img_out["stamp"], {"sec": 10, "nanosec": 20})
 
+            # 8. Bridge.stop() must NEVER publish mode=2 [0,0,0] (which poisons SDK
+            # get_desired_joints_position into commanding origin (0,0,0)); it must
+            # skip when pose is unavailable and otherwise hold current pose in mode=1.
+            bridge._published.clear()
+            bridge.stop(repeat=3, interval_s=0.0)
+            self.assertEqual(bridge._published, [])
+
+            bridge._state(types.SimpleNamespace(position=[0.397, 0.0069, -0.2169]))
+            bridge.stop(repeat=3, interval_s=0.0)
+            self.assertEqual(len(bridge._published), 3)
+            for msg in bridge._published:
+                self.assertEqual(msg.mode, 1)
+                self.assertEqual(
+                    msg.name,
+                    ["astribot_chassis_x", "astribot_chassis_y", "astribot_chassis_z_rot"],
+                )
+                self.assertEqual(
+                    msg.command,
+                    [0.397, 0.0069, -0.2169, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                )
+
     def test_hold_loop_holds_goal_monotonically_when_feedback_lags(self):
         class LaggingBackend(DryRunBackend):
             is_dry_run = False
@@ -511,6 +533,25 @@ class NavigationControllerTest(unittest.TestCase):
         # Must keep previous measured pose (0.0) instead of faking 0.02
         self.assertAlmostEqual(backend.last_measured_pose().x, 0.0, places=6)
         self.assertAlmostEqual(backend._commanded_pose.x, 0.02, places=6)
+
+    def test_cancel_if_active_skips_backend_stop_when_idle_and_brakes_when_moving(self):
+        idle_backend = _TracingSlowBackend(delay_s=0.0)
+        idle_nav = Navigator(idle_backend, rate_hz=30.0)
+        self.assertFalse(idle_nav.cancel_if_active())
+        self.assertFalse(idle_backend.stopped)
+        self.assertEqual(idle_backend.events, [])
+
+        moving_backend = _TracingSlowBackend(delay_s=0.02)
+        moving_nav = Navigator(moving_backend, rate_hz=30.0, min_duration_s=0.3, sleep_fn=lambda _dt: None)
+        outcome: dict = {}
+        worker = threading.Thread(target=lambda: outcome.setdefault("res", moving_nav.goto(Pose2D(0.5, 0.0, 0.0))))
+        worker.start()
+        self.assertTrue(moving_backend.first_command_seen.wait(timeout=2.0))
+        self.assertTrue(moving_nav.cancel_if_active())
+        worker.join(timeout=2.0)
+        self.assertTrue(moving_backend.stopped)
+        self.assertEqual(moving_backend.events[-1], "stop")
+        self.assertEqual(outcome["res"]["last_result"], "stopped")
 
 
 if __name__ == "__main__":

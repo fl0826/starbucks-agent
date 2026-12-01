@@ -492,7 +492,7 @@ def run_server(args) -> int:
     finally:
         if prev_term is not None:
             signal.signal(signal.SIGTERM, prev_term)
-        for cleanup in (navigator.cancel, mapping.close, server.server_close, navigator.close):
+        for cleanup in (navigator.cancel_if_active, mapping.close, server.server_close, navigator.close):
             try:
                 cleanup()
             except Exception:
@@ -578,7 +578,7 @@ def main(argv=None) -> int:
                 _print_json(navigator.goto(Pose2D(place["x"], place["y"], place["yaw_rad"])))
     except KeyboardInterrupt:
         try:
-            navigator.cancel()
+            navigator.cancel_if_active()
         except Exception:
             pass
         return 130

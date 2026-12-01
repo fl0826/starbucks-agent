@@ -119,6 +119,8 @@ class NavigationControllerTest(unittest.TestCase):
 
         def fake_request(payload):
             op = payload.get("op")
+            if op == "check_exclusive":
+                return {"ok": True, "pose": list(measured)}
             if op == "get_pose":
                 return {"ok": True, "pose": list(measured)}
             if op == "command":
@@ -187,6 +189,229 @@ class NavigationControllerTest(unittest.TestCase):
         with patch.object(cli, "Ros2SshBackend", return_value="fake-ros2") as mock_ros2:
             self.assertEqual(cli._backend(unlocked_args), "fake-ros2")
             mock_ros2.assert_called_once_with(ssh_host="192.168.0.99")
+
+    def test_smoothstep_peak_speed_never_exceeds_configured_limits(self):
+        backend = DryRunBackend()
+        nav = Navigator(
+            backend,
+            max_linear_speed_mps=0.15,
+            max_angular_speed_rps=math.radians(15.0),
+            max_linear_accel_mps2=2.0,
+            max_angular_accel_rps2=math.radians(180.0),
+            rate_hz=30.0,
+            max_step_m=0.5,
+            max_step_rad=math.radians(45.0),
+        )
+        nav.goto(Pose2D(1.0, 0.0, 0.0))
+        all_poses = [Pose2D(0.0, 0.0, 0.0), *backend.commands]
+        peak_v = max(
+            math.hypot(b.x - a.x, b.y - a.y) * nav.rate_hz
+            for a, b in zip(all_poses, all_poses[1:])
+        )
+        self.assertLessEqual(peak_v, 0.1505)
+        self.assertGreater(peak_v, 0.14)
+
+        backend2 = DryRunBackend()
+        nav2 = Navigator(
+            backend2,
+            max_linear_speed_mps=0.15,
+            max_angular_speed_rps=math.radians(15.0),
+            max_linear_accel_mps2=2.0,
+            max_angular_accel_rps2=math.radians(180.0),
+            rate_hz=30.0,
+            max_step_m=0.5,
+            max_step_rad=math.radians(45.0),
+        )
+        nav2.goto(Pose2D(0.0, 0.0, math.radians(90.0)))
+        all_rot = [Pose2D(0.0, 0.0, 0.0), *backend2.commands]
+        peak_w = max(
+            abs((b.yaw - a.yaw + math.pi) % (2 * math.pi) - math.pi) * nav2.rate_hz
+            for a, b in zip(all_rot, all_rot[1:])
+        )
+        self.assertLessEqual(peak_w, math.radians(15.05))
+        self.assertGreater(peak_w, math.radians(14.0))
+
+    def test_tracking_error_cutoff_stops_stuck_robot_early(self):
+        backend = _TracingSlowBackend(stuck=True, delay_s=0.0)
+        nav = Navigator(
+            backend,
+            rate_hz=30.0,
+            min_duration_s=0.1,
+            max_tracking_error_m=0.15,
+            sleep_fn=lambda _dt: None,
+        )
+        result = nav.goto(Pose2D(0.35, 0.0, 0.0))
+        self.assertEqual(result["last_result"], "error")
+        self.assertTrue(str(result["last_error"]).startswith("tracking_error_exceeded:"))
+        self.assertTrue(backend.stopped)
+        self.assertEqual(backend.events[-1], "stop")
+        self.assertFalse(nav.active)
+        # Must trip well before sending commands all the way to 0.35m
+        self.assertLess(max(c.x for c in backend.commands), 0.18)
+
+    def test_tracking_error_cutoff_stops_on_yaw_deviation(self):
+        backend = _TracingSlowBackend(stuck=True, delay_s=0.0)
+        nav = Navigator(
+            backend,
+            rate_hz=30.0,
+            min_duration_s=0.1,
+            max_tracking_error_rad=math.radians(12.0),
+            sleep_fn=lambda _dt: None,
+        )
+        result = nav.goto(Pose2D(0.0, 0.0, math.radians(30.0)))
+        self.assertEqual(result["last_result"], "error")
+        self.assertIn("tracking_error_exceeded:", str(result["last_error"]))
+        self.assertTrue(backend.stopped)
+        self.assertEqual(backend.events[-1], "stop")
+
+    def test_ros2_backend_exclusivity_gate_blocks_motion_before_any_command(self):
+        backend = Ros2SshBackend.__new__(Ros2SshBackend)
+        backend._pose = Pose2D(0.0, 0.0, 0.0)
+        backend._commanded_pose = Pose2D(0.0, 0.0, 0.0)
+        seen_ops: list[str] = []
+
+        def fake_request(payload):
+            op = payload.get("op")
+            seen_ops.append(op)
+            if op == "check_exclusive":
+                raise RuntimeError("chassis_topic_conflict:检测到其他底盘发布者(2个: vr_control)，禁止启动导航")
+            raise AssertionError(f"motion op must not run after conflict: {op}")
+
+        backend._request = fake_request
+        nav = Navigator(backend, sleep_fn=lambda _dt: None)
+        with self.assertRaisesRegex(RuntimeError, "chassis_topic_conflict"):
+            nav.relative(forward_m=0.10)
+        self.assertEqual(seen_ops, ["check_exclusive"])
+        self.assertFalse(nav.active)
+
+    def test_remote_bridge_source_compiles_and_enforces_exclusivity(self):
+        import sys
+        import types
+        from unittest import mock
+        from decision.navigation.ros2_backend import _REMOTE_BRIDGE
+
+        # Ensure embedded Orin ROS 2 bridge script has valid Python syntax
+        compile(_REMOTE_BRIDGE, "<nav-bridge>", "exec")
+        self.assertIn("def check_exclusive(", _REMOTE_BRIDGE)
+        self.assertIn("def check_runtime_exclusive(", _REMOTE_BRIDGE)
+        self.assertIn("count_publishers(", _REMOTE_BRIDGE)
+        self.assertIn("chassis_topic_conflict:", _REMOTE_BRIDGE)
+
+        # Behaviorally test Bridge's exclusivity gate against mocked ROS 2 graph
+        class _FakeNode:
+            def __init__(self, name):
+                self._name = name
+                self._pubs = []
+                self._raise_info = False
+                self._clock_ns = 1_000_000_000
+
+            def get_name(self):
+                return self._name
+
+            def create_publisher(self, *_a, **_kw):
+                return types.SimpleNamespace(publish=lambda _m: None)
+
+            def create_subscription(self, *_a, **_kw):
+                return object()
+
+            def count_publishers(self, _topic):
+                return len(self._pubs)
+
+            def get_publishers_info_by_topic(self, _topic):
+                if self._raise_info:
+                    raise RuntimeError("graph unavailable")
+                return [types.SimpleNamespace(node_name=n) for n in self._pubs]
+
+            def get_clock(self):
+                def _now():
+                    self._clock_ns += 1_000
+                    sec, nsec = divmod(self._clock_ns, 1_000_000_000)
+                    return types.SimpleNamespace(
+                        to_msg=lambda: types.SimpleNamespace(sec=sec, nanosec=nsec)
+                    )
+                return types.SimpleNamespace(now=_now)
+
+        fake_mods = {
+            "rclpy": types.ModuleType("rclpy"),
+            "rclpy.node": types.ModuleType("rclpy.node"),
+            "rclpy.qos": types.ModuleType("rclpy.qos"),
+            "astribot_msgs": types.ModuleType("astribot_msgs"),
+            "astribot_msgs.msg": types.ModuleType("astribot_msgs.msg"),
+            "sensor_msgs": types.ModuleType("sensor_msgs"),
+            "sensor_msgs.msg": types.ModuleType("sensor_msgs.msg"),
+            "sensor_msgs_py": types.ModuleType("sensor_msgs_py"),
+        }
+        fake_mods["rclpy.node"].Node = _FakeNode
+        fake_mods["rclpy.qos"].HistoryPolicy = types.SimpleNamespace(KEEP_LAST=1)
+        fake_mods["rclpy.qos"].ReliabilityPolicy = types.SimpleNamespace(BEST_EFFORT=2)
+        fake_mods["rclpy.qos"].QoSProfile = lambda **kw: kw
+        fake_mods["astribot_msgs.msg"].RobotJointController = lambda: types.SimpleNamespace(
+            header=types.SimpleNamespace(stamp=None),
+            mode=0,
+            name=[],
+            command=[],
+        )
+        fake_mods["astribot_msgs.msg"].RobotJointState = object
+        fake_mods["sensor_msgs.msg"].CompressedImage = object
+        fake_mods["sensor_msgs.msg"].LaserScan = object
+        fake_mods["sensor_msgs.msg"].PointCloud2 = object
+        fake_mods["sensor_msgs_py"].point_cloud2 = object()
+
+        bridge_defs = _REMOTE_BRIDGE.split("\nrclpy.init()", 1)[0]
+        ns: dict = {}
+        with mock.patch.dict(sys.modules, fake_mods):
+            exec(compile(bridge_defs, "<nav-bridge-defs>", "exec"), ns)
+            bridge = ns["Bridge"]()
+
+            # 1. Idle Astribot SDK handles + transient unknown discovery pass when quiet
+            bridge._pubs = [
+                "infra_navigation_bridge",
+                "robotics_library_astribot_chassis_internal",
+                "robotics_library_astribot_chassis_internal",
+                "_NODE_NAME_UNKNOWN_",
+            ]
+            ok, err = bridge.check_exclusive(quiet_window_s=0.0)
+            self.assertTrue(ok, err)
+            self.assertIsNone(err)
+
+            # 2. Loopback of our own published command does NOT trip runtime check
+            own_stamp = bridge.get_clock().now().to_msg()
+            bridge._record_own_stamp(own_stamp)
+            bridge._cmd_monitor(types.SimpleNamespace(header=types.SimpleNamespace(stamp=own_stamp)))
+            ok, err = bridge.check_runtime_exclusive()
+            self.assertTrue(ok, err)
+
+            # 3. Any external packet (even from passive SDK handle) trips both gates
+            ext_stamp = types.SimpleNamespace(sec=42, nanosec=7)
+            bridge._cmd_monitor(types.SimpleNamespace(header=types.SimpleNamespace(stamp=ext_stamp)))
+            ok_rt, err_rt = bridge.check_runtime_exclusive()
+            self.assertFalse(ok_rt)
+            self.assertIn("chassis_topic_conflict:", str(err_rt))
+            ok_pre, err_pre = bridge.check_exclusive(quiet_window_s=0.0)
+            self.assertFalse(ok_pre)
+            self.assertIn("chassis_topic_conflict:", str(err_pre))
+
+            # Clear external timer and test publisher-name rejections
+            bridge._last_ext_cmd_mono = 0.0
+
+            # 4. Duplicate infra_navigation_bridge is rejected even when quiet
+            bridge._pubs = ["infra_navigation_bridge", "infra_navigation_bridge"]
+            ok_dup, err_dup = bridge.check_exclusive(quiet_window_s=0.0)
+            self.assertFalse(ok_dup)
+            self.assertIn("重复导航桥接", str(err_dup))
+
+            # 5. Named third-party direct publisher is rejected even when quiet
+            bridge._pubs = ["infra_navigation_bridge", "rogue_chassis_pub"]
+            ok_other, err_other = bridge.check_exclusive(quiet_window_s=0.0)
+            self.assertFalse(ok_other)
+            self.assertIn("rogue_chassis_pub", str(err_other))
+
+            # 6. Publisher info query failure fails closed when count > 1
+            bridge._pubs = ["infra_navigation_bridge", "robotics_library_astribot_chassis_internal"]
+            bridge._raise_info = True
+            ok_fail, err_fail = bridge.check_exclusive(quiet_window_s=0.0)
+            self.assertFalse(ok_fail)
+            self.assertIn("无法识别其他底盘发布者", str(err_fail))
 
 
 if __name__ == "__main__":

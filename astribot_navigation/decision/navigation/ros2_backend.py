@@ -18,6 +18,7 @@ from .controller import Pose2D, normalize_angle
 
 
 _REMOTE_BRIDGE = r'''
+from collections import deque
 import json
 import base64
 import sys
@@ -32,6 +33,21 @@ from sensor_msgs.msg import CompressedImage, LaserScan, PointCloud2
 from sensor_msgs_py import point_cloud2
 
 
+CHASSIS_COMMAND_TOPIC = "/astribot_chassis/joint_space_command"
+# Official Astribot SDK clients (e.g. always-on boot daemon web_control_client,
+# upper-body-only VLA bridges) unconditionally create an idle publisher under
+# this internal node name on init.  Allow them as passive handles ONLY when the
+# topic carries zero external traffic; any packet they send is still blocked by
+# the pre-start quiet window and the mid-motion external-command monitor.
+PASSIVE_SDK_PUBLISHER_NODES = frozenset({
+    "robotics_library_astribot_chassis_internal",
+})
+TRANSIENT_UNKNOWN_PUBLISHER_NODES = frozenset({
+    "",
+    "_NODE_NAME_UNKNOWN_",
+})
+
+
 class Bridge(Node):
     def __init__(self):
         super().__init__("infra_navigation_bridge")
@@ -40,9 +56,15 @@ class Bridge(Node):
             history=HistoryPolicy.KEEP_LAST,
             reliability=ReliabilityPolicy.BEST_EFFORT,
         )
+        cmd_monitor_qos = QoSProfile(
+            depth=10,
+            history=HistoryPolicy.KEEP_LAST,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+        )
+        self.cmd_topic = CHASSIS_COMMAND_TOPIC
         self.pub = self.create_publisher(
             RobotJointController,
-            "/astribot_chassis/joint_space_command",
+            self.cmd_topic,
             qos,
         )
         self.pose = None
@@ -50,6 +72,16 @@ class Bridge(Node):
         self.points = None
         self.image = None
         self.lock = threading.Lock()
+        self._own_cmd_stamps = deque(maxlen=128)
+        self._own_cmd_stamp_set = set()
+        self._last_ext_cmd_mono = 0.0
+        self._ext_cmd_count = 0
+        self.create_subscription(
+            RobotJointController,
+            self.cmd_topic,
+            self._cmd_monitor,
+            cmd_monitor_qos,
+        )
         self.create_subscription(
             RobotJointState,
             "/astribot_chassis/joint_space_states",
@@ -137,11 +169,116 @@ class Bridge(Node):
                     break
             self.points = points
 
+    def _cmd_monitor(self, msg):
+        key = (int(msg.header.stamp.sec), int(msg.header.stamp.nanosec))
+        now = time.monotonic()
+        with self.lock:
+            if key in self._own_cmd_stamp_set:
+                return
+            self._last_ext_cmd_mono = now
+            self._ext_cmd_count += 1
+
+    def _record_own_stamp(self, stamp):
+        key = (int(stamp.sec), int(stamp.nanosec))
+        with self.lock:
+            if key not in self._own_cmd_stamp_set:
+                if len(self._own_cmd_stamps) == self._own_cmd_stamps.maxlen:
+                    old = self._own_cmd_stamps.popleft()
+                    self._own_cmd_stamp_set.discard(old)
+                self._own_cmd_stamps.append(key)
+                self._own_cmd_stamp_set.add(key)
+
+    def _inspect_publishers(self):
+        pub_count = int(self.count_publishers(self.cmd_topic))
+        self_name = str(self.get_name() or "")
+        self_count = 0
+        blocking_nodes = []
+        passive_count = 0
+        info_ok = False
+        try:
+            infos = list(self.get_publishers_info_by_topic(self.cmd_topic))
+            info_ok = True
+            for info in infos:
+                name = str(getattr(info, "node_name", "") or "")
+                if name == self_name:
+                    self_count += 1
+                elif name in PASSIVE_SDK_PUBLISHER_NODES or name in TRANSIENT_UNKNOWN_PUBLISHER_NODES:
+                    passive_count += 1
+                else:
+                    blocking_nodes.append(name)
+        except Exception:
+            info_ok = False
+        return pub_count, self_count, blocking_nodes, passive_count, info_ok
+
+    def _publisher_conflict_error(self):
+        pub_count, self_count, blocking_nodes, _passive_count, info_ok = (
+            self._inspect_publishers()
+        )
+        if not info_ok:
+            if pub_count > 1:
+                return (
+                    f"chassis_topic_conflict:无法识别其他底盘发布者"
+                    f"(共{pub_count}个)，禁止启动导航"
+                )
+            return None
+        if self_count > 1:
+            return (
+                f"chassis_topic_conflict:检测到重复导航桥接发布者"
+                f"({self.get_name()} x{self_count})，禁止启动导航"
+            )
+        if blocking_nodes:
+            who = ", ".join(sorted(set(blocking_nodes)))
+            return (
+                f"chassis_topic_conflict:检测到其他底盘发布者"
+                f"({pub_count}个: {who})，禁止启动导航"
+            )
+        return None
+
+    def check_exclusive(self, quiet_window_s=0.25):
+        window = max(0.0, min(float(quiet_window_s), 2.0))
+        err = self._publisher_conflict_error()
+        if err:
+            return False, err
+        with self.lock:
+            ext_before = self._ext_cmd_count
+            recent_ext = (
+                self._last_ext_cmd_mono > 0.0
+                and (time.monotonic() - self._last_ext_cmd_mono) <= max(window, 0.30)
+            )
+        if recent_ext:
+            return False, "chassis_topic_conflict:近期检测到外部底盘指令，禁止启动导航"
+        if window > 0.0:
+            time.sleep(window)
+        err = self._publisher_conflict_error()
+        if err:
+            return False, err
+        with self.lock:
+            ext_delta = self._ext_cmd_count - ext_before
+        if ext_delta > 0:
+            return False, (
+                f"chassis_topic_conflict:静默窗口({window:.2f}s)内收到{ext_delta}条外部底盘指令，禁止启动导航"
+            )
+        return True, None
+
+    def check_runtime_exclusive(self, recent_window_s=0.30):
+        err = self._publisher_conflict_error()
+        if err:
+            return False, err
+        with self.lock:
+            recent_ext = (
+                self._last_ext_cmd_mono > 0.0
+                and (time.monotonic() - self._last_ext_cmd_mono) <= float(recent_window_s)
+            )
+        if recent_ext:
+            return False, "chassis_topic_conflict:运动中检测到外部底盘指令，已拒绝继续下发并触发刹停"
+        return True, None
+
     def position(self, pose):
         msg = RobotJointController()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.mode = 1
         msg.command = [float(x) for x in pose] + [0.0, 0.0, 0.0] + [0.0, 0.0, 0.0]
+        self._record_own_stamp(msg.header.stamp)
         self.pub.publish(msg)
 
     def stop(self, repeat=12, interval_s=0.02):
@@ -153,6 +290,7 @@ class Bridge(Node):
             msg.mode = 2
             msg.name = ["astribot_chassis_x", "astribot_chassis_y", "astribot_chassis_z_rot"]
             msg.command = [0.0, 0.0, 0.0]
+            self._record_own_stamp(msg.header.stamp)
             self.pub.publish(msg)
             if idx + 1 < count and step > 0.0:
                 time.sleep(step)
@@ -185,13 +323,26 @@ for raw in sys.stdin:
                 reply({"ok": False, "error": "chassis state unavailable"})
             else:
                 reply({"ok": True, "pose": pose})
+        elif op == "check_exclusive":
+            ok, err = node.check_exclusive(
+                quiet_window_s=req.get("quiet_window_s", 0.25),
+            )
+            if ok:
+                reply({"ok": True, "pose": node.get_pose()})
+            else:
+                reply({"ok": False, "error": err, "pose": node.get_pose()})
         elif op == "command":
             pose = req.get("pose")
             if not isinstance(pose, list) or len(pose) != 3:
                 reply({"ok": False, "error": "pose must contain x, y, yaw"})
             else:
-                node.position(pose)
-                reply({"ok": True, "pose": node.get_pose()})
+                ok, err = node.check_runtime_exclusive()
+                if not ok:
+                    node.stop(repeat=12, interval_s=0.02)
+                    reply({"ok": False, "error": err, "pose": node.get_pose()})
+                else:
+                    node.position(pose)
+                    reply({"ok": True, "pose": node.get_pose()})
         elif op == "get_scan":
             reply({"ok": True, "scan": node.get_scan()})
         elif op == "get_image":
@@ -241,6 +392,7 @@ class Ros2SshBackend:
     is_dry_run = False
     STOP_BURST_COUNT = 12
     STOP_BURST_INTERVAL_S = 0.02
+    EXCLUSIVE_QUIET_WINDOW_S = 0.25
 
     def __init__(
         self,
@@ -339,12 +491,32 @@ class Ros2SshBackend:
         self._commanded_pose = pose
         return pose
 
+    def check_exclusive(self, quiet_window_s: float | None = None) -> None:
+        """Verify no other ROS 2 publisher is active on the chassis command topic."""
+        window = (
+            self.EXCLUSIVE_QUIET_WINDOW_S
+            if quiet_window_s is None
+            else max(0.0, float(quiet_window_s))
+        )
+        response = self._request({"op": "check_exclusive", "quiet_window_s": window})
+        pose = response.get("pose")
+        if isinstance(pose, list) and len(pose) == 3:
+            self._pose = Pose2D(*map(float, pose)).normalized()
+
     def command_pose(self, pose: Pose2D) -> None:
         current = getattr(self, "_commanded_pose", self._pose)
         command = limit_command_pose(current, pose)
-        self._request({"op": "command", "pose": command.as_list()})
+        response = self._request({"op": "command", "pose": command.as_list()})
         self._commanded_pose = command
-        self._pose = command
+        measured = response.get("pose") if isinstance(response, dict) else None
+        if isinstance(measured, list) and len(measured) == 3:
+            self._pose = Pose2D(*map(float, measured)).normalized()
+        else:
+            self._pose = command
+
+    def last_measured_pose(self) -> Pose2D:
+        """Return the latest measured pose cached from ROS 2 feedback."""
+        return self._pose
 
     def get_scan(self) -> dict[str, Any] | None:
         response = self._request({"op": "get_scan"})

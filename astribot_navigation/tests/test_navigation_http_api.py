@@ -696,6 +696,42 @@ class NavigationApiTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(scene2["zones"], [])
 
+    def test_exclusivity_conflict_and_tracking_error_abort_cleanly_via_http_api(self):
+        class ConflictBackend(DryRunBackend):
+            is_dry_run = False
+
+            def check_exclusive(self):
+                raise RuntimeError("chassis_topic_conflict:检测到其他底盘发布者(2个: vr_control)，禁止启动导航")
+
+        api_conflict, handler_conflict, _, _ = self.make_env(ConflictBackend())
+        res = api_conflict.go_to({"station": "咖啡机旁", "request_id": "nav-conflict"})
+        self.assertFalse(res["ok"])
+        self.assertIn("chassis_topic_conflict", res["error"])
+        self.assertEqual(api_conflict.status()["state"], "ready")
+
+        rel = api_conflict.move_relative({"forward_m": 0.05, "request_id": "rel-conflict"})
+        self.assertFalse(rel["ok"])
+        self.assertIn("chassis_topic_conflict", rel["error"])
+
+        code, body = _dispatch_http(
+            handler_conflict, "POST", "/command", {"command": "relative", "forward_m": 0.05}
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("chassis_topic_conflict", body["error"])
+
+        class StuckBackend(DryRunBackend):
+            is_dry_run = False
+
+            def command_pose(self, pose):
+                self.commands.append(pose.normalized())
+
+        api_stuck = self.make_api(StuckBackend())
+        stuck_res = api_stuck.go_to({"station": "出杯口", "request_id": "nav-stuck"})
+        self.assertFalse(stuck_res["ok"])
+        self.assertIn("tracking_error_exceeded", stuck_res["error"])
+        self.assertTrue(api_stuck.navigator.backend.stopped)
+        self.assertEqual(api_stuck.status()["state"], "ready")
+
 
 if __name__ == "__main__":
     unittest.main()

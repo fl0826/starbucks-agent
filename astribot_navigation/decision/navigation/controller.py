@@ -149,6 +149,8 @@ class Navigator:
         max_step_rad: float = math.radians(3.0),
         position_tolerance_m: float = 0.03,
         yaw_tolerance_rad: float = math.radians(3.0),
+        max_tracking_error_m: float = 0.15,
+        max_tracking_error_rad: float = math.radians(12.0),
         min_duration_s: float = 0.5,
         hold_timeout_s: float = 2.5,
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -157,7 +159,8 @@ class Navigator:
             max_linear_speed_mps, max_angular_speed_rps, rate_hz,
             max_linear_accel_mps2, max_angular_accel_rps2,
             max_step_m, max_step_rad, position_tolerance_m,
-            yaw_tolerance_rad, min_duration_s, hold_timeout_s,
+            yaw_tolerance_rad, max_tracking_error_m, max_tracking_error_rad,
+            min_duration_s, hold_timeout_s,
         )
         if not all(math.isfinite(float(v)) and float(v) > 0 for v in values):
             raise ValueError("navigation limits must be positive and finite")
@@ -171,6 +174,8 @@ class Navigator:
         self.max_step_rad = float(max_step_rad)
         self.position_tolerance_m = float(position_tolerance_m)
         self.yaw_tolerance_rad = float(yaw_tolerance_rad)
+        self.max_tracking_error_m = float(max_tracking_error_m)
+        self.max_tracking_error_rad = float(max_tracking_error_rad)
         self.min_duration_s = float(min_duration_s)
         self.hold_timeout_s = float(hold_timeout_s)
         self._sleep = sleep_fn
@@ -287,14 +292,38 @@ class Navigator:
                 return sync_fn()
             return self.backend.get_pose()
 
+    def _check_exclusive(self) -> None:
+        check_fn = getattr(self.backend, "check_exclusive", None)
+        if callable(check_fn):
+            check_fn()
+
+    def _measured_pose_after_command(self) -> Pose2D:
+        fast_pose = getattr(self.backend, "last_measured_pose", None)
+        if callable(fast_pose):
+            return fast_pose()
+        return self.backend.get_pose()
+
+    def _tracking_error_message(self, measured: Pose2D, expected: Pose2D) -> Optional[str]:
+        pos_err = math.hypot(measured.x - expected.x, measured.y - expected.y)
+        yaw_err = abs(normalize_angle(measured.yaw - expected.yaw))
+        if pos_err > self.max_tracking_error_m or yaw_err > self.max_tracking_error_rad:
+            return (
+                f"tracking_error_exceeded:"
+                f"pos={pos_err:.3f}m(limit={self.max_tracking_error_m:.2f}m),"
+                f"yaw={math.degrees(yaw_err):.1f}deg(limit={math.degrees(self.max_tracking_error_rad):.1f}deg)"
+            )
+        return None
+
     def _waypoints(self, start: Pose2D, goal: Pose2D) -> list[Pose2D]:
         dx, dy = goal.x - start.x, goal.y - start.y
         distance = math.hypot(dx, dy)
         dyaw = normalize_angle(goal.yaw - start.yaw)
+        # smoothstep s(u)=3u^2-2u^3 has peak derivative 1.5 at u=0.5, so scale
+        # speed durations by 1.5 to keep actual peak velocity within limits.
         duration = max(
             self.min_duration_s,
-            distance / self.max_linear_speed_mps if distance else 0.0,
-            abs(dyaw) / self.max_angular_speed_rps if dyaw else 0.0,
+            1.5 * distance / self.max_linear_speed_mps if distance else 0.0,
+            1.5 * abs(dyaw) / self.max_angular_speed_rps if dyaw else 0.0,
             math.sqrt(6.0 * distance / self.max_linear_accel_mps2) if distance else 0.0,
             math.sqrt(6.0 * abs(dyaw) / self.max_angular_accel_rps2) if dyaw else 0.0,
         )
@@ -360,6 +389,14 @@ class Navigator:
                     self._active = False
                 return self.status()
 
+            self._check_exclusive()
+            if self._is_cancelled(cancel_event):
+                self._ensure_stopped_on_cancel()
+                with self._lock:
+                    self._last_result = "stopped"
+                    self._active = False
+                return self.status()
+
             start = self._sync_start_pose()
             goal = goal_resolver(start).normalized()
             with self._lock:
@@ -374,6 +411,15 @@ class Navigator:
                         self._active = False
                     return self.status()
                 if not self.backend.is_dry_run:
+                    measured = self._measured_pose_after_command()
+                    tracking_err = self._tracking_error_message(measured, waypoint)
+                    if tracking_err is not None:
+                        self._stop_chassis()
+                        with self._lock:
+                            self._last_error = tracking_err
+                            self._last_result = "error"
+                            self._active = False
+                        return self.status()
                     self._sleep(dt)
 
             if self.backend.is_dry_run:
@@ -397,6 +443,14 @@ class Navigator:
                     if self._at_goal(measured, goal):
                         result = "reached"
                         break
+                    tracking_err = self._tracking_error_message(measured, goal)
+                    if tracking_err is not None:
+                        self._stop_chassis()
+                        with self._lock:
+                            self._last_error = tracking_err
+                            self._last_result = "error"
+                            self._active = False
+                        return self.status()
                     # Feedback may lag behind the interpolated trajectory. Do
                     # not jump straight to the final target during the hold
                     # loop; keep the same per-command displacement limit.

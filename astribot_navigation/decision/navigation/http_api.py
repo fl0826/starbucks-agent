@@ -27,6 +27,15 @@ from .places import RouteStore, WaypointStore, ZoneStore
 CAPABILITIES = ["go_to", "move_relative", "cancel", "origin", "speed", "routes", "zones"]
 
 
+def _finite_float(value: Any, name: str = "value") -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a number")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite")
+    return result
+
+
 def _pose_dict(pose: Pose2D) -> dict[str, float]:
     return {"x": float(pose.x), "y": float(pose.y), "yaw_rad": float(pose.yaw)}
 
@@ -35,13 +44,32 @@ def _pose_list(pose: Pose2D) -> list[float]:
     return [float(pose.x), float(pose.y), float(pose.yaw)]
 
 
+def _pose_from_value(value: Any) -> Pose2D:
+    if isinstance(value, (list, tuple)) and len(value) >= 3:
+        return Pose2D(
+            _finite_float(value[0], "x"),
+            _finite_float(value[1], "y"),
+            _finite_float(value[2], "yaw"),
+        )
+    if isinstance(value, dict):
+        if "x" not in value or "y" not in value:
+            raise ValueError("pose requires x and y")
+        return Pose2D(
+            _finite_float(value["x"], "x"),
+            _finite_float(value["y"], "y"),
+            _finite_float(value.get("yaw_rad", value.get("yaw", 0.0)), "yaw_rad"),
+        )
+    raise ValueError("pose must be [x, y, yaw] or an object with x/y")
+
+
 def _pose_from_status(nav_status: dict[str, Any]) -> Optional[Pose2D]:
     raw = nav_status.get("pose")
-    if isinstance(raw, dict) and "x" in raw and "y" in raw:
-        return Pose2D(float(raw["x"]), float(raw["y"]), float(raw.get("yaw_rad", raw.get("yaw", 0.0))))
-    if isinstance(raw, (list, tuple)) and len(raw) >= 3:
-        return Pose2D(float(raw[0]), float(raw[1]), float(raw[2]))
-    return None
+    if raw is None:
+        return None
+    try:
+        return _pose_from_value(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 class NavigationApi:
@@ -67,7 +95,9 @@ class NavigationApi:
             station_match_distance_m,
             station_match_yaw_deg,
         )
-        if not all(math.isfinite(float(v)) and float(v) > 0 for v in limits):
+        if any(isinstance(v, bool) for v in limits) or not all(
+            math.isfinite(float(v)) and float(v) > 0 for v in limits
+        ):
             raise ValueError("NavigationApi limits must be positive and finite")
         self.navigator = navigator
         self.places = places
@@ -82,13 +112,13 @@ class NavigationApi:
         self._lock = threading.RLock()
         self._cancel_done = threading.Condition(self._lock)
         self._cancels_in_flight = 0
+        self._motion_seq = 0
         self._origin_raw = Pose2D(0.0, 0.0, 0.0)
         self._origin_calibrated = False
         self._state = "ready"
         self._request_id = ""
         self._cancel_token = ""
         self._target_station = ""
-        self._target_pose: Optional[Pose2D] = None
         self._current_station = ""
         self._station_anchor_pose: Optional[Pose2D] = None
         self._last_error: Optional[str] = None
@@ -102,6 +132,20 @@ class NavigationApi:
             or self._cancels_in_flight > 0
             or self.navigator.active
         )
+
+    def _begin_cancel_locked(self) -> None:
+        if self._state in ("navigating", "stopping"):
+            self._cancel_requested = True
+            self._state = "stopping"
+        if self._active_cancel_event is not None:
+            self._active_cancel_event.set()
+        self._cancels_in_flight += 1
+
+    def _reset_idle_locked(self) -> None:
+        self._state = "ready"
+        self._active_cancel_event = None
+        self._timeout_requested = False
+        self._cancel_requested = False
 
     def _raw_to_local(self, raw: Pose2D) -> Pose2D:
         with self._lock:
@@ -145,12 +189,22 @@ class NavigationApi:
         with self._lock:
             if self._is_busy_locked():
                 raise RuntimeError("cannot set origin while navigation is active")
-            raw = self.navigator.backend.get_pose().normalized()
+            seq = self._motion_seq
+        raw = self.navigator.backend.get_pose().normalized()
+        with self._lock:
+            if self._is_busy_locked() or self._motion_seq != seq:
+                raise RuntimeError("cannot set origin while navigation is active")
             self._origin_raw = raw
             self._origin_calibrated = True
             self._current_station = ""
             self._station_anchor_pose = None
-        return self.origin_info()
+            self._motion_seq += 1
+        return {
+            "ok": True,
+            "calibrated": True,
+            "raw_origin": _pose_list(raw),
+            "pose": [0.0, 0.0, 0.0],
+        }
 
     def reset_origin(self) -> dict[str, Any]:
         with self._lock:
@@ -160,6 +214,7 @@ class NavigationApi:
             self._origin_calibrated = False
             self._current_station = ""
             self._station_anchor_pose = None
+            self._motion_seq += 1
         return self.origin_info()
 
     def set_speed(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -185,7 +240,11 @@ class NavigationApi:
         return {"name": clean, "pose": saved}
 
     def save_place_at(self, name: str, x: float, y: float, yaw_rad: float = 0.0) -> dict[str, Any]:
-        pose = Pose2D(float(x), float(y), float(yaw_rad)).normalized()
+        pose = Pose2D(
+            _finite_float(x, "x"),
+            _finite_float(y, "y"),
+            _finite_float(yaw_rad, "yaw_rad"),
+        ).normalized()
         saved = self.places.save(name, pose)
         return {"name": str(name).strip(), "pose": saved}
 
@@ -233,17 +292,7 @@ class NavigationApi:
 
     @staticmethod
     def _pose_from_value(value: Any) -> Pose2D:
-        if isinstance(value, (list, tuple)) and len(value) >= 3:
-            return Pose2D(float(value[0]), float(value[1]), float(value[2]))
-        if isinstance(value, dict):
-            if "x" not in value or "y" not in value:
-                raise ValueError("pose requires x and y")
-            return Pose2D(
-                float(value["x"]),
-                float(value["y"]),
-                float(value.get("yaw_rad", value.get("yaw", 0.0))),
-            )
-        raise ValueError("pose must be [x, y, yaw] or an object with x/y")
+        return _pose_from_value(value)
 
     def _within_station_tolerance(self, pose: Pose2D, target: Pose2D) -> bool:
         return (
@@ -273,8 +322,12 @@ class NavigationApi:
             return station
         return self._match_waypoint(pose)
 
-    def _safe_pose(self) -> Optional[Pose2D]:
+    def _safe_pose(self, *, prefer_cached: bool = False) -> Optional[Pose2D]:
         try:
+            if prefer_cached:
+                fast_pose = getattr(self.navigator.backend, "last_measured_pose", None)
+                if callable(fast_pose):
+                    return self._raw_to_local(fast_pose())
             return self._raw_to_local(self.navigator.backend.get_pose())
         except Exception:
             return None
@@ -335,13 +388,13 @@ class NavigationApi:
     def _timeout_seconds(payload: dict[str, Any]) -> Optional[float]:
         limits: list[float] = []
         if payload.get("timeout_s") is not None:
-            timeout_s = float(payload["timeout_s"])
-            if not math.isfinite(timeout_s) or timeout_s <= 0:
+            timeout_s = _finite_float(payload["timeout_s"], "timeout_s")
+            if timeout_s <= 0:
                 raise ValueError("timeout_s must be positive")
             limits.append(timeout_s)
         if payload.get("deadline_ms") is not None:
-            deadline_ms = float(payload["deadline_ms"])
-            if not math.isfinite(deadline_ms) or deadline_ms < 0:
+            deadline_ms = _finite_float(payload["deadline_ms"], "deadline_ms")
+            if deadline_ms < 0:
                 raise ValueError("deadline_ms must be non-negative and finite")
             if deadline_ms > 0:
                 remaining = deadline_ms / 1000.0 - time.time()
@@ -351,11 +404,9 @@ class NavigationApi:
         return min(limits) if limits else None
 
     def _validate_relative_delta(self, payload: dict[str, Any]) -> tuple[float, float, float]:
-        forward_m = float(payload.get("forward_m", 0.0))
-        left_m = float(payload.get("left_m", 0.0))
-        turn_deg = float(payload.get("turn_deg", 0.0))
-        if not all(math.isfinite(v) for v in (forward_m, left_m, turn_deg)):
-            raise ValueError("relative movement values must be finite")
+        forward_m = _finite_float(payload.get("forward_m", 0.0), "forward_m")
+        left_m = _finite_float(payload.get("left_m", 0.0), "left_m")
+        turn_deg = _finite_float(payload.get("turn_deg", 0.0), "turn_deg")
         if abs(forward_m) > self.max_relative_forward_m:
             raise ValueError(
                 f"forward_m exceeds safety limit ({self.max_relative_forward_m:.2f}m)"
@@ -439,6 +490,13 @@ class NavigationApi:
             dry_run = bool(nav_status.get("dry_run"))
             last_result = nav_status.get("last_result")
             speed = nav_status.get("speed") or self.navigator.speed()
+            raw_goal = nav_status.get("goal")
+            local_goal = None
+            if raw_goal is not None:
+                try:
+                    local_goal = _pose_dict(self._raw_to_local(_pose_from_value(raw_goal)))
+                except (TypeError, ValueError):
+                    local_goal = raw_goal
             return {
                 "state": state,
                 "location": location,
@@ -458,7 +516,7 @@ class NavigationApi:
                     "speed": speed,
                 },
                 "active": bool(nav_status.get("active") or state in ("navigating", "stopping")),
-                "goal": nav_status.get("goal"),
+                "goal": local_goal,
                 "last_result": last_result,
                 "last_error": error,
                 "dry_run": dry_run,
@@ -477,6 +535,7 @@ class NavigationApi:
                 "error": error_msg,
                 "origin_calibrated": origin_calibrated,
                 "speed": speed,
+                "target_station": "",
                 "meta": {
                     "capabilities": list(CAPABILITIES),
                     "dry_run": dry_run,
@@ -508,7 +567,6 @@ class NavigationApi:
         cancel_token: str,
         timeout_s: Optional[float],
         target_station: str,
-        target_pose: Optional[Pose2D],
         execute_fn: Callable[[threading.Event], dict[str, Any]],
         on_success_station: Callable[[Pose2D, str], str],
         extra_fields: Optional[dict[str, Any]] = None,
@@ -517,126 +575,143 @@ class NavigationApi:
         started = time.perf_counter()
         extras = dict(extra_fields or {})
 
+        prefetched_start_pose: Optional[Pose2D] = None
+        if capture_prev_station:
+            with self._lock:
+                need_prefetch = not self._is_busy_locked() and not self._current_station
+            if need_prefetch:
+                prefetched_start_pose = self._safe_pose()
+
+        is_busy = False
         with self._lock:
             if self._is_busy_locked():
-                busy_pose = self._safe_pose()
-                busy_station = self._resolve_current_station(busy_pose) if busy_pose is not None else ""
-                resp: dict[str, Any] = {
-                    "ok": False,
-                    "request_id": request_id,
-                    "station": busy_station,
-                    "pose": _pose_list(busy_pose) if busy_pose is not None else [],
-                    "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
-                    "error": "navigation_busy",
-                    "meta": {"failure_case": "service_busy"},
-                }
-                resp.update(extras)
-                return resp
-
-            prev_station = self._current_station
-            if capture_prev_station and not prev_station:
-                start_pose = self._safe_pose()
-                if start_pose is not None:
-                    prev_station = self._match_waypoint(start_pose)
-            cancel_event = threading.Event()
-            done_event = threading.Event()
-            self._state = "navigating"
-            self._request_id = request_id
-            self._cancel_token = cancel_token
-            self._target_station = target_station
-            self._target_pose = target_pose
-            self._last_error = None
-            self._cancel_requested = False
-            self._timeout_requested = False
-            self._active_cancel_event = cancel_event
-
-        watch_thread = self._start_watchdog(request_id, timeout_s, done_event, cancel_event)
-        try:
-            result = execute_fn(cancel_event)
-        except Exception as exc:
-            result = {"last_result": "error", "last_error": str(exc)}
-        finally:
-            done_event.set()
-            if watch_thread is not None:
-                watch_thread.join()
-
-        raw_actual = _pose_from_status(result)
-        actual_pose = self._raw_to_local(raw_actual) if raw_actual is not None else self._safe_pose()
-        actual_pose_list = _pose_list(actual_pose) if actual_pose is not None else []
-
-        with self._lock:
-            self._wait_cancels_locked()
-            latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
-            timed_out = self._timeout_requested or result.get("last_result") == "timeout"
-            cancelled = (
-                (self._cancel_requested or result.get("last_result") == "stopped")
-                and not timed_out
-            )
-            reached = result.get("last_result") == "reached" and not timed_out and not cancelled
-
-            if reached:
-                resolved_station = (
-                    on_success_station(actual_pose, prev_station)
-                    if actual_pose is not None
-                    else target_station
-                )
-                self._current_station = resolved_station
-                self._station_anchor_pose = actual_pose if resolved_station else None
-                self._last_error = None
-                response: dict[str, Any] = {
-                    "ok": True,
-                    "request_id": request_id,
-                    "station": resolved_station,
-                    "pose": actual_pose_list,
-                    "latency_ms": latency_ms,
-                    "error": None,
-                }
-            elif timed_out:
-                self._current_station = ""
-                self._station_anchor_pose = None
-                self._last_error = "navigation_timeout"
-                response = {
-                    "ok": False,
-                    "request_id": request_id,
-                    "station": "",
-                    "pose": actual_pose_list,
-                    "latency_ms": latency_ms,
-                    "error": "navigation_timeout",
-                    "meta": {"failure_case": "timeout"},
-                }
-            elif cancelled:
-                self._current_station = ""
-                self._station_anchor_pose = None
-                self._last_error = "cancelled"
-                response = {
-                    "ok": False,
-                    "request_id": request_id,
-                    "station": "",
-                    "pose": actual_pose_list,
-                    "latency_ms": latency_ms,
-                    "error": "cancelled",
-                }
+                is_busy = True
             else:
-                error_msg = str(result.get("last_error") or "navigation_failed")
-                self._current_station = ""
-                self._station_anchor_pose = None
-                self._last_error = error_msg
-                response = {
-                    "ok": False,
-                    "request_id": request_id,
-                    "station": "",
-                    "pose": actual_pose_list,
-                    "latency_ms": latency_ms,
-                    "error": error_msg,
-                }
+                prev_station = self._current_station
+                if capture_prev_station and not prev_station and prefetched_start_pose is not None:
+                    prev_station = self._match_waypoint(prefetched_start_pose)
+                cancel_event = threading.Event()
+                done_event = threading.Event()
+                self._motion_seq += 1
+                self._state = "navigating"
+                self._request_id = request_id
+                self._cancel_token = cancel_token
+                self._target_station = target_station
+                self._last_error = None
+                self._cancel_requested = False
+                self._timeout_requested = False
+                self._active_cancel_event = cancel_event
 
-            self._state = "ready"
-            self._active_cancel_event = None
-            self._timeout_requested = False
-            self._cancel_requested = False
+        if is_busy:
+            busy_pose = self._safe_pose(prefer_cached=True)
+            busy_station = self._resolve_current_station(busy_pose) if busy_pose is not None else ""
+            resp: dict[str, Any] = {
+                "ok": False,
+                "request_id": request_id,
+                "station": busy_station,
+                "pose": _pose_list(busy_pose) if busy_pose is not None else [],
+                "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
+                "error": "navigation_busy",
+                "meta": {"failure_case": "service_busy"},
+            }
+            resp.update(extras)
+            return resp
 
-        response.update(extras)
-        return response
+        finalized = False
+        try:
+            watch_thread = self._start_watchdog(request_id, timeout_s, done_event, cancel_event)
+            try:
+                result = execute_fn(cancel_event)
+            except Exception as exc:
+                result = {"last_result": "error", "last_error": str(exc)}
+            finally:
+                done_event.set()
+                if watch_thread is not None:
+                    watch_thread.join()
+
+            raw_actual = _pose_from_status(result)
+            actual_pose = self._raw_to_local(raw_actual) if raw_actual is not None else self._safe_pose()
+            actual_pose_list = _pose_list(actual_pose) if actual_pose is not None else []
+
+            with self._lock:
+                self._wait_cancels_locked()
+                latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
+                timed_out = self._timeout_requested or result.get("last_result") == "timeout"
+                cancelled = (
+                    (self._cancel_requested or result.get("last_result") == "stopped")
+                    and not timed_out
+                )
+                reached = result.get("last_result") == "reached" and not timed_out and not cancelled
+
+                if reached:
+                    resolved_station = (
+                        on_success_station(actual_pose, prev_station)
+                        if actual_pose is not None
+                        else target_station
+                    )
+                    self._current_station = resolved_station
+                    self._station_anchor_pose = actual_pose if resolved_station else None
+                    self._last_error = None
+                    response: dict[str, Any] = {
+                        "ok": True,
+                        "request_id": request_id,
+                        "station": resolved_station,
+                        "pose": actual_pose_list,
+                        "latency_ms": latency_ms,
+                        "error": None,
+                    }
+                elif timed_out:
+                    self._current_station = ""
+                    self._station_anchor_pose = None
+                    self._last_error = "navigation_timeout"
+                    response = {
+                        "ok": False,
+                        "request_id": request_id,
+                        "station": "",
+                        "pose": actual_pose_list,
+                        "latency_ms": latency_ms,
+                        "error": "navigation_timeout",
+                        "meta": {"failure_case": "timeout"},
+                    }
+                elif cancelled:
+                    self._current_station = ""
+                    self._station_anchor_pose = None
+                    self._last_error = "cancelled"
+                    response = {
+                        "ok": False,
+                        "request_id": request_id,
+                        "station": "",
+                        "pose": actual_pose_list,
+                        "latency_ms": latency_ms,
+                        "error": "cancelled",
+                    }
+                else:
+                    error_msg = str(result.get("last_error") or "navigation_failed")
+                    self._current_station = ""
+                    self._station_anchor_pose = None
+                    self._last_error = error_msg
+                    response = {
+                        "ok": False,
+                        "request_id": request_id,
+                        "station": "",
+                        "pose": actual_pose_list,
+                        "latency_ms": latency_ms,
+                        "error": error_msg,
+                    }
+
+                self._reset_idle_locked()
+                finalized = True
+
+            response.update(extras)
+            return response
+        finally:
+            if not finalized:
+                done_event.set()
+                with self._lock:
+                    self._wait_cancels_locked()
+                    self._current_station = ""
+                    self._station_anchor_pose = None
+                    self._reset_idle_locked()
 
     def _resolve_segments(self, payload: dict[str, Any]) -> tuple[str, list[tuple[str, Pose2D]]]:
         raw_wps = payload.get("waypoints")
@@ -655,8 +730,6 @@ class NavigationApi:
                 except KeyError as exc:
                     raise ValueError(f"unknown station: {name}") from exc
                 segments.append((name, self._pose_from_value(saved)))
-            if not segments:
-                raise ValueError("waypoints must contain at least one station")
             cur_pose = self._safe_pose()
             cur_station = self._resolve_current_station(cur_pose) if cur_pose is not None else ""
             if len(segments) >= 2 and cur_station == segments[0][0]:
@@ -691,7 +764,6 @@ class NavigationApi:
                     return {"last_result": "stopped", "last_error": None}
                 with self._lock:
                     self._target_station = wp_name
-                    self._target_pose = local_pose
                 last_res = self.navigator.goto(self._local_to_raw(local_pose), cancel_event=cancel_ev)
                 if last_res.get("last_result") != "reached" or cancel_ev.is_set():
                     return last_res
@@ -703,7 +775,6 @@ class NavigationApi:
             cancel_token=cancel_token,
             timeout_s=timeout_s,
             target_station=station,
-            target_pose=segments[-1][1],
             execute_fn=_execute,
             on_success_station=lambda _pose, _prev: station,
             extra_fields={"route": route_names, "completed_waypoints": completed_waypoints},
@@ -729,6 +800,8 @@ class NavigationApi:
         def _execute(cancel_ev: threading.Event) -> dict[str, Any]:
             if forward_m == 0.0 and left_m == 0.0 and turn_deg == 0.0:
                 pose = self.navigator.backend.get_pose()
+                if not cancel_ev.is_set():
+                    self.navigator.clear_last_error()
                 return {
                     "pose": _pose_dict(pose),
                     "last_result": "stopped" if cancel_ev.is_set() else "reached",
@@ -753,7 +826,6 @@ class NavigationApi:
             cancel_token=cancel_token,
             timeout_s=timeout_s,
             target_station=requested_station,
-            target_pose=None,
             execute_fn=_execute,
             on_success_station=_preserve_station,
             extra_fields={"delta": delta},
@@ -784,11 +856,7 @@ class NavigationApi:
                         "request_id": request_id or active_id or "",
                         "error": "cancel_token_mismatch",
                     }
-                self._cancel_requested = True
-                self._state = "stopping"
-                if self._active_cancel_event is not None:
-                    self._active_cancel_event.set()
-                self._cancels_in_flight += 1
+                self._begin_cancel_locked()
                 effective_id = active_id or request_id or ""
         self._finish_navigator_cancel()
         return {"ok": True, "request_id": effective_id}
@@ -800,29 +868,24 @@ class NavigationApi:
         command = payload.get("command")
         if command == "stop":
             with self._lock:
-                if self._state in ("navigating", "stopping") or self.navigator.active:
-                    self._cancel_requested = True
-                    self._state = "stopping"
-                    if self._active_cancel_event is not None:
-                        self._active_cancel_event.set()
-                self._cancels_in_flight += 1
+                self._begin_cancel_locked()
             self._finish_navigator_cancel()
             return self.navigator.status()
 
         place_name = ""
         if command == "goto":
             target = Pose2D(
-                float(payload["x"]),
-                float(payload["y"]),
-                float(payload.get("yaw_rad", 0.0)),
+                _finite_float(payload["x"], "x"),
+                _finite_float(payload["y"], "y"),
+                _finite_float(payload.get("yaw_rad", 0.0), "yaw_rad"),
             )
 
             def exec_fn(cancel_ev: threading.Event) -> dict[str, Any]:
                 return self.navigator.goto(self._local_to_raw(target), cancel_event=cancel_ev)
         elif command == "relative":
-            fwd = float(payload.get("forward_m", 0.0))
-            left = float(payload.get("left_m", 0.0))
-            turn = float(payload.get("turn_deg", 0.0))
+            fwd = _finite_float(payload.get("forward_m", 0.0), "forward_m")
+            left = _finite_float(payload.get("left_m", 0.0), "left_m")
+            turn = _finite_float(payload.get("turn_deg", 0.0), "turn_deg")
 
             def exec_fn(cancel_ev: threading.Event) -> dict[str, Any]:
                 return self.navigator.relative(fwd, left, turn, cancel_event=cancel_ev)
@@ -840,6 +903,7 @@ class NavigationApi:
             if self._is_busy_locked():
                 raise RuntimeError("another navigation command is active")
             cancel_event = threading.Event()
+            self._motion_seq += 1
             self._state = "navigating"
             self._request_id = ""
             self._cancel_token = ""
@@ -849,40 +913,41 @@ class NavigationApi:
             self._timeout_requested = False
             self._active_cancel_event = cancel_event
 
+        finalized = False
         try:
             result = exec_fn(cancel_event)
-        except Exception as exc:
+            raw_actual = _pose_from_status(result)
+            actual_pose = self._raw_to_local(raw_actual) if raw_actual is not None else self._safe_pose()
+            with self._lock:
+                self._wait_cancels_locked()
+                if place_name and result.get("last_result") == "reached" and actual_pose is not None:
+                    self._current_station = place_name
+                    self._station_anchor_pose = actual_pose
+                else:
+                    self._current_station = ""
+                    self._station_anchor_pose = None
+                self._last_error = result.get("last_error")
+                self._reset_idle_locked()
+                finalized = True
+            return result
+        except BaseException as exc:
             with self._lock:
                 self._wait_cancels_locked()
                 self._last_error = str(exc)
                 self._current_station = ""
                 self._station_anchor_pose = None
-                self._state = "ready"
-                self._active_cancel_event = None
-                self._cancel_requested = False
-                self._timeout_requested = False
+                self._reset_idle_locked()
+                finalized = True
             raise
-
-        raw_actual = _pose_from_status(result)
-        actual_pose = self._raw_to_local(raw_actual) if raw_actual is not None else self._safe_pose()
-        with self._lock:
-            self._wait_cancels_locked()
-            if place_name and result.get("last_result") == "reached" and actual_pose is not None:
-                self._current_station = place_name
-                self._station_anchor_pose = actual_pose
-            else:
-                self._current_station = ""
-                self._station_anchor_pose = None
-            self._last_error = result.get("last_error")
-            self._state = "ready"
-            self._active_cancel_event = None
-            self._cancel_requested = False
-            self._timeout_requested = False
-        return result
+        finally:
+            if not finalized:
+                with self._lock:
+                    self._wait_cancels_locked()
+                    self._reset_idle_locked()
 
     def wait_for_idle(self, timeout_s: float = 2.0) -> bool:
         deadline = time.monotonic() + max(0.0, float(timeout_s))
-        while time.monotonic() < deadline:
+        while True:
             with self._lock:
                 if (
                     self._state == "ready"
@@ -890,5 +955,6 @@ class NavigationApi:
                     and not self.navigator.active
                 ):
                     return True
+            if time.monotonic() >= deadline:
+                return False
             time.sleep(0.005)
-        return False

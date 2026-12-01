@@ -6,6 +6,7 @@ import argparse
 import base64
 import html as html_lib
 import json
+import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -86,14 +87,20 @@ def _mime(fmt: str) -> str:
 class Handler(BaseHTTPRequestHandler):
     """对 Agent 暴露 /health、/frame（JSON）和 /image.jpg（单图）。"""
 
-    def _send(self, status: int, content_type: str, raw: bytes) -> None:
-        """发一段原始字节，统一 no-store。"""
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(raw)
+    def _send(self, status: int, content_type: str, raw: bytes,
+              headers: dict[str, str] | None = None) -> None:
+        """发一段原始字节，统一 no-store；客户端断开连接时静默忽略。"""
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _json(self, status: int, body: dict[str, Any]) -> None:
         """以 JSON 形式应答。"""
@@ -121,8 +128,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(503, {"ok": False, "error": "frame_not_ready", "camera": selected})
                 return
             if path == "/image.jpg":
-                image, fmt, _ = next(iter(frames.values()))
-                self._send(200, _mime(fmt), image)
+                image, fmt, timestamp_ms = next(iter(frames.values()))
+                self._send(200, _mime(fmt), image, headers={"X-Frame-Timestamp-Ms": str(timestamp_ms)})
                 return
             images: dict[str, str] = {}
             timestamps: dict[str, int] = {}
@@ -166,8 +173,11 @@ async function preview(img) {{
     }}
     const start = performance.now();
     const loaded = await new Promise(resolve => {{
-      img.onload = () => resolve(true);
-      img.onerror = () => resolve(false);
+      let done = false;
+      const finish = ok => {{ if (done) return; done = true; clearTimeout(timer); resolve(ok); }};
+      const timer = setTimeout(() => finish(false), 5000);
+      img.onload = () => finish(true);
+      img.onerror = () => finish(false);
       img.src = url + '&t=' + Date.now();
     }});
     const delay = loaded ? Math.max(0, periodMs - (performance.now() - start)) : 1000;
@@ -217,15 +227,21 @@ def main() -> None:
     spin_thread.start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.daemon_threads = True
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(0)))
     print(f"Camera bridge listening on http://{args.host}:{args.port} cameras={CAMERA.topic_names()}", flush=True)
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     finally:
         server.server_close()
-        rclpy.shutdown()
-        CAMERA.destroy_node()
+        try:
+            CAMERA.destroy_node()
+        except Exception:
+            pass
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

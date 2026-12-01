@@ -22,7 +22,7 @@ services:
     url: http://127.0.0.1:8002
   camera:
     url: http://192.168.0.11:8003
-    # 默认仅使用 head；后续 Orin 相机桥接开启 torso 后，可改为 [head, torso]（缺帧自动回退单 head）。
+    # Orin 相机桥接已支持 head 与 torso；改为 [head, torso] 即可启用双视角拼图（缺帧自动回退单 head）。
     views: [head]
   llm:
     # 更换多模态服务时，只需修改 url、model 和 api_key。

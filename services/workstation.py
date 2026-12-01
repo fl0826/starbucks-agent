@@ -285,7 +285,14 @@ def ensure(name, cmd):
         time.sleep(0.2)
     else:
         if child and child.poll() is None:
-            child.terminate()
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+                child.wait(timeout=3)
+            except (ProcessLookupError, subprocess.TimeoutExpired, OSError):
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except OSError:
+                    pass
         raise RuntimeError(f"{name} 未就绪，请查看 {log}")
     if child and child.poll() is not None:
         raise RuntimeError(f"{name} 启动退出，请查看 {log}")
@@ -379,8 +386,7 @@ def start_pages():
         label = "无线" if name == "wifi" else "有线"
         print(f"{label}  控制台 http://{host}:{PORT}/   相机备用 http://{host}:{PREVIEW_PORT}/")
         if name == "wifi":
-            info = WIFI_INFO if host == WIFI else detect_wifi_info()
-            print(_wifi_network_hint(info))
+            print(_wifi_network_hint(WIFI_INFO))
     if "wifi" not in PAGE_HOSTS:
         stale = _find_proc_pid("wifi")
         if stale is not None:
@@ -432,10 +438,29 @@ async def wifi_pages(initial_host):
     current = initial_host
     current_ssid = WIFI_INFO.get("ssid", "") if initial_host == WIFI else ""
     servers = []
+    active_relays = set()
+
+    def track_relay(host, port):
+        async def _handle(reader, writer):
+            task = asyncio.current_task()
+            if task is not None:
+                active_relays.add(task)
+            try:
+                await relay(host, port, reader, writer)
+            finally:
+                if task is not None:
+                    active_relays.discard(task)
+        return _handle
 
     async def close_servers():
         for srv in servers:
             srv.close()
+        for task in list(active_relays):
+            task.cancel()
+        if active_relays:
+            await asyncio.gather(*list(active_relays), return_exceptions=True)
+            active_relays.clear()
+        for srv in servers:
             await srv.wait_closed()
         servers.clear()
 
@@ -443,9 +468,9 @@ async def wifi_pages(initial_host):
         await close_servers()
         if not host or host == LAN:
             return
-        s1 = await asyncio.start_server(partial(relay, "127.0.0.1", PORT), host, PORT)
+        s1 = await asyncio.start_server(track_relay("127.0.0.1", PORT), host, PORT)
         try:
-            s2 = await asyncio.start_server(partial(relay, ORIN, 8003), host, PREVIEW_PORT)
+            s2 = await asyncio.start_server(track_relay(ORIN, 8003), host, PREVIEW_PORT)
         except Exception:
             s1.close()
             await s1.wait_closed()
@@ -458,7 +483,7 @@ async def wifi_pages(initial_host):
             await asyncio.Future()
         while True:
             await asyncio.sleep(5)
-            latest_info = detect_wifi_info()
+            latest_info = await asyncio.to_thread(detect_wifi_info)
             latest = latest_info["ip"]
             latest_ssid = latest_info["ssid"]
             if latest == current and (not current or servers):
@@ -490,7 +515,7 @@ def main(args):
     if args == ["lan"]:
         return asyncio.run(lan_pages(LAN))
     if args == ["wifi"]:
-        return asyncio.run(wifi_pages(PAGE_HOSTS.get("wifi") or detect_wifi_ip()))
+        return asyncio.run(wifi_pages(PAGE_HOSTS.get("wifi") or WIFI))
     folder = CAM_LOG if args in (["camera-start"], ["camera-stop"]) else LOGS
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "control.lock").open("a") as lock:

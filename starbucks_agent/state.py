@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 from dataclasses import dataclass, field
 from enum import Enum
@@ -15,6 +16,44 @@ if TYPE_CHECKING:
 
 
 MAX_AUXILIARY_FRAMES = 6
+
+
+def finite_float(value: Any, *, default: float | None = None) -> float | None:
+    """把非布尔数值转为有限 float；非法值返回 default。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def normalize_pose(raw: Any) -> list[float]:
+    """兼容 [x, y, yaw] 列表和 {x, y, yaw_rad|yaw} 字典两种位姿格式。"""
+    if isinstance(raw, dict):
+        if "x" not in raw and "y" not in raw:
+            return []
+        raw_yaw = raw.get("yaw_rad")
+        if raw_yaw is None:
+            raw_yaw = raw.get("yaw")
+        x = finite_float(raw.get("x", 0.0))
+        y = finite_float(raw.get("y", 0.0))
+        yaw = finite_float(raw_yaw, default=0.0)
+        if x is None or y is None or yaw is None:
+            return []
+        return [x, y, yaw]
+    if isinstance(raw, (list, tuple)):
+        out: list[float] = []
+        for item in raw:
+            val = finite_float(item)
+            if val is None:
+                return []
+            out.append(val)
+        return out
+    return []
 
 
 class Verdict(str, Enum):
@@ -328,7 +367,16 @@ class Memory:
             try:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
-                    self.data = loaded
+                    sanitized: dict[str, dict[str, int]] = {}
+                    for step, bucket in loaded.items():
+                        if not isinstance(step, str) or not isinstance(bucket, dict):
+                            continue
+                        clean_bucket: dict[str, int] = {"pass": 0, "fail": 0, "unknown": 0}
+                        for key, count in bucket.items():
+                            if isinstance(key, str) and type(count) is int and count >= 0:
+                                clean_bucket[key] = count
+                        sanitized[step] = clean_bucket
+                    self.data = sanitized
             except (OSError, ValueError):
                 self.data = {}
 

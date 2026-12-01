@@ -138,11 +138,15 @@ def _find_structured_drink(parsed: dict[str, Any], drinks: dict[str, dict[str, A
 
     先按 drink_id 精确匹配；匹配不上再拿名称走一遍文字匹配（LLM 偶尔返回中文名）。
     """
-    candidate = str(parsed.get("drink_id", parsed.get("drink", "")))
+    raw_candidate = parsed.get("drink_id")
+    if raw_candidate is None:
+        raw_candidate = parsed.get("drink")
+    candidate = "" if raw_candidate is None else str(raw_candidate).strip()
     if candidate in drinks:
         return candidate, drinks[candidate]
-    name = str(parsed.get("name", candidate))
-    return _find_drink(name, drinks)
+    raw_name = parsed.get("name")
+    name = candidate if raw_name is None else str(raw_name).strip()
+    return _find_drink(name, drinks) if name else None
 
 
 def resolve_recipe(text: str, parsed: dict[str, Any] | None,
@@ -308,10 +312,10 @@ def _vla_step(ctx: Ctx, rt: Runtime, step: str, instruction: str) -> StepOutcome
     """
     request_id = f"vla-{uuid.uuid4().hex}"
     ctx.current_instruction = instruction
-    ctx.active_request_id = request_id
-    ctx.active_port = "vla"
     if rt.stop_event.is_set():
         return StepOutcome(ok=False, error="manual_stop", request_id=request_id)
+    ctx.active_request_id = request_id
+    ctx.active_port = "vla"
     request = VlaRequest(
         step=step, instruction=instruction, request_id=request_id,
     )
@@ -331,10 +335,10 @@ def _vla_step(ctx: Ctx, rt: Runtime, step: str, instruction: str) -> StepOutcome
     observation = result.meta.get("observation")
     if isinstance(observation, dict):
         ctx.observation = Observation(
-            images=dict(observation.get("images", {})),
-            joints=list(observation.get("joints", [])),
-            eef=dict(observation.get("eef", {})),
-            measurements=dict(observation.get("measurements", observation.get("measure", {}))),
+            images=dict(observation.get("images") or {}),
+            joints=list(observation.get("joints") or []),
+            eef=dict(observation.get("eef") or {}),
+            measurements=dict(observation.get("measurements") or observation.get("measure") or {}),
             step=step, source="vla",
         )
     return StepOutcome(ok=result.ok, meta=result.meta, error=result.error,

@@ -156,14 +156,15 @@ class Orchestrator:
         except Exception:
             return False
 
-    def _cancel_active(self, ctx: Ctx) -> None:
+    def _cancel_active(self, ctx: Ctx) -> bool:
         """取消 ctx 上登记的那个活动请求，并立即清空登记。
 
         先清空再取消是刻意的：即使取消失败，也不会让迟到响应被误认成当前步骤。
         """
-        self._cancel_request(ctx.active_port, ctx.active_request_id)
+        port, request_id = ctx.active_port, ctx.active_request_id
         ctx.active_request_id = ""
         ctx.active_port = ""
+        return self._cancel_request(port, request_id)
 
     def _wait_for_call(self, call: Callable[[], Any], timeout_s: float) -> tuple[str, Any]:
         """限时等待一次服务调用；超时线程的迟到结果不再读取。"""
@@ -190,9 +191,11 @@ class Orchestrator:
             thread.join(timeout=min(0.05, remaining))
         return results.get_nowait()
 
-    def _visual_frame(self, skill: Skill, after_ms: int = 0) -> Observation:
+    def _visual_frame(self, skill: Skill, after_ms: int = 0, *,
+                      budget_s: float | None = None) -> Observation:
         """在一次取帧预算内等时间戳更新，冻结的画面按无图处理。"""
-        deadline = time.monotonic() + self.rt.cfg.timeout_s
+        budget = self.rt.cfg.timeout_s if budget_s is None else min(self.rt.cfg.timeout_s, max(0.001, budget_s))
+        deadline = time.monotonic() + budget
         while not self.rt.stop_event.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -245,17 +248,28 @@ class Orchestrator:
         )
 
     @staticmethod
-    def _nav_failure_case(result: NavResult) -> str:
+    def _classify_error_case(error: str | None) -> str | None:
+        """按错误文本归类已知故障类型；安全类冲突与取消绝不归为可自动重试的 timeout。"""
+        err = str(error or "").lower()
+        if "chassis_topic_conflict" in err:
+            return "chassis_topic_conflict"
+        if "tracking_error_exceeded" in err:
+            return "tracking_error_exceeded"
+        if "manual_stop" in err or "cancel" in err:
+            return "cancelled"
+        if "timeout" in err or "transport" in err:
+            return "timeout"
+        if "busy" in err or "not_ready" in err:
+            return "service_busy"
+        return None
+
+    @classmethod
+    def _nav_failure_case(cls, result: NavResult) -> str:
         """把导航失败归成几类，供恢复策略按 case 查候选动作。"""
         explicit = result.meta.get("failure_case")
         if explicit:
             return str(explicit)
-        error = str(result.error or "").lower()
-        if "timeout" in error or "transport" in error or "cancel" in error:
-            return "timeout"
-        if "busy" in error or "not_ready" in error:
-            return "service_busy"
-        return "nav_failure"
+        return cls._classify_error_case(result.error) or "nav_failure"
 
     def _refresh_diagnostic_observation(self, skill: Skill, ctx: Ctx, outcome: StepOutcome) -> None:
         """为异常诊断读取最新相机帧。"""
@@ -341,7 +355,7 @@ class Orchestrator:
                     return self._stop_step(ctx, outcome)
                 if time.monotonic() >= deadline:
                     break
-                sample = self._visual_frame(skill)
+                sample = self._visual_frame(skill, budget_s=max(0.05, deadline - time.monotonic()))
                 sample_head = sample.images.get("head")
                 if sample_head and (not last_stamp or sample.timestamp_ms > last_stamp):
                     if not base_stamp:
@@ -361,9 +375,21 @@ class Orchestrator:
         completed_streak = 0
         last_completed_stamp = 0
         history_slots = MAX_AUXILIARY_FRAMES - (1 if ctx.success_example else 0)
+        llm_budget = max(self.rt.cfg.effective_llm_timeout_s + 2.0, 5.0)
+
+        def _report(phase: str) -> None:
+            lat_list = outcome.meta.get("completion_latency_ms") or []
+            ctx.report(
+                phase, poll_index, last_poll,
+                confirm_streak=completed_streak,
+                confirm_required=ctx.completion_confirmations,
+                last_vision_ms=(lat_list[-1] if lat_list else None),
+                vision_reason=str(outcome.meta.get("vision_reason") or ""),
+            )
+
         while not self.rt.stop_event.is_set():
             cycle_started = time.perf_counter()
-            ctx.report("waiting_frame", poll_index, last_poll)
+            _report("waiting_frame")
             frame = self._visual_frame(skill, after_ms=last_stamp)
             head = frame.images.get("head")
             has_image = bool(head) if ctx.visual_history else any(frame.images.values())
@@ -376,14 +402,7 @@ class Orchestrator:
                 _append_history(history_buffer, frame.timestamp_ms, head)
                 continue
             poll_index += 1
-            lat_list = outcome.meta.get("completion_latency_ms") or []
-            ctx.report(
-                "verifying", poll_index, last_poll,
-                confirm_streak=completed_streak,
-                confirm_required=ctx.completion_confirmations,
-                last_vision_ms=(lat_list[-1] if lat_list else None),
-                vision_reason=str(outcome.meta.get("vision_reason") or ""),
-            )
+            _report("verifying")
             outcome.meta.setdefault("frame_latency_ms", []).append(
                 round((time.perf_counter() - cycle_started) * 1000.0, 3)
             )
@@ -415,10 +434,17 @@ class Orchestrator:
             }
             verify_started = time.perf_counter()
             if has_image:
-                try:
-                    result = dict(self.rt.llm.verify_completion(payload) or {})
-                except Exception as exc:
-                    result = {"completed": False, "reason": f"verifier_error:{type(exc).__name__}"}
+                call_kind, call_val = self._wait_for_call(
+                    lambda p=payload: self.rt.llm.verify_completion(p), llm_budget
+                )
+                if call_kind == "stopped":
+                    break
+                if call_kind == "timeout":
+                    result = {"completed": False, "reason": "verifier_error:TimeoutError"}
+                elif call_kind == "error":
+                    result = {"completed": False, "reason": f"verifier_error:{type(call_val).__name__}"}
+                else:
+                    result = dict(call_val or {})
             else:
                 result = {"completed": False, "reason": "camera_image_unavailable"}
             outcome.meta.setdefault("completion_latency_ms", []).append(
@@ -470,13 +496,7 @@ class Orchestrator:
                 outcome.meta["frame_latency_ms"][-1], outcome.meta["completion_latency_ms"][-1],
                 detail_text, json.dumps(payload["instruction"], ensure_ascii=False),
             )
-            ctx.report(
-                "verifying", poll_index, last_poll,
-                confirm_streak=completed_streak,
-                confirm_required=ctx.completion_confirmations,
-                last_vision_ms=outcome.meta["completion_latency_ms"][-1],
-                vision_reason=outcome.meta["vision_reason"],
-            )
+            _report("verifying")
             if self.rt.stop_event.is_set():
                 break
             limit_reached = max_polls > 0 and poll_index >= max_polls
@@ -612,31 +632,25 @@ class Orchestrator:
             )
             degraded = nav_degraded + degraded
             elapsed = time.perf_counter() - t0
+            needs_manual = (
+                not ctx.abort
+                and verdict in {Verdict.FAIL, Verdict.UNKNOWN}
+                and (policy == "manual" or bool(outcome.meta.get("requires_manual")))
+            )
+            if needs_manual:
+                degraded.append("manual_intervention_required")
 
-            ctx.record(StepRecord(
-                step=name, station=skill.station, verdict=verdict.value,
-                instruction=ctx.current_instruction, timeout_s=step_timeout_s,
-                nav_timeout_s=nav_timeout_s,
-                completion_polls=int(outcome.meta.get("completion_polls", 0)),
-                completion_latency_ms=list(outcome.meta.get("completion_latency_ms", [])),
-                frame_latency_ms=list(outcome.meta.get("frame_latency_ms", [])),
-                vision_cycle_latency_ms=list(outcome.meta.get("vision_cycle_latency_ms", [])),
-                attempts=attempts, degraded=degraded, elapsed_s=elapsed,
-                error=outcome.error,
-                state=ctx.state.value,
-                diagnosis=dict(outcome.meta.get("diagnosis", {})),
-                attempt_verdicts=attempt_verdicts,
-                vision_reason=str(outcome.meta.get("vision_reason", "") or ""),
-            ))
-            for attempt_verdict in attempt_verdicts:
-                self.rt.memory.bump(name, attempt_verdict)
+            self._record_step(
+                ctx, skill, verdict=verdict, timeout_s=step_timeout_s, nav_timeout_s=nav_timeout_s,
+                attempts=attempts, degraded=degraded, elapsed_s=elapsed, error=outcome.error,
+                attempt_verdicts=attempt_verdicts, outcome=outcome,
+            )
 
             if ctx.abort:
                 break
             if verdict in {Verdict.FAIL, Verdict.UNKNOWN}:
                 self._cancel_active(ctx)
-                if policy == "manual" or outcome.meta.get("requires_manual"):
-                    degraded.append("manual_intervention_required")
+                if needs_manual:
                     self._abort(ctx, f"manual_intervention_required:{name}")
                 else:
                     self._abort(ctx, f"step_{verdict.value}:{name}")
@@ -704,6 +718,7 @@ class Orchestrator:
             attempts = 1
         ctx.transition(TaskState.VERIFYING, reason="measure_check", step=skill.name)
         verdict = self._verify_attempt(skill, ctx, outcome, degraded, attempt_verdicts)
+        retries_used = 0
 
         while (verdict is not Verdict.PASS and not ctx.abort and not self.rt.stop_event.is_set()
                and self.rt.cfg.recovery_enabled):
@@ -715,14 +730,14 @@ class Orchestrator:
             action = str(diagnosis.get("action", "manual"))
             case = self.rt.cfg.recovery.get(str(diagnosis.get("case_id", "")), {})
             case_retries = int(case.get("max_retries", max_retries)) if isinstance(case, dict) else max_retries
-            allowed_retries = min(max_retries, case_retries)
+            allowed_retries = max(0, min(max_retries, case_retries))
 
             if action in {"pass", "accept", "success"}:
                 verdict = Verdict.PASS
                 attempt_verdicts.append(Verdict.PASS.value)
                 break
 
-            if action in {"reobserve", "retry"} and attempts <= allowed_retries:
+            if action in {"reobserve", "retry"} and retries_used < allowed_retries:
                 if action == "reobserve":
                     # 重新观察只验收已接收的当前任务；未接收的请求不能凭图放行。
                     if not outcome.ok or not outcome.request_id:
@@ -738,8 +753,9 @@ class Orchestrator:
                     break
                 ctx.active_request_id = ""
                 ctx.active_port = ""
+                retries_used += 1
                 ctx.transition(TaskState.RECOVERING, reason=f"{action}:{skill.name}", step=skill.name)
-                degraded.append(f"{action}#{attempts}")
+                degraded.append(f"{action}#{retries_used}")
                 ctx.transition(TaskState.EXECUTING, reason="recovery_execute", step=skill.name)
                 outcome = self._vla_preflight(skill, ctx)
                 if outcome is None:
@@ -750,22 +766,20 @@ class Orchestrator:
                 continue
 
             # 没有剩余恢复预算，或者 GPT 选择人工/终止；保留原始三态结果给上层。
-            if action in {"manual", "abort", "stop"} or attempts > allowed_retries:
-                outcome.meta["requires_manual"] = action == "manual" or attempts > allowed_retries
+            if action in {"manual", "abort", "stop"} or retries_used >= allowed_retries:
+                outcome.meta["requires_manual"] = action == "manual" or retries_used >= allowed_retries
             break
 
         return outcome, verdict, attempts, degraded, attempt_verdicts
 
-    @staticmethod
-    def _failure_case(outcome, verdict: Verdict) -> str:
+    @classmethod
+    def _failure_case(cls, outcome, verdict: Verdict) -> str:
         """把这一步的失败归成一类，用来在 recovery.yaml 里查候选动作。"""
         if outcome.meta.get("failure_case"):
             return str(outcome.meta["failure_case"])
-        error = str(outcome.error or "").lower()
-        if "timeout" in error or "transport" in error or "cancel" in error:
-            return "timeout"
-        if "busy" in error or "not_ready" in error:
-            return "service_busy"
+        classified = cls._classify_error_case(outcome.error)
+        if classified:
+            return classified
         if verdict is Verdict.UNKNOWN:
             return "no_measure" if "measure" not in outcome.meta else "unknown_result"
         return "measure_mismatch" if "measure" in outcome.meta else "default_failure"
@@ -819,13 +833,65 @@ class Orchestrator:
             return False
         return True
 
+    def _record_step(
+        self,
+        ctx: Ctx,
+        skill: Skill,
+        *,
+        verdict: Verdict,
+        timeout_s: float,
+        nav_timeout_s: float,
+        attempts: int,
+        degraded: list[str],
+        elapsed_s: float,
+        error: str | None,
+        attempt_verdicts: list[str],
+        outcome: StepOutcome | None = None,
+        diagnosis: dict[str, Any] | None = None,
+    ) -> None:
+        """统一写入 StepRecord 并累加跨杯内存统计。"""
+        meta = outcome.meta if outcome is not None else {}
+        ctx.record(StepRecord(
+            step=skill.name,
+            station=skill.station,
+            verdict=verdict.value,
+            instruction=ctx.current_instruction,
+            timeout_s=timeout_s,
+            nav_timeout_s=nav_timeout_s,
+            completion_polls=int(meta.get("completion_polls", 0)),
+            completion_latency_ms=list(meta.get("completion_latency_ms", [])),
+            frame_latency_ms=list(meta.get("frame_latency_ms", [])),
+            vision_cycle_latency_ms=list(meta.get("vision_cycle_latency_ms", [])),
+            attempts=attempts,
+            degraded=list(degraded),
+            elapsed_s=elapsed_s,
+            error=error,
+            state=ctx.state.value,
+            diagnosis=dict(diagnosis if diagnosis is not None else meta.get("diagnosis", {})),
+            attempt_verdicts=list(attempt_verdicts),
+            vision_reason=str(meta.get("vision_reason", "") or ""),
+        ))
+        for attempt_verdict in attempt_verdicts:
+            self.rt.memory.bump(skill.name, attempt_verdict)
+
     def _run_navigation_step(self, skill: Skill, step_cfg: dict[str, Any], ctx: Ctx,
                              step_timeout_s: float, nav_timeout_s: float) -> None:
-        """独立纯导航步骤：先连续视觉确认机械臂与视角静止，再调用底盘导航（不下发 VLA）。"""
+        """独立纯导航步骤：先校验导航开关与站点，再连续视觉确认静止，最后调用底盘导航（不下发 VLA）。"""
         t0 = time.perf_counter()
         ctx.current_instruction = str(step_cfg.get("instruction") or "")
         outcome = StepOutcome(ok=True)
         cfg = self.rt.cfg
+
+        if not cfg.navigation_enabled:
+            self._abort_nav_step(ctx, skill, nav_timeout_s, 0, [], "navigation_disabled",
+                                 verdict=Verdict.FAIL, reason=f"navigation_disabled:{skill.name}",
+                                 elapsed_s=time.perf_counter() - t0, outcome=outcome)
+            return
+        if not skill.station:
+            self._abort_nav_step(ctx, skill, nav_timeout_s, 0, [], "station_missing",
+                                 verdict=Verdict.FAIL, reason=f"station_missing:{skill.name}",
+                                 elapsed_s=time.perf_counter() - t0, outcome=outcome)
+            return
 
         needs_stillness = (
             bool(step_cfg.get("stillness_check", False))
@@ -839,85 +905,58 @@ class Orchestrator:
                     outcome.meta["_before"] = before
             ctx.transition(TaskState.VERIFYING, reason="stillness_check", step=skill.name)
             verdict = self._monitor_visual_completion(skill, ctx, outcome)
+            if self.rt.stop_event.is_set():
+                verdict = Verdict.UNKNOWN
             if verdict is not Verdict.PASS or ctx.abort or self.rt.stop_event.is_set():
                 if not ctx.abort:
                     reason = "manual_stop" if self.rt.stop_event.is_set() else f"step_{verdict.value}:{skill.name}"
                     self._abort(ctx, reason)
-                ctx.record(StepRecord(
-                    step=skill.name, station=skill.station, verdict=verdict.value,
-                    instruction=ctx.current_instruction, timeout_s=step_timeout_s,
-                    nav_timeout_s=nav_timeout_s,
-                    completion_polls=int(outcome.meta.get("completion_polls", 0)),
-                    completion_latency_ms=list(outcome.meta.get("completion_latency_ms", [])),
-                    frame_latency_ms=list(outcome.meta.get("frame_latency_ms", [])),
-                    vision_cycle_latency_ms=list(outcome.meta.get("vision_cycle_latency_ms", [])),
+                self._record_step(
+                    ctx, skill, verdict=verdict, timeout_s=step_timeout_s, nav_timeout_s=nav_timeout_s,
                     attempts=1, degraded=[], elapsed_s=time.perf_counter() - t0,
                     error=outcome.error or ("manual_stop" if self.rt.stop_event.is_set() else "stillness_unconfirmed"),
-                    state=ctx.state.value,
-                    attempt_verdicts=[verdict.value],
-                    vision_reason=str(outcome.meta.get("vision_reason", "") or ""),
-                ))
-                self.rt.memory.bump(skill.name, verdict.value)
+                    attempt_verdicts=[verdict.value], outcome=outcome,
+                )
                 return
 
-        if not cfg.navigation_enabled:
-            self._abort_nav_step(ctx, skill, nav_timeout_s, 0, [], "navigation_disabled",
-                                 verdict=Verdict.FAIL, reason=f"navigation_disabled:{skill.name}")
-            return
-        if not skill.station:
-            self._abort_nav_step(ctx, skill, nav_timeout_s, 0, [], "station_missing",
-                                 verdict=Verdict.FAIL, reason=f"station_missing:{skill.name}")
-            return
-
-        nav_degraded = self._ensure_station(skill, ctx, nav_timeout_s)
+        nav_degraded = self._ensure_station(skill, ctx, nav_timeout_s, started_at=t0, vision_outcome=outcome)
         if ctx.abort:
-            if ctx.records and ctx.records[-1].step == skill.name:
-                rec = ctx.records[-1]
-                rec.instruction = ctx.current_instruction
-                rec.completion_polls = int(outcome.meta.get("completion_polls", 0))
-                rec.completion_latency_ms = list(outcome.meta.get("completion_latency_ms", []))
-                rec.frame_latency_ms = list(outcome.meta.get("frame_latency_ms", []))
-                rec.vision_cycle_latency_ms = list(outcome.meta.get("vision_cycle_latency_ms", []))
-                rec.elapsed_s = time.perf_counter() - t0
-                rec.vision_reason = str(outcome.meta.get("vision_reason", "") or "")
             return
 
-        ctx.record(StepRecord(
-            step=skill.name, station=skill.station, verdict=Verdict.PASS.value,
-            instruction=ctx.current_instruction, timeout_s=step_timeout_s,
-            nav_timeout_s=nav_timeout_s,
-            completion_polls=int(outcome.meta.get("completion_polls", 0)),
-            completion_latency_ms=list(outcome.meta.get("completion_latency_ms", [])),
-            frame_latency_ms=list(outcome.meta.get("frame_latency_ms", [])),
-            vision_cycle_latency_ms=list(outcome.meta.get("vision_cycle_latency_ms", [])),
+        self._record_step(
+            ctx, skill, verdict=Verdict.PASS, timeout_s=step_timeout_s, nav_timeout_s=nav_timeout_s,
             attempts=1, degraded=nav_degraded, elapsed_s=time.perf_counter() - t0,
-            error=None, state=ctx.state.value,
-            attempt_verdicts=[Verdict.PASS.value],
-            vision_reason=str(outcome.meta.get("vision_reason", "") or ""),
-        ))
-        self.rt.memory.bump(skill.name, Verdict.PASS.value)
+            error=None, attempt_verdicts=[Verdict.PASS.value], outcome=outcome,
+        )
 
     def _abort_nav_step(self, ctx: Ctx, skill: Skill, timeout_s: float, attempts: int,
                         events: list[str], error: str | None, *, verdict: Verdict,
-                        reason: str, diagnosis: dict[str, Any] | None = None) -> None:
+                        reason: str, diagnosis: dict[str, Any] | None = None,
+                        elapsed_s: float = 0.0, outcome: StepOutcome | None = None) -> None:
         """统一记录导航阶段的步骤失败并中止整杯。"""
-        ctx.record(StepRecord(
-            step=skill.name, station=skill.station, verdict=verdict.value,
-            timeout_s=ctx.step_timeout_s, nav_timeout_s=timeout_s, attempts=attempts,
-            degraded=list(events), error=error, state=ctx.state.value,
-            diagnosis=dict(diagnosis or {}), attempt_verdicts=[verdict.value],
-        ))
-        self.rt.memory.bump(skill.name, verdict.value)
+        self._record_step(
+            ctx, skill, verdict=verdict, timeout_s=ctx.step_timeout_s, nav_timeout_s=timeout_s,
+            attempts=attempts, degraded=events, elapsed_s=elapsed_s, error=error,
+            attempt_verdicts=[verdict.value], outcome=outcome, diagnosis=diagnosis,
+        )
         self._abort(ctx, reason)
 
-    def _ensure_station(self, skill: Skill, ctx: Ctx, timeout_s: float) -> list[str]:
+    def _ensure_station(self, skill: Skill, ctx: Ctx, timeout_s: float, *,
+                        started_at: float | None = None,
+                        vision_outcome: StepOutcome | None = None) -> list[str]:
         """检查当前位置，必要时导航；最终失败不下发 VLA 指令。"""
         events: list[str] = []
         attempts = 0
+        retries_used = 0
+
+        def _elapsed() -> float:
+            return 0.0 if started_at is None else time.perf_counter() - started_at
+
         location = self._refresh_location(ctx, timeout_s)
         if self.rt.stop_event.is_set():
             self._abort_nav_step(ctx, skill, timeout_s, attempts, events, "manual_stop",
-                                 verdict=Verdict.UNKNOWN, reason="manual_stop")
+                                 verdict=Verdict.UNKNOWN, reason="manual_stop",
+                                 elapsed_s=_elapsed(), outcome=vision_outcome)
             return events
         if not location.ok:
             ctx.station = ""
@@ -933,7 +972,8 @@ class Orchestrator:
         while not result.ok:
             if self.rt.stop_event.is_set() or error == "manual_stop":
                 self._abort_nav_step(ctx, skill, timeout_s, attempts, events, "manual_stop",
-                                     verdict=Verdict.UNKNOWN, reason="manual_stop")
+                                     verdict=Verdict.UNKNOWN, reason="manual_stop",
+                                     elapsed_s=_elapsed(), outcome=vision_outcome)
                 return events
             failure_case = self._nav_failure_case(result)
             if not self.rt.cfg.recovery_enabled:
@@ -942,7 +982,8 @@ class Orchestrator:
                 reason = (f"nav_location_failed:{skill.station}:{error}"
                           if attempts == 0 else f"nav_failed:{skill.station}:{error}")
                 self._abort_nav_step(ctx, skill, timeout_s, attempts, events, error,
-                                     verdict=Verdict.FAIL, reason=reason)
+                                     verdict=Verdict.FAIL, reason=reason,
+                                     elapsed_s=_elapsed(), outcome=vision_outcome)
                 return events
             outcome = StepOutcome(ok=False, error=error, request_id=result.request_id,
                                   observation=ctx.observation,
@@ -957,14 +998,18 @@ class Orchestrator:
             case = self.rt.cfg.recovery.get(str(diagnosis.get("case_id", "")), {})
             case_retries = int(case.get("max_retries", self.rt.cfg.degrade_retries)) if isinstance(case, dict) else self.rt.cfg.degrade_retries
             allowed_retries = max(0, min(self.rt.cfg.degrade_retries, case_retries))
-            if action in {"retry", "reobserve"} and attempts <= allowed_retries:
+            if action in {"retry", "reobserve"} and retries_used < allowed_retries:
                 if self.rt.stop_event.is_set():
                     self._abort_nav_step(ctx, skill, timeout_s, attempts, events, "manual_stop",
-                                         verdict=Verdict.UNKNOWN, reason="manual_stop")
+                                         verdict=Verdict.UNKNOWN, reason="manual_stop",
+                                         elapsed_s=_elapsed(), outcome=vision_outcome)
                     return events
+                retries_used += 1
                 if attempts == 0 and action == "reobserve":
                     result = self._refresh_location(ctx, timeout_s)
                     error = result.error
+                    if self.rt.stop_event.is_set() or error == "manual_stop":
+                        continue
                     if result.ok and ctx.station == skill.station:
                         return events
                     if result.ok:
@@ -976,13 +1021,14 @@ class Orchestrator:
                     attempts += 1
                     result = self._navigate(skill, ctx, timeout_s)
                     error = result.error
-                    if attempts == 1 or result.ok:
+                    if self.rt.stop_event.is_set() or error == "manual_stop" or result.ok or retries_used < allowed_retries:
                         continue
             reason = (f"manual_intervention_required:{skill.name}"
                       if attempts == 0 or action in {"manual", "abort", "stop"}
                       else f"nav_failed:{skill.station}:{error}")
             self._abort_nav_step(ctx, skill, timeout_s, attempts, events, error,
-                                 verdict=Verdict.FAIL, reason=reason, diagnosis=diagnosis)
+                                 verdict=Verdict.FAIL, reason=reason, diagnosis=diagnosis,
+                                 elapsed_s=_elapsed(), outcome=vision_outcome)
             return events
         ctx.station = result.station
         return events
@@ -1002,8 +1048,9 @@ class Orchestrator:
         ctx.active_request_id = request_id
         ctx.active_port = "nav"
         kind, value = self._wait_for_call(lambda: self.rt.nav.go_to(goal), timeout_s)
+        cancelled = False
         if kind in {"timeout", "stopped"}:
-            self._cancel_active(ctx)
+            cancelled = self._cancel_active(ctx)
         else:
             ctx.active_request_id = ""
             ctx.active_port = ""
@@ -1013,13 +1060,13 @@ class Orchestrator:
             return NavResult(
                 ok=False, request_id=request_id, station="",
                 error="manual_stop",
-                meta={"failure_case": "default_failure", "cancelled": True},
+                meta={"failure_case": "cancelled", "cancelled": cancelled},
             )
         return NavResult(
             ok=False, request_id=request_id, station="",
             error="nav_timeout" if kind == "timeout" else f"nav_exception:{type(value).__name__}",
             meta={"failure_case": "timeout" if kind == "timeout" else "default_failure",
-                  "timeout_s": timeout_s, "cancelled": kind == "timeout"},
+                  "timeout_s": timeout_s, "cancelled": cancelled},
         )
 
     def _navigate(self, skill: Skill, ctx: Ctx, timeout_s: float):

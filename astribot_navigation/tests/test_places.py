@@ -82,6 +82,30 @@ class WaypointStoreTest(unittest.TestCase):
             store.delete(created["id"])
             self.assertEqual(store.list(), [])
 
+    def test_corrupted_entries_preserve_valid_records_and_reject_non_string_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wp_path = Path(directory) / "places.json"
+            wp_path.write_text(
+                '{"有效点": {"x": 1.0, "y": 2.0, "yaw_rad": 0.1}, "坏点": {"x": "bad", "y": 0}, "布尔点": {"x": true, "y": 0}}',
+                encoding="utf-8",
+            )
+            wp_store = WaypointStore(wp_path)
+            self.assertEqual(list(wp_store.list().keys()), ["有效点"])
+            with self.assertRaises(ValueError):
+                wp_store.save(None, Pose2D(0.0, 0.0, 0.0))  # type: ignore[arg-type]
+
+            rt_store = RouteStore(Path(directory) / "routes.json")
+            with self.assertRaises(ValueError):
+                rt_store.save([None, "B"])  # type: ignore[list-item]
+
+            zn_path = Path(directory) / "zones.json"
+            zn_path.write_text(
+                '[{"id": "ok", "name": "桌", "x1": 0, "y1": 0, "x2": 1, "y2": 1}, {"id": "bad", "x1": "nan"}]',
+                encoding="utf-8",
+            )
+            zn_store = ZoneStore(zn_path)
+            self.assertEqual([z["id"] for z in zn_store.list()], ["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

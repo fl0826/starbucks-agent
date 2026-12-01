@@ -413,6 +413,105 @@ class NavigationControllerTest(unittest.TestCase):
             self.assertFalse(ok_fail)
             self.assertIn("无法识别其他底盘发布者", str(err_fail))
 
+            # 7. Lazy image/scan processing outside callbacks
+            img_msg = types.SimpleNamespace(
+                data=b"jpeg-bytes",
+                format="jpeg",
+                header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=10, nanosec=20)),
+            )
+            bridge._image(img_msg)
+            img_out = bridge.get_image()
+            self.assertEqual(img_out["format"], "jpeg")
+            self.assertEqual(img_out["stamp"], {"sec": 10, "nanosec": 20})
+
+    def test_hold_loop_holds_goal_monotonically_when_feedback_lags(self):
+        class LaggingBackend(DryRunBackend):
+            is_dry_run = False
+
+            def __init__(self):
+                super().__init__()
+                self.hold_reads = 0
+
+            def command_pose(self, pose: Pose2D) -> None:
+                self.commands.append(pose.normalized())
+                # Lag 0.08m behind commanded x during trajectory
+                self.pose = Pose2D(max(0.0, pose.x - 0.08), pose.y, pose.yaw)
+
+            def get_pose(self) -> Pose2D:
+                # During hold loop, catch up over 3 reads
+                if self.commands and abs(self.commands[-1].x - 0.20) < 1e-6:
+                    self.hold_reads += 1
+                    if self.hold_reads >= 3:
+                        self.pose = Pose2D(0.20, 0.0, 0.0)
+                return self.pose
+
+        backend = LaggingBackend()
+        nav = Navigator(
+            backend,
+            rate_hz=30.0,
+            min_duration_s=0.05,
+            hold_timeout_s=1.0,
+            sleep_fn=lambda _dt: None,
+        )
+        res = nav.goto(Pose2D(0.20, 0.0, 0.0))
+        self.assertEqual(res["last_result"], "reached")
+        # Commanded x must be monotonically non-decreasing (never step backwards during hold)
+        xs = [c.x for c in backend.commands]
+        for prev_x, next_x in zip(xs, xs[1:]):
+            self.assertGreaterEqual(next_x + 1e-9, prev_x)
+        self.assertAlmostEqual(xs[-1], 0.20, places=6)
+
+    def test_mid_motion_exception_triggers_stop_except_bridge_conflict(self):
+        class CrashMidMoveBackend(DryRunBackend):
+            is_dry_run = False
+
+            def __init__(self, error_msg: str):
+                super().__init__()
+                self.error_msg = error_msg
+                self.stop_calls = 0
+
+            def command_pose(self, pose: Pose2D) -> None:
+                super().command_pose(pose)
+                if len(self.commands) == 2:
+                    raise RuntimeError(self.error_msg)
+
+            def stop(self) -> None:
+                self.stop_calls += 1
+                super().stop()
+
+        b1 = CrashMidMoveBackend("ssh link broken")
+        nav1 = Navigator(b1, rate_hz=30.0, min_duration_s=0.1, sleep_fn=lambda _dt: None)
+        with self.assertRaisesRegex(RuntimeError, "ssh link broken"):
+            nav1.goto(Pose2D(0.2, 0.0, 0.0))
+        self.assertEqual(b1.stop_calls, 1)
+        self.assertFalse(nav1.active)
+
+        # Bridge already stops chassis on chassis_topic_conflict; avoid duplicate stop
+        b2 = CrashMidMoveBackend("chassis_topic_conflict:运动中检测到外部底盘指令")
+        nav2 = Navigator(b2, rate_hz=30.0, min_duration_s=0.1, sleep_fn=lambda _dt: None)
+        with self.assertRaisesRegex(RuntimeError, "chassis_topic_conflict"):
+            nav2.goto(Pose2D(0.2, 0.0, 0.0))
+        self.assertEqual(b2.stop_calls, 0)
+        self.assertFalse(nav2.active)
+
+    def test_bool_rejected_and_missing_feedback_preserves_measured_pose(self):
+        with self.assertRaises(ValueError):
+            Pose2D(True, 0.0, 0.0)
+        with self.assertRaises(ValueError):
+            relative_goal(Pose2D(0.0, 0.0, 0.0), forward_m=True)
+        nav = Navigator(DryRunBackend())
+        with self.assertRaises(ValueError):
+            nav.relative(left_m=False)
+
+        backend = Ros2SshBackend.__new__(Ros2SshBackend)
+        backend._pose = Pose2D(0.0, 0.0, 0.0)
+        backend._commanded_pose = Pose2D(0.0, 0.0, 0.0)
+        backend._request = lambda _payload: {"ok": True}  # missing measured pose
+        backend.command_pose(Pose2D(0.02, 0.0, 0.0))
+        # Must keep previous measured pose (0.0) instead of faking 0.02
+        self.assertAlmostEqual(backend.last_measured_pose().x, 0.0, places=6)
+        self.assertAlmostEqual(backend._commanded_pose.x, 0.02, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

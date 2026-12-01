@@ -253,6 +253,8 @@
     .chain-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:var(--blue-soft);border:1px solid var(--blue-line);color:var(--blue2);font-size:12px;font-weight:750}
     .chain-pill button{border:0;background:transparent;color:var(--blue2);padding:0;font-size:14px;line-height:1}
     .warn-mini{margin-top:12px;padding:9px 11px;border-radius:10px;background:var(--amber-soft);border:1px solid var(--amber-line);color:var(--warn-ink);font-size:11.5px;line-height:1.5}
+    .safety-alert{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:11px;background:var(--red-soft);border:1px solid var(--red-line);color:var(--red2);font-size:12.5px;font-weight:700;line-height:1.5}
+    .safety-alert button{border:0;background:transparent;color:var(--red2);font-size:15px;font-weight:800;line-height:1;padding:0 2px;flex:none}
     .modal-mask{position:fixed;inset:0;z-index:60;background:rgba(8,13,24,.56);backdrop-filter:blur(4px);display:grid;place-items:center;padding:18px}
     .modal-box{width:min(440px,100%);background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 24px 56px rgba(0,0,0,.36)}
     .modal-box h3{font-size:17px;font-weight:800;margin:0 0 8px}
@@ -462,6 +464,10 @@
       <aside style="display:flex;flex-direction:column;gap:16px">
         <section class="card safety-card">
           <button type="button" class="estop-btn" id="navCancel"><span>■ 紧急刹停 STOP</span><span class="kbd-tag">空格 Space</span></button>
+          <div class="safety-alert" id="navSafetyAlert" role="alert" hidden>
+            <span id="navSafetyAlertTxt"></span>
+            <button type="button" id="navSafetyAlertClose" aria-label="关闭告警">×</button>
+          </div>
           <div class="speed-box">
             <div class="row-between" style="margin-bottom:9px">
               <span style="font-size:12.5px;font-weight:750;color:var(--ink2)">速度调节（拖动松手即生效）</span>
@@ -513,12 +519,12 @@
             </div>
 
             <div class="keygrid">
-              <button type="button" class="keycap nav-move" data-dir="turnL" data-key="q"><span class="k">Q</span><span class="d">↶ 左转</span><small class="num" id="lblTurnL">+5°</small></button>
-              <button type="button" class="keycap nav-move" data-dir="fwd" data-key="w"><span class="k">W</span><span class="d">↑ 前进</span><small class="num" id="lblFwd">+0.05m</small></button>
-              <button type="button" class="keycap nav-move" data-dir="turnR" data-key="e"><span class="k">E</span><span class="d">↷ 右转</span><small class="num" id="lblTurnR">-5°</small></button>
-              <button type="button" class="keycap nav-move" data-dir="left" data-key="a"><span class="k">A</span><span class="d">← 左移</span><small class="num" id="lblLeft">+0.05m</small></button>
-              <button type="button" class="keycap nav-move" data-dir="back" data-key="s"><span class="k">S</span><span class="d">↓ 后退</span><small class="num" id="lblBack">-0.05m</small></button>
-              <button type="button" class="keycap nav-move" data-dir="right" data-key="d"><span class="k">D</span><span class="d">→ 右移</span><small class="num" id="lblRight">-0.05m</small></button>
+              <button type="button" class="keycap nav-move" data-dir="turnL"><span class="k">Q</span><span class="d">↶ 左转</span><small class="num" id="lblTurnL">+5°</small></button>
+              <button type="button" class="keycap nav-move" data-dir="fwd"><span class="k">W</span><span class="d">↑ 前进</span><small class="num" id="lblFwd">+0.05m</small></button>
+              <button type="button" class="keycap nav-move" data-dir="turnR"><span class="k">E</span><span class="d">↷ 右转</span><small class="num" id="lblTurnR">-5°</small></button>
+              <button type="button" class="keycap nav-move" data-dir="left"><span class="k">A</span><span class="d">← 左移</span><small class="num" id="lblLeft">+0.05m</small></button>
+              <button type="button" class="keycap nav-move" data-dir="back"><span class="k">S</span><span class="d">↓ 后退</span><small class="num" id="lblBack">-0.05m</small></button>
+              <button type="button" class="keycap nav-move" data-dir="right"><span class="k">D</span><span class="d">→ 右移</span><small class="num" id="lblRight">-0.05m</small></button>
             </div>
 
             <details style="border-top:1px solid var(--line);padding-top:11px">
@@ -689,6 +695,31 @@
   let lastRunId = null, knownResult = null, runBeforeSubmit = null, lastProgress = '';
   let activeMainTab = 'order';
 
+  function formatError(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (s.includes('chassis_topic_conflict')) {
+      const idx = s.indexOf('chassis_topic_conflict:');
+      const detail = idx >= 0 ? s.slice(idx + 'chassis_topic_conflict:'.length) : s;
+      return `底盘安全门禁拦截：${detail}`;
+    }
+    if (s.includes('tracking_error_exceeded')) {
+      const idx = s.indexOf('tracking_error_exceeded:');
+      const detail = idx >= 0 ? s.slice(idx + 'tracking_error_exceeded:'.length) : s;
+      return `底盘跟踪偏差超限已刹停（${detail}）`;
+    }
+    if (s === 'navigation_timeout' || s === 'nav_timeout') return '底盘导航超时，已触发刹停';
+    if (s === 'navigation_busy') return '底盘正在执行其他移动指令';
+    if (s === 'manual_stop') return '已人工急停';
+    if (s === 'cancelled') return '指令已取消';
+    if (s.startsWith('navigation_disabled')) return '当前未启用自动底盘导航（scene.yaml navigation_enabled=false）';
+    if (s.startsWith('station_missing')) return '当前导航步骤未配置目标站点';
+    if (s === 'stillness_unconfirmed') return '未通过静止视觉门禁，禁止移动底盘';
+    if (s.startsWith('visual_poll_limit_reached')) return '视觉验收达到轮数上限，流程已暂停';
+    if (s.startsWith('nav_failed:')) return `导航失败：${formatError(s.slice('nav_failed:'.length))}`;
+    if (s.startsWith('nav_location_failed:')) return `定位读取失败：${s.slice('nav_location_failed:'.length)}`;
+    return s;
+  }
   async function fetchJson(url, opts={}, fallbackErr='请求失败') {
     const res = await fetch(url, opts);
     let data = {};
@@ -770,7 +801,7 @@
       const box = $('chips_' + key), values = selectedDrink.options?.[key] || [];
       box.innerHTML = values.map(v => {
         const lbl = selectedDrink.labels?.[key]?.[v] ?? v;
-        return `<button type="button" class="chip" data-k="${key}" data-v="${esc(v)}" aria-pressed="${String(selectedOpts[key] === String(v))}">${esc(lbl)}</button>`;
+        return `<button type="button" class="chip" data-v="${esc(v)}" aria-pressed="${String(selectedOpts[key] === String(v))}">${esc(lbl)}</button>`;
       }).join('');
       box.querySelectorAll('.chip').forEach(btn => btn.onclick = () => {
         selectedOpts[key] = btn.dataset.v;
@@ -811,7 +842,6 @@
 
   function syncControls() {
     $('run').disabled = !menuReady || !connected || requestPending || serverRunning;
-    $('stop').disabled = !connected;
     syncNavButtons();
   }
   function setHero(kicker, title, detail, done=0, total=0, badge='待命', badgeCls='') {
@@ -905,18 +935,21 @@
     const total = Math.max(cups.length, Object.keys(data.queue?.orders || {}).length);
     const title = data.stopped ? '已手动停止' : data.ok ? '制作完成' : '制作异常';
     const cls = data.ok ? 'ok' : (data.stopped ? 'warn' : 'fail');
-    setHero('订单结果', title, `${cups[0]?.order || '当前订单'} · 完成 ${okCups} / ${total} 杯`, okCups, total, title, cls);
-    $('status').textContent = title;
     const lastCup = cups[cups.length - 1];
+    const abortHint = !data.ok && lastCup?.abort_reason ? ` · ${formatError(lastCup.abort_reason)}` : '';
+    setHero('订单结果', title, `${cups[0]?.order || '当前订单'} · 完成 ${okCups} / ${total} 杯${abortHint}`, okCups, total, title, cls);
+    $('status').textContent = title + abortHint;
     $('timelineTitle').textContent = '本次执行步骤明细';
     $('timelineSub').textContent = `共 ${(lastCup?.steps || []).length} 步`;
     $('timeline').innerHTML = (lastCup?.steps || []).map((s, i) => {
       const mark = s.verdict === 'pass' ? '✓' : s.verdict === 'fail' ? '✕' : String(i + 1);
       const st = (verdicts[s.verdict] || s.verdict) + ` · ${Number(s.elapsed_s || 0).toFixed(1)}s` + (s.completion_polls ? ` · 识别${s.completion_polls}次` : '');
-      return `<li data-verdict="${esc(s.verdict)}"><span class="node num">${mark}</span><span><strong>${i + 1}. ${esc(stepName(s.step, s.station))}</strong></span><span class="st num">${esc(st)}</span></li>`;
+      const errNote = s.verdict !== 'pass' && s.error ? ` <span class="muted" style="color:var(--red2);margin-left:6px">${esc(formatError(s.error))}</span>` : '';
+      return `<li data-verdict="${esc(s.verdict)}"><span class="node num">${mark}</span><span><strong>${i + 1}. ${esc(stepName(s.step, s.station))}</strong>${errNote}</span><span class="st num">${esc(st)}</span></li>`;
     }).join('');
     const timings = a => a?.length ? a.map(x => Number(x).toFixed(0)).join(', ') + ' ms' : '—';
-    $('resultTables').innerHTML = cups.map((cup, i) => `<details style="margin-top:12px"${!cup.ok ? ' open' : ''}><summary style="cursor:pointer;font-size:12px;font-weight:750;color:var(--brand)">第 ${i + 1} 杯明细 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap"><table><thead><tr><th>步骤</th><th>判定</th><th>识别次数</th><th>总耗时</th><th>单轮识别</th><th>工位</th><th>说明</th></tr></thead><tbody>${(cup.steps || []).map(s => `<tr><td>${esc(stepName(s.step, s.station))}</td><td>${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${s.completion_polls || 0}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc((s.degraded || []).join(', ') || s.vision_reason || '—')}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
+    const stepNote = s => [formatError(s.error), ...(s.degraded || []), s.vision_reason].filter(Boolean).join(' · ') || '—';
+    $('resultTables').innerHTML = cups.map((cup, i) => `<details style="margin-top:12px"${!cup.ok ? ' open' : ''}><summary style="cursor:pointer;font-size:12px;font-weight:750;color:var(--brand)">第 ${i + 1} 杯明细 · ${esc(cup.order)} · ${cup.ok ? '已完成' : '未完成'}</summary><div class="table-wrap"><table><thead><tr><th>步骤</th><th>判定</th><th>识别次数</th><th>总耗时</th><th>单轮识别</th><th>工位</th><th>说明</th></tr></thead><tbody>${(cup.steps || []).map(s => `<tr><td>${esc(stepName(s.step, s.station))}</td><td>${esc(verdicts[s.verdict] || s.verdict)}</td><td class="num">${s.completion_polls || 0}</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td class="num">${esc(timings(s.completion_latency_ms))}</td><td>${esc(s.station || '—')}</td><td>${esc(stepNote(s))}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
     $('raw').textContent = JSON.stringify(data, null, 2);
   }
   function applyRunState(data) {
@@ -969,22 +1002,32 @@
   async function stopOrderFlow() {
     ++generation;
     try {
-      const {res, data, error} = await fetchJson('/api/stop', {method:'POST'}, '停止失败');
+      const {res, data, error} = await fetchJson('/api/stop', {method:'POST', signal:AbortSignal.timeout(3000)}, '停止失败');
       if (!res.ok) throw new Error(error);
       ++generation;
       serverRunning = Boolean(data.running);
       stopping = Boolean(data.stopping);
       syncControls();
-    } catch (e) { $('status').textContent = '停止失败：' + e.message; }
-    finally { await refreshRunState(); }
+      return true;
+    } catch (e) {
+      $('status').textContent = '停止失败：' + e.message;
+      return false;
+    } finally { await refreshRunState(); }
   }
   async function triggerGlobalEstop() {
     document.activeElement?.blur?.();
+    if (pendingGoTo) closeNavConfirm();
     const hadOrder = serverRunning || requestPending;
-    $('status').textContent = hadOrder ? '已触发急停：正在刹停底盘并中止订单…' : '已下发底盘急停指令（/cancel）';
-    const tasks = [sendCancel()];
-    if (hadOrder) tasks.push(stopOrderFlow());
-    await Promise.allSettled(tasks);
+    $('status').textContent = hadOrder ? '已触发急停：正在刹停底盘并中止订单…' : '已下发底盘急停指令（/cancel）…';
+    const [cancelRes] = await Promise.allSettled([sendCancel(), stopOrderFlow()]);
+    const cancelOk = cancelRes.status === 'fulfilled' && cancelRes.value === true;
+    if (!cancelOk) {
+      const warn = '⚠ 软件急停下发失败，请立即拍下机器人物理急停！';
+      $('status').textContent = warn;
+      showNavAlert(warn);
+    } else {
+      $('status').textContent = hadOrder ? '已刹停底盘并请求中止当前订单' : '底盘急停指令已确认送达（/cancel）';
+    }
   }
   $('stop').onclick = triggerGlobalEstop;
   $('orderForm').onsubmit = async e => {
@@ -1024,7 +1067,7 @@
 
   // ==================== 实时双视角相机监控（head / torso · 目标 30 fps · 全局单流节能） ====================
   let camView = 'head', camPaused = false, navCamOpen = false, camGen = 0, camTimer = null, camObjectUrl = null, camPrevUrl = null;
-  let camStamps = [];
+  let camStamps = [], camLastFrameTs = 0, camLastAdvanceAt = 0;
   const CAM_TARGET_MS = 1000 / 30;
   const camViewName = v => v === 'torso' ? '腰部 torso' : '头部 head';
   const CAM_TARGETS = [['camBadge','camDot','camStateTxt','camHud','camImg','camEmpty'],
@@ -1167,10 +1210,10 @@
   function startCamLoop(resetFrame=false) {
     stopCamLoop();
     syncCamControls();
+    if (resetFrame) { camLastFrameTs = 0; camLastAdvanceAt = 0; showCamEmpty(`正在读取 ${camViewName(camView)} 画面…`); }
     if (camPaused) { setCamStatus('warn', '已暂停'); return; }
     if (!shouldRunCam()) return;
-    if (resetFrame) showCamEmpty(`正在读取 ${camViewName(camView)} 画面…`);
-    else paintVisibleCamTargets(camObjectUrl);
+    if (!resetFrame) paintVisibleCamTargets(camObjectUrl);
     const gen = ++camGen;
     pollCamera(gen);
   }
@@ -1181,6 +1224,7 @@
       const res = await fetch(`/api/camera/image.jpg?camera=${encodeURIComponent(camView)}&t=${Date.now()}`, {cache:'no-store', signal:AbortSignal.timeout(3500)});
       if (gen !== camGen) return;
       if (!res.ok) throw new Error(res.status === 503 ? `${camViewName(camView)} 暂无画面` : `HTTP ${res.status}`);
+      const hdrTs = Number(res.headers.get('X-Frame-Timestamp-Ms') || 0);
       const blob = await res.blob();
       if (gen !== camGen) return;
       const url = URL.createObjectURL(blob);
@@ -1189,17 +1233,29 @@
       camObjectUrl = url;
       paintVisibleCamTargets(url);
       const now = performance.now(), ms = Math.round(now - t0);
-      camStamps.push(now);
+      const advanced = !hdrTs || hdrTs !== camLastFrameTs;
+      if (advanced) {
+        if (hdrTs) camLastFrameTs = hdrTs;
+        camLastAdvanceAt = now;
+        camStamps.push(now);
+      }
       camStamps = camStamps.filter(ts => now - ts <= 1500);
-      const fps = camStamps.length >= 2 ? Math.max(1, Math.round((camStamps.length - 1) * 1000 / Math.max(1, now - camStamps[0]))) : 1;
-      setCamStatus('ok', `LIVE · ${fps} fps`, `${camView} · 延迟 ${ms}ms`);
+      if (hdrTs && !advanced && camLastAdvanceAt && now - camLastAdvanceAt > 2500) {
+        setCamStatus('warn', '画面停滞', `${camView} · 画面未更新`);
+      } else {
+        const fps = camStamps.length >= 2 ? Math.max(1, Math.round((camStamps.length - 1) * 1000 / Math.max(1, now - camStamps[0]))) : (advanced ? 1 : 0);
+        setCamStatus('ok', `LIVE · ${fps} fps`, `${camView} · 延迟 ${ms}ms`);
+      }
       camTimer = setTimeout(() => pollCamera(gen), Math.max(0, CAM_TARGET_MS - (now - t0)));
     } catch (e) {
       if (gen !== camGen) return;
       camStamps = [];
+      camLastFrameTs = 0;
+      camLastAdvanceAt = 0;
       clearCamFrames();
       setCamStatus('fail', '无画面');
-      showCamEmpty(e.name === 'TimeoutError' ? `${camViewName(camView)} 取帧超时，正在重试…` : `${e.message}（若刚开启腰部视角请确认 Orin 桥接已启动）`);
+      const hint = camView === 'torso' ? '（请确认 Orin 桥接已开启 torso 视角）' : '';
+      showCamEmpty(e.name === 'TimeoutError' ? `${camViewName(camView)} 取帧超时，正在重试…` : `${e.message}${hint}`);
       camTimer = setTimeout(() => pollCamera(gen), 1500);
     }
   }
@@ -1241,11 +1297,6 @@
     } else if (activeMainTab === 'nav') {
       refreshNavStatus(); scheduleNavPoll();
     }
-  });
-  window.addEventListener('keydown', e => {
-    if (e.key !== 'Escape') return;
-    if (!$('camModalMask').hidden) { e.preventDefault(); closeCamModal(); }
-    else if (!$('mapPopover').hidden) { e.preventDefault(); closePopover(); }
   });
 
   function switchMainTab(tab) {
@@ -1353,6 +1404,18 @@
   $('btnSpeedReset').onclick = () => applySpeed(0.15, 15);
 
   // -------------------- 网络调用：状态 / 场景 / 原点 / 微调 / 急停 / 折线 --------------------
+  let lastNavAlertRaw = '';
+  function showNavAlert(msg) {
+    if (!msg) return;
+    $('navSafetyAlertTxt').textContent = msg;
+    $('navSafetyAlert').hidden = false;
+  }
+  function clearNavAlert() {
+    $('navSafetyAlert').hidden = true;
+    $('navSafetyAlertTxt').textContent = '';
+  }
+  $('navSafetyAlertClose').onclick = clearNavAlert;
+
   function scheduleNavPoll() {
     if (navPollTimer) clearTimeout(navPollTimer);
     if (activeMainTab !== 'nav' || document.hidden) return;
@@ -1383,6 +1446,15 @@
         navPose = data.pose.map(Number);
         const deg = navPose[2] * 180 / Math.PI;
         $('poseReadout').textContent = `X ${navPose[0].toFixed(3)}m · Y ${navPose[1].toFixed(3)}m · 朝向 ${deg.toFixed(1)}°` + (navStation ? ` · ${navStation}` : '');
+      }
+      const errRaw = String(data.error || '');
+      if (errRaw && (errRaw.includes('chassis_topic_conflict') || errRaw.includes('tracking_error_exceeded') || errRaw === 'navigation_timeout')) {
+        if (errRaw !== lastNavAlertRaw) {
+          lastNavAlertRaw = errRaw;
+          showNavAlert(formatError(errRaw));
+        }
+      } else if (!errRaw) {
+        lastNavAlertRaw = '';
       }
       syncNavButtons();
       if (prevStation !== navStation) renderPlacesAndRoutes();
@@ -1450,10 +1522,21 @@
     $('latestLog').textContent = `正在${verb}：${label}（按空格或点红色急停可随时刹停）…`;
     try {
       const {res, data, error} = await fetchJson(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)}, verb + '失败');
-      const note = data.ok ? `${Number(data.latency_ms || 0).toFixed(0)}ms` : error;
+      const ok = Boolean(res.ok && data.ok);
+      const note = ok ? `${Number(data.latency_ms || 0).toFixed(0)}ms` : formatError(error);
       if (Array.isArray(data.pose) && data.pose.length >= 3) navPose = data.pose.map(Number);
-      pushLog(label, Boolean(res.ok && data.ok), data.pose, note);
-    } catch (e) { pushLog(label, false, [], e.message); }
+      if (ok) {
+        clearNavAlert();
+        lastNavAlertRaw = '';
+      } else {
+        showNavAlert(note);
+      }
+      pushLog(label, ok, data.pose, note);
+    } catch (e) {
+      const msg = formatError(e.message);
+      showNavAlert(msg);
+      pushLog(label, false, [], msg);
+    }
     finally { navBusy = false; await refreshNavStatus(); scheduleNavPoll(); }
   }
   const sendRelative = (delta, label) => runNavMove('/api/nav/move_relative', delta, label, '微调');
@@ -1518,9 +1601,14 @@
     document.activeElement?.blur?.();
     $('latestLog').textContent = '正在下发急停 POST /cancel …';
     try {
-      const {data} = await fetchJson('/api/nav/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}, '急停失败');
-      pushLog('紧急刹停 /cancel', Boolean(data.ok), navPose, data.ok ? '已刹停' : '下发失败');
-    } catch (e) { pushLog('急停失败', false, [], e.message); }
+      const {res, data, error} = await fetchJson('/api/nav/cancel', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}', signal:AbortSignal.timeout(3000)}, '急停失败');
+      const ok = Boolean(res.ok && data.ok);
+      pushLog('紧急刹停 /cancel', ok, navPose, ok ? '已刹停' : formatError(error));
+      return ok;
+    } catch (e) {
+      pushLog('急停失败', false, [], e.message);
+      return false;
+    }
     finally { await refreshNavStatus(); }
   }
   $('navCancel').onclick = triggerGlobalEstop;
@@ -1546,7 +1634,7 @@
     sendRelative({forward_m:f, left_m:l, turn_deg:t}, `组合(${f}m, ${l}m, ${t}°)`);
   };
 
-  // 键盘事件：全局空格急停（订单运行或底盘移动中在任意页签无条件刹停底盘并中止流程）；WASD / QE 仅在底盘导航页生效
+  // 键盘事件：全局空格急停（非文本输入态或任务执行中在任意页签无条件刹停底盘并中止流程）；Escape 统一关闭最上层弹层；WASD / QE 仅在底盘导航页生效
   const keyMap = {w:'fwd', s:'back', a:'left', d:'right', q:'turnL', e:'turnR'};
   const isTypingField = el => {
     if (!el) return false;
@@ -1554,22 +1642,23 @@
     return el.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'button', 'submit'].includes((el.type || 'text').toLowerCase());
   };
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      if (pendingGoTo) { e.preventDefault(); closeNavConfirm(); return; }
+      if (!$('camModalMask').hidden) { e.preventDefault(); closeCamModal(); return; }
+      if (!$('mapPopover').hidden) { e.preventDefault(); closePopover(); return; }
+    }
     const typing = isTypingField(document.activeElement);
     const moving = navBusy || navState === 'navigating' || navState === 'stopping';
     const activeTask = serverRunning || requestPending || moving;
     if (e.code === 'Space') {
-      if (activeTask || (activeMainTab === 'nav' && !typing)) {
+      if (activeTask || !typing) {
         e.preventDefault();
         if (!e.repeat) triggerGlobalEstop();
         return;
       }
       return;
     }
-    if (activeMainTab !== 'nav') return;
-    if (pendingGoTo) {
-      if (e.key === 'Escape') { e.preventDefault(); closeNavConfirm(); }
-      return;
-    }
+    if (activeMainTab !== 'nav' || pendingGoTo) return;
     if (typing || !kbdEnabled || !$('camModalMask').hidden || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     const dir = keyMap[e.key.toLowerCase()];
     if (!dir) return;
@@ -1582,7 +1671,7 @@
   window.addEventListener('keyup', e => {
     const typing = isTypingField(document.activeElement);
     const activeTask = serverRunning || requestPending || navBusy || navState === 'navigating' || navState === 'stopping';
-    if (e.code === 'Space' && (activeTask || (activeMainTab === 'nav' && !typing))) e.preventDefault();
+    if (e.code === 'Space' && (activeTask || !typing)) e.preventDefault();
   }, true);
 
   // -------------------- 点位与任意折线路线管理 --------------------
@@ -1966,7 +2055,6 @@
     $('popSave').onclick = doSave;
     ['popName', 'popYaw'].forEach(id => $(id).addEventListener('keydown', e => {
       if (e.key === 'Enter') { e.preventDefault(); doSave(); }
-      else if (e.key === 'Escape') { e.preventDefault(); closePopover(); }
     }));
     $('popName').focus();
   }
@@ -2010,7 +2098,6 @@
     $('znSave').onclick = saveZn;
     $('znName').addEventListener('keydown', e => {
       if (e.key === 'Enter') { e.preventDefault(); saveZn(); }
-      else if (e.key === 'Escape') { e.preventDefault(); closePopover(); }
     });
     $('znDel').onclick = async () => {
       try {
@@ -2186,9 +2273,17 @@
       stationsMap = meta.stations || {};
       drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name, name}));
       if (!drinks.length) throw new Error('没有饮品配置');
-      const subMap = {latte:'导航联调 · 贴标后前往制冰机', americano:'经典意式 · 醇厚'};
+      const drinkSubtitle = d => {
+        const steps = Array.isArray(d.steps) ? d.steps : [];
+        const navStep = steps.find(s => s.id === 'navigate_to');
+        if (navStep) {
+          const target = stationsMap[navStep.station]?.name || navStep.station || '目标点';
+          return `导航联调 · ${steps.length} 步含前往${target}`;
+        }
+        return steps.length ? `现磨现制 · ${steps.length} 步完整流程` : '现磨现制';
+      };
       $('menuGrid').innerHTML = drinks.map(d =>
-        `<button type="button" class="drink-card" data-id="${esc(d.id)}" aria-pressed="false">${drinkSvg(d.id)}<div><strong>${esc(d.name)}</strong><span class="muted">${esc(subMap[d.id] || '现磨现制')}</span></div><span class="check">✓</span></button>`
+        `<button type="button" class="drink-card" data-id="${esc(d.id)}" aria-pressed="false">${drinkSvg(d.id)}<div><strong>${esc(d.name)}</strong><span class="muted">${esc(drinkSubtitle(d))}</span></div><span class="check">✓</span></button>`
       ).join('');
       document.querySelectorAll('.drink-card').forEach(b => b.onclick = () => applyDrink(b.dataset.id));
       applyDrink(drinks[0].id);

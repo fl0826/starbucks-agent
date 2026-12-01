@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
-import math
 from pathlib import Path
 import time
 import urllib.error
@@ -22,11 +22,12 @@ from .mock import CameraMock, FaultPlan, LlmMock, MockPlant, NavMock, VlaMock
 from .plan import parse_local_recipe
 from .state import (
     MAX_AUXILIARY_FRAMES, NavGoal, NavRelativeMove, NavResult, Observation, Ports, RobotStatus,
-    VlaRequest, VlaResult,
+    VlaRequest, VlaResult, finite_float as _finite_float, normalize_pose as _normalize_pose,
 )
 
 # 相机、VLA 和导航位于机器人局域网。
 open_robot_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+_TRANSPORT_ERRORS = (OSError, http.client.HTTPException, ValueError, TypeError)
 
 
 def _clean_str(value: Any) -> str:
@@ -34,54 +35,25 @@ def _clean_str(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def _normalize_pose(raw: Any) -> list[float]:
-    """兼容 [x, y, yaw] 列表和 {x, y, yaw_rad|yaw} 字典两种位姿格式。"""
-    if isinstance(raw, dict):
-        if "x" not in raw and "y" not in raw:
-            return []
-        raw_yaw = raw.get("yaw_rad")
-        if raw_yaw is None:
-            raw_yaw = raw.get("yaw")
-        x = _finite_float(raw.get("x", 0.0))
-        y = _finite_float(raw.get("y", 0.0))
-        yaw = _finite_float(raw_yaw, default=0.0)
-        if x is None or y is None or yaw is None:
-            return []
-        return [x, y, yaw]
-    if isinstance(raw, (list, tuple)):
-        out: list[float] = []
-        for item in raw:
-            val = _finite_float(item)
-            if val is None:
-                return []
-            out.append(val)
-        return out
-    return []
+def _is_timeout(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or "timed out" in str(exc).lower()
 
 
 def _read_http_error_json(exc: urllib.error.HTTPError) -> dict[str, Any] | None:
-    """尽力解析 HTTPError 的 JSON 错误响应体；解析失败返回 None。"""
+    """尽力解析 HTTPError 的 JSON 错误响应体并关闭底层连接；解析失败返回 None。"""
     try:
         raw = exc.read()
         if not raw:
             return None
         parsed = json.loads(raw.decode("utf-8", errors="replace"))
         return parsed if isinstance(parsed, dict) else None
-    except (OSError, ValueError, TypeError):
+    except (OSError, http.client.HTTPException, ValueError, TypeError):
         return None
-
-
-def _finite_float(value: Any, *, default: float | None = None) -> float | None:
-    """把非布尔数值转为有限 float；非法值返回 default。"""
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return None
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return None
-    return parsed if math.isfinite(parsed) else None
+    finally:
+        try:
+            exc.close()
+        except Exception:
+            pass
 
 
 class _Http:
@@ -139,7 +111,9 @@ class _RobotRemote:
                 error=None if body.get("error") is None else str(body.get("error")),
                 meta=dict(raw_meta) if isinstance(raw_meta, dict) else {},
             )
-        except (OSError, ValueError, TypeError) as exc:
+        except _TRANSPORT_ERRORS as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             return RobotStatus(state="error", error=f"transport:{type(exc).__name__}")
 
     def cancel(self, request_id: str, cancel_token: str = "") -> bool:
@@ -150,7 +124,9 @@ class _RobotRemote:
                 timeout_s=min(self.http.timeout_s, 2.0),
             )
             return bool(body.get("ok", False)) if isinstance(body, dict) else False
-        except (OSError, ValueError, TypeError):
+        except _TRANSPORT_ERRORS as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             return False
 
 
@@ -176,7 +152,18 @@ class VlaRemote(_RobotRemote):
             body = self.http.post("/infer", payload, timeout_s=self.http.timeout_s)
             if not isinstance(body, dict):
                 raise ValueError("vla_infer_non_dict")
-        except (OSError, ValueError, TypeError) as exc:
+        except urllib.error.HTTPError as exc:
+            err_body = _read_http_error_json(exc)
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            if exc.code in (400, 409):
+                err_msg = _clean_str((err_body or {}).get("error")) or f"http_{exc.code}"
+                meta = {"failure_case": "service_busy"} if exc.code == 409 else {}
+                return VlaResult(ok=False, request_id=request_id, latency_ms=elapsed_ms,
+                                 meta=meta, error=err_msg)
+            self.cancel(request_id, req.cancel_token)
+            return VlaResult(ok=False, request_id=request_id, latency_ms=elapsed_ms,
+                             error=f"transport:{type(exc).__name__}")
+        except _TRANSPORT_ERRORS as exc:
             self.cancel(request_id, req.cancel_token)
             return VlaResult(ok=False, request_id=request_id,
                              latency_ms=(time.perf_counter() - t0) * 1000,
@@ -230,7 +217,9 @@ class CameraRemote:
                 source="camera",
                 timestamp_ms=int(raw.get("timestamp_ms") or 0),
             )
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (*_TRANSPORT_ERRORS, AttributeError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             return Observation(step=step, source="unavailable")
 
 
@@ -283,12 +272,11 @@ class NavRemote(_RobotRemote):
                 ok=False, request_id=request_id, latency_ms=elapsed_ms,
                 error="http_400", meta={"failure_case": "nav_failure"},
             )
-        if request_id:
-            self.cancel(request_id, cancel_token)
+        cancelled = self.cancel(request_id, cancel_token) if request_id else False
         return NavResult(
             ok=False, request_id=request_id, latency_ms=elapsed_ms,
             error=f"transport:{type(exc).__name__}",
-            meta={"failure_case": "default_failure", "cancelled": bool(request_id)},
+            meta={"failure_case": "default_failure", "cancelled": cancelled},
         )
 
     def current_location(self, timeout_s: float | None = None) -> NavResult:
@@ -311,8 +299,8 @@ class NavRemote(_RobotRemote):
             return self._http_error_result(
                 exc, request_id="", elapsed_ms=(time.perf_counter() - t0) * 1000,
             )
-        except (OSError, ValueError, TypeError) as exc:
-            failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
+        except _TRANSPORT_ERRORS as exc:
+            failure_case = "timeout" if _is_timeout(exc) else "default_failure"
             return NavResult(ok=False, error=f"transport:{type(exc).__name__}",
                              meta={"failure_case": failure_case})
 
@@ -323,7 +311,7 @@ class NavRemote(_RobotRemote):
         deadline = deadline_ms or int(time.time() * 1000) + int(budget_s * 1000)
         body_payload = {
             **payload,
-            "timeout_s": timeout_s,
+            "timeout_s": budget_s,
             "request_id": request_id,
             "deadline_ms": deadline,
             "cancel_token": cancel_token,
@@ -340,13 +328,13 @@ class NavRemote(_RobotRemote):
                 elapsed_ms=(time.perf_counter() - t0) * 1000,
                 cancel_token=cancel_token,
             )
-        except (OSError, ValueError, TypeError) as exc:
-            self.cancel(request_id, cancel_token)
-            failure_case = "timeout" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() else "default_failure"
+        except _TRANSPORT_ERRORS as exc:
+            cancelled = self.cancel(request_id, cancel_token)
+            failure_case = "timeout" if _is_timeout(exc) else "default_failure"
             return NavResult(ok=False, request_id=request_id, station="",
                              latency_ms=(time.perf_counter() - t0) * 1000,
                              error=f"transport:{type(exc).__name__}",
-                             meta={"failure_case": failure_case, "cancelled": True})
+                             meta={"failure_case": failure_case, "cancelled": cancelled})
         elapsed_ms = (time.perf_counter() - t0) * 1000
         raw_lat = _finite_float(body.get("latency_ms"))
         return NavResult(
@@ -495,21 +483,23 @@ class LlmRemote:
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             return {"action": "manual", "reason": "llm_unavailable"}
 
-    @staticmethod
-    def _image_content(observation: dict[str, Any]) -> list[dict[str, Any]]:
+    @classmethod
+    def _image_content(cls, observation: dict[str, Any]) -> list[dict[str, Any]]:
         """把观测里的图片转成 API 要求的 image_url 结构。
 
         兼容三种来源：http 链接、data: 前缀的完整串、以及裸 base64（自动补前缀）。
         """
         content: list[dict[str, Any]] = []
-        for value in (observation or {}).get("images", {}).values():
-            if isinstance(value, dict):
-                value = value.get("url", value.get("data", ""))
-            if not isinstance(value, str) or not value:
+        images = (observation or {}).get("images") or {}
+        if not isinstance(images, dict):
+            return content
+        for value in images.values():
+            url = cls._unwrap_image(value)
+            if not url:
                 continue
-            if not value.startswith(("http://", "https://", "data:")):
-                value = "data:image/jpeg;base64," + value
-            content.append({"type": "image_url", "image_url": {"url": value}})
+            if not url.startswith(("http://", "https://", "data:")):
+                url = "data:image/jpeg;base64," + url
+            content.append({"type": "image_url", "image_url": {"url": url}})
         return content
 
     def _chat_json(self, *, system: str, text: str,
@@ -581,8 +571,8 @@ class LlmRemote:
     @classmethod
     def _evidence_view(cls, payload: dict[str, Any]) -> dict[str, Any]:
         """构造 7 帧（1+6）高对比拼图；有腰部画面时顶部左右并排展示双视角。"""
-        observation = payload.get("observation", {})
-        images = (observation or {}).get("images", {})
+        observation = payload.get("observation") or {}
+        images = observation.get("images") or {}
         history, example = payload.get("history", []), payload.get("success_example")
         torso = cls._unwrap_image(images.get("torso"))
         if not history and not example and not torso:
@@ -614,7 +604,7 @@ class LlmRemote:
         if torso_img is not None:
             for side in ("head", "torso"):
                 img = head_img if side == "head" else torso_img
-                if img.width > 600 or 320 <= img.width < 600:
+                if img.width >= 320 and img.width != 600:
                     img = img.resize((600, max(1, round(img.height * 600 / img.width))), Image.Resampling.LANCZOS)
                 if side == "head":
                     head_img = img
@@ -689,7 +679,7 @@ class LlmRemote:
             step = str(payload.get("step") or "step")
             poll = int(payload.get("poll_index") or 0)
             stem = f"{run_id}_{cup}_{step}_p{poll:03d}"
-            head_url = self._unwrap_image((evidence or {}).get("images", {}).get("head"))
+            head_url = self._unwrap_image(((evidence or {}).get("images") or {}).get("head"))
             if head_url and "," in head_url:
                 (folder / f"{stem}.jpg").write_bytes(base64.b64decode(head_url.split(",", 1)[1]))
             meta = {

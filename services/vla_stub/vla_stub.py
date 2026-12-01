@@ -69,6 +69,20 @@ class TaskStore:
                 "accepted_at_ms": self._active["accepted_at_ms"],
             }
 
+    @staticmethod
+    def _running_reply(request_id: str, step: str, instruction: str) -> dict[str, Any]:
+        # 不返回 measure / completed；当前服务只表示“已接收并等待完成”。
+        return {
+            "ok": True,
+            "request_id": request_id,
+            "meta": {
+                "task_status": "running",
+                "vla_status": "running",
+                "subtask": step,
+                "instruction": instruction,
+            },
+        }
+
     def accept(self, payload: dict[str, Any]) -> dict[str, Any]:
         """接收一条子任务指令。
 
@@ -88,8 +102,8 @@ class TaskStore:
             }
         task = {
             "request_id": request_id,
-            "step": str(payload.get("step", "")),
-            "instruction": str(payload.get("instruction", "")),
+            "step": str(payload.get("step") or ""),
+            "instruction": str(payload.get("instruction") or ""),
             "deadline_ms": deadline_ms,
             "accepted_at_ms": int(time.time() * 1000),
         }
@@ -97,16 +111,9 @@ class TaskStore:
             self._expire_locked()
             if self._active is not None:
                 if self._active["request_id"] == request_id:
-                    return {
-                        "ok": True,
-                        "request_id": request_id,
-                        "meta": {
-                            "task_status": "running",
-                            "vla_status": "running",
-                            "subtask": self._active["step"],
-                            "instruction": self._active["instruction"],
-                        },
-                    }
+                    return self._running_reply(
+                        request_id, self._active["step"], self._active["instruction"]
+                    )
                 return {"ok": False, "request_id": request_id, "error": "vla_busy"}
             self._received += 1
             self._active = task
@@ -115,17 +122,7 @@ class TaskStore:
             f"instruction={task['instruction']}",
             flush=True,
         )
-        # 不返回 measure / completed；当前服务只表示“已接收并等待完成”。
-        return {
-            "ok": True,
-            "request_id": request_id,
-            "meta": {
-                "task_status": "running",
-                "vla_status": "running",
-                "subtask": task["step"],
-                "instruction": task["instruction"],
-            },
-        }
+        return self._running_reply(request_id, task["step"], task["instruction"])
 
     def cancel(self, request_id: str) -> dict[str, Any]:
         """结束当前任务（Agent 视觉验收通过后调用）。
@@ -193,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, STORE.accept(payload))
                 return
             if path == "/cancel":
-                self._json(200, STORE.cancel(str(payload.get("request_id", ""))))
+                self._json(200, STORE.cancel(str(payload.get("request_id") or "")))
                 return
             self._json(404, {"ok": False, "error": "not_found"})
         except (ValueError, TypeError, OverflowError) as exc:

@@ -12,32 +12,13 @@ from typing import Any
 from .plan import parse_local_recipe
 from .state import (
     NavGoal, NavRelativeMove, NavResult, Observation, RobotStatus, VlaRequest, VlaResult,
+    normalize_pose,
 )
 
 
 def _wrap_angle(rad: float) -> float:
     """把弧度角归约到 (-pi, pi]。"""
     return (rad + math.pi) % (2.0 * math.pi) - math.pi
-
-
-def _parse_pose3(raw: Any) -> list[float] | None:
-    """把 [x, y, yaw] 或 {x, y, yaw_rad|yaw} 规整为三元有限位姿列表。"""
-    vals: tuple[Any, Any, Any] | None = None
-    if isinstance(raw, dict) and ("x" in raw or "y" in raw):
-        yaw = raw.get("yaw_rad")
-        if yaw is None:
-            yaw = raw.get("yaw", 0.0)
-        vals = (raw.get("x", 0.0), raw.get("y", 0.0), 0.0 if yaw is None else yaw)
-    elif isinstance(raw, (list, tuple)) and len(raw) == 3:
-        vals = (raw[0], raw[1], raw[2])
-    if vals is None:
-        return None
-    out: list[float] = []
-    for item in vals:
-        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(float(item)):
-            return None
-        out.append(float(item))
-    return out
 
 
 @dataclass
@@ -269,34 +250,42 @@ class NavMock:
             meta={"measure": {"station": self.plant.station}, "source": "mock"},
         )
 
-    def go_to(self, goal: NavGoal) -> NavResult:
-        """按故障计划返回；成功时更新模拟站点与位姿。"""
-        self.requests.append(goal)
-        request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
+    def _simulate_move_fault(self, step: str, request_id: str) -> tuple[NavResult | None, float]:
+        """按故障计划模拟延迟、取消及 fail/timeout/unknown 异常。"""
         t0 = time.perf_counter()
-        mode = self.faults.take("nav", goal.step)
+        mode = self.faults.take("nav", step)
         time.sleep((self.latency_ms * (3.0 if mode == "timeout" else 1.0)) / 1000.0)
         el = (time.perf_counter() - t0) * 1000.0
 
         if request_id in self._cancelled:
             self._cancelled.discard(request_id)
             return NavResult(ok=False, request_id=request_id, station=self.plant.station,
-                             pose=list(self.plant.pose), latency_ms=el, error="cancelled")
-
+                             pose=list(self.plant.pose), latency_ms=el, error="cancelled"), el
         if mode == "timeout":
-            return NavResult(ok=False, request_id=request_id,
-                             station=self.plant.station, pose=list(self.plant.pose),
-                             latency_ms=el, error="timeout")
+            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
+                             pose=list(self.plant.pose), latency_ms=el, error="timeout"), el
         if mode == "fail":
-            return NavResult(ok=False, request_id=request_id,
-                             station=self.plant.station, pose=list(self.plant.pose),
-                             latency_ms=el, error="nav_failed")
+            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
+                             pose=list(self.plant.pose), latency_ms=el, error="nav_failed"), el
+        if mode == "unknown":
+            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
+                             pose=list(self.plant.pose), latency_ms=el, error="nav_unknown",
+                             meta={"uncertain": True, "failure_case": "unknown_result"}), el
+        return None, el
 
+    def go_to(self, goal: NavGoal) -> NavResult:
+        """按故障计划返回；成功时更新模拟站点与位姿。"""
+        self.requests.append(goal)
+        request_id = goal.request_id or f"nav-{uuid.uuid4().hex}"
+        fault_res, el = self._simulate_move_fault(goal.step, request_id)
+        if fault_res is not None:
+            return fault_res
+
+        meta_pose = normalize_pose((goal.metadata or {}).get("pose"))
         target_pose = (
-            _parse_pose3((goal.metadata or {}).get("pose"))
-            or (list(self.plant.station_poses[goal.station])
-                if goal.station in self.plant.station_poses else None)
-            or [0.0, 0.0, 0.0]
+            meta_pose if len(meta_pose) == 3
+            else (list(self.plant.station_poses[goal.station])
+                  if goal.station in self.plant.station_poses else [0.0, 0.0, 0.0])
         )
         self.plant.station = goal.station
         self.plant.pose = list(target_pose)
@@ -310,7 +299,6 @@ class NavMock:
         """按机器人本体坐标系（REP-103）旋转并叠加相对位移到模拟世界位姿。"""
         self.relative_moves.append(move)
         request_id = move.request_id or f"navrel-{uuid.uuid4().hex}"
-        t0 = time.perf_counter()
         vals = (move.forward_m, move.left_m, move.turn_deg)
         if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in vals):
             return NavResult(
@@ -329,20 +317,9 @@ class NavMock:
                 error="relative_limit_exceeded", meta={"failure_case": "nav_failure"},
             )
 
-        mode = self.faults.take("nav", move.step)
-        time.sleep((self.latency_ms * (3.0 if mode == "timeout" else 1.0)) / 1000.0)
-        el = (time.perf_counter() - t0) * 1000.0
-
-        if request_id in self._cancelled:
-            self._cancelled.discard(request_id)
-            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
-                             pose=list(self.plant.pose), latency_ms=el, error="cancelled")
-        if mode == "timeout":
-            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
-                             pose=list(self.plant.pose), latency_ms=el, error="timeout")
-        if mode == "fail":
-            return NavResult(ok=False, request_id=request_id, station=self.plant.station,
-                             pose=list(self.plant.pose), latency_ms=el, error="nav_failed")
+        fault_res, el = self._simulate_move_fault(move.step, request_id)
+        if fault_res is not None:
+            return fault_res
 
         x, y, yaw = self.plant.pose if len(self.plant.pose) == 3 else (0.0, 0.0, 0.0)
         c, s = math.cos(yaw), math.sin(yaw)

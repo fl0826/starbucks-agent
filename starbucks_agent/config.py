@@ -11,10 +11,23 @@ from typing import Any
 
 import yaml
 
+from .state import normalize_pose
+
 
 def _parse_bool(raw: Any) -> bool:
     """统一解析布尔配置和环境变量。"""
     return raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def parse_camera_views(value: Any) -> tuple[str, ...]:
+    """将视角列表或逗号分隔字符串统一为非空元组。"""
+    if isinstance(value, str):
+        values: Any = value.split(",")
+    elif isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        values = ("head",)
+    return tuple(str(item).strip() for item in values if str(item).strip()) or ("head",)
 
 
 def default_config_path() -> Path:
@@ -48,11 +61,8 @@ def load_quick_map_stations(path: str | Path) -> dict[str, dict[str, Any]]:
         clean = str(name).strip()
         if not clean or not isinstance(item, dict) or "x" not in item or "y" not in item:
             continue
-        try:
-            pose = [float(item["x"]), float(item["y"]), float(item.get("yaw_rad", item.get("yaw", 0.0)))]
-        except (TypeError, ValueError):
-            continue
-        if not all(math.isfinite(v) for v in pose):
+        pose = normalize_pose(item)
+        if len(pose) != 3:
             continue
         stations[clean] = {"name": clean, "pose": pose, "source": "quick_maps"}
     return stations
@@ -64,7 +74,9 @@ def load_drinks(directory: str | Path) -> dict[str, dict[str, Any]]:
     for file in sorted(Path(directory).glob("*.y*ml")):
         data = load_settings(file)
         if data:
-            for step in data.get("steps", []):
+            for step in (data.get("steps") or []):
+                if not isinstance(step, dict):
+                    continue
                 if step.get("id") != "accept_order":
                     step.setdefault("visual_history", True)
                 if step.get("success_example"):
@@ -92,12 +104,18 @@ class Endpoints:
     def from_env(cls, services: dict[str, Any] | None = None) -> "Endpoints":
         """优先级：环境变量 > YAML services 段 > 代码默认值。"""
         d = cls()
-        services = services or {}
+        services = services if isinstance(services, dict) else {}
+
+        def _url(name: str, env_key: str, default: str) -> str:
+            svc = services.get(name)
+            yaml_url = svc.get("url") if isinstance(svc, dict) else None
+            return os.environ.get(env_key, yaml_url if isinstance(yaml_url, str) and yaml_url else default)
+
         return cls(
-            vla=os.environ.get("COFFEE_VLA_URL", services.get("vla", {}).get("url", d.vla)),
-            nav=os.environ.get("COFFEE_NAV_URL", services.get("nav", {}).get("url", d.nav)),
-            camera=os.environ.get("COFFEE_CAMERA_URL", services.get("camera", {}).get("url", d.camera)),
-            llm=os.environ.get("COFFEE_LLM_URL", services.get("llm", {}).get("url", d.llm)),
+            vla=_url("vla", "COFFEE_VLA_URL", d.vla),
+            nav=_url("nav", "COFFEE_NAV_URL", d.nav),
+            camera=_url("camera", "COFFEE_CAMERA_URL", d.camera),
+            llm=_url("llm", "COFFEE_LLM_URL", d.llm),
         )
 
 
@@ -148,11 +166,18 @@ class Config:
         bad = [value for value in invalid if value not in VALID_IMPLS]
         if bad:
             raise ValueError(f"invalid implementation {bad[0]!r}; expected mock or remote")
-        if type(self.max_visual_polls_per_step) is not int or self.max_visual_polls_per_step < 0:
-            raise ValueError("max_visual_polls_per_step must be a non-negative integer")
-        for field_name in ("llm_timeout_s", "history_sample_interval_s", "visual_error_backoff_s"):
+        for int_field in ("max_visual_polls_per_step", "order_retries", "degrade_retries"):
+            val = getattr(self, int_field)
+            if type(val) is not int or val < 0:
+                raise ValueError(f"{int_field} must be a non-negative integer")
+        if isinstance(self.timeout_s, bool) or not math.isfinite(self.timeout_s) or self.timeout_s <= 0:
+            raise ValueError("timeout_s must be positive and finite")
+        for field_name in (
+            "llm_timeout_s", "step_timeout_s", "nav_timeout_s",
+            "history_sample_interval_s", "visual_error_backoff_s", "mock_latency_ms",
+        ):
             val = getattr(self, field_name)
-            if not math.isfinite(val) or val < 0:
+            if isinstance(val, bool) or not math.isfinite(val) or val < 0:
                 raise ValueError(f"{field_name} must be non-negative")
 
     @property
@@ -255,11 +280,9 @@ class Config:
             scene=scene,
             drinks=drinks,
             recovery=dict(recovery_settings.get("cases") or {}),
-            camera_views=tuple(
-                value.strip() for value in str(
-                    os.environ.get("COFFEE_CAMERA_VIEWS", ",".join(camera.get("views", ["head"])))
-                ).split(",") if value.strip()
-            ) or ("head",),
+            camera_views=parse_camera_views(
+                os.environ.get("COFFEE_CAMERA_VIEWS", camera.get("views") or ("head",))
+            ),
             llm_model=os.environ.get("COFFEE_LLM_MODEL", llm.get("model", "gpt-6-astra")),
             llm_api_key=api_key,
             instructions=dict(settings.get("instructions") or {}),
@@ -267,10 +290,8 @@ class Config:
 
     def impl_for(self, port: str) -> str:
         """按端口解析实现，支持单独覆盖。"""
-        value = os.environ.get(
-            f"COFFEE_{port.upper()}_IMPL",
-            self.impl_overrides.get(port, self.impl),
-        )
+        env_val = os.environ.get(f"COFFEE_{port.upper()}_IMPL", "").strip()
+        value = env_val or self.impl_overrides.get(port, self.impl)
         value = self.request_impl_overrides.get(port, value)
         if value not in VALID_IMPLS:
             raise ValueError(f"invalid implementation {value!r}; expected mock or remote")

@@ -732,6 +732,66 @@ class NavigationApiTest(unittest.TestCase):
         self.assertTrue(api_stuck.navigator.backend.stopped)
         self.assertEqual(api_stuck.status()["state"], "ready")
 
+    def test_direct_navigator_cancel_soft_origin_goal_noop_and_validation(self):
+        # 1. Cancelling a direct Navigator motion does not wedge NavigationApi._state
+        slow = SlowBackend(delay_s=0.01)
+        api, _, nav, _ = self.make_env(slow)
+        t = threading.Thread(target=lambda: nav.goto(Pose2D(0.5, 0.0, 0.0)))
+        t.start()
+        self.assertTrue(slow.started_motion.wait(2.0))
+        res = api.cancel({})
+        self.assertTrue(res["ok"])
+        t.join(timeout=3.0)
+        self.assertEqual(api.status()["state"], "ready")
+        self.assertTrue(api.wait_for_idle(0.0))
+        follow = api.go_to({"station": "咖啡机旁", "request_id": "after-direct"})
+        self.assertTrue(follow["ok"])
+
+        # 2. Soft-origin status()["goal"] is returned in local coordinates
+        api2, handler2, _, places2 = self.make_env(DryRunBackend(Pose2D(1.0, 2.0, 0.0)))
+        self.assertTrue(api2.set_origin()["calibrated"])
+        places2.save("本地点", Pose2D(0.3, -0.1, 0.0))
+        self.assertTrue(api2.go_to({"station": "本地点", "request_id": "local-g"})["ok"])
+        st2 = api2.status()
+        self.assertAlmostEqual(st2["goal"]["x"], 0.3, places=4)
+        self.assertAlmostEqual(st2["goal"]["y"], -0.1, places=4)
+
+        # 3. Zero-delta move_relative clears stale navigator error
+        class StuckThenOkBackend(DryRunBackend):
+            is_dry_run = False
+
+            def command_pose(self, pose):
+                self.commands.append(pose.normalized())
+
+        api3 = self.make_api(StuckThenOkBackend())
+        self.assertFalse(api3.go_to({"station": "出杯口"})["ok"])
+        self.assertIn("tracking_error_exceeded", str(api3.status()["error"]))
+        noop = api3.move_relative({"forward_m": 0.0, "left_m": 0.0, "turn_deg": 0.0})
+        self.assertTrue(noop["ok"])
+        self.assertIsNone(api3.status()["error"])
+
+        # 4. /origin/set returns 503 on backend failure (not 409) & status error includes target_station
+        _, fail_handler, _, _ = self.make_env(FailingPoseBackend())
+        origin_code, _ = _dispatch_http(fail_handler, "POST", "/origin/set", {})
+        self.assertEqual(origin_code, 503)
+        st_code, st_err = _dispatch_http(fail_handler, "GET", "/status")
+        self.assertEqual(st_code, 200)
+        self.assertEqual(st_err["target_station"], "")
+
+        # 5. Bool rejection on /zones/save, /places/save-at, /move_relative
+        z_code, _ = _dispatch_http(
+            handler2, "POST", "/zones/save", {"name": "bad", "x1": True, "y1": 0, "x2": 1, "y2": 1}
+        )
+        self.assertEqual(z_code, 400)
+        p_code, _ = _dispatch_http(
+            handler2, "POST", "/places/save-at", {"name": "bad", "x": True, "y": 0}
+        )
+        self.assertEqual(p_code, 400)
+        r_code, _ = _dispatch_http(
+            handler2, "POST", "/move_relative", {"forward_m": True}
+        )
+        self.assertEqual(r_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

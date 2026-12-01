@@ -26,14 +26,19 @@ class WaypointStore:
 
     @staticmethod
     def _clean_name(name: str) -> str:
-        value = str(name).strip()
+        if not isinstance(name, str):
+            raise ValueError("place name must be a string")
+        value = name.strip()
         if not value or len(value) > 80:
             raise ValueError("place name must be 1-80 characters")
         return value
 
     @staticmethod
     def _pose_dict(pose: Any) -> dict[str, float]:
-        values = (float(pose.x), float(pose.y), float(pose.yaw))
+        raw = (pose.x, pose.y, pose.yaw)
+        if any(isinstance(v, bool) for v in raw):
+            raise ValueError("place pose values must be numbers")
+        values = tuple(float(v) for v in raw)
         if not all(math.isfinite(v) for v in values):
             raise ValueError("place pose must be finite")
         return {"x": values[0], "y": values[1], "yaw_rad": values[2]}
@@ -43,21 +48,34 @@ class WaypointStore:
             return
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                self._places = {
-                    str(name): self._pose_dict_from_json(value)
-                    for name, value in data.items()
-                    if isinstance(value, dict)
-                }
-        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError):
             self._places = {}
+            return
+        if not isinstance(data, dict):
+            self._places = {}
+            return
+        loaded: dict[str, dict[str, float]] = {}
+        for name, value in data.items():
+            if not isinstance(name, str) or not isinstance(value, dict):
+                continue
+            try:
+                clean = self._clean_name(name)
+                loaded[clean] = self._pose_dict_from_json(value)
+            except (KeyError, TypeError, ValueError):
+                continue
+        self._places = loaded
 
     @staticmethod
     def _pose_dict_from_json(value: dict[str, Any]) -> dict[str, float]:
+        raw_x = value["x"]
+        raw_y = value["y"]
+        raw_yaw = value.get("yaw_rad", value.get("yaw", 0.0))
+        if any(isinstance(v, bool) for v in (raw_x, raw_y, raw_yaw)):
+            raise ValueError("invalid saved place")
         pose = {
-            "x": float(value["x"]),
-            "y": float(value["y"]),
-            "yaw_rad": float(value.get("yaw_rad", value.get("yaw", 0.0))),
+            "x": float(raw_x),
+            "y": float(raw_y),
+            "yaw_rad": float(raw_yaw),
         }
         if not all(math.isfinite(v) for v in pose.values()):
             raise ValueError("invalid saved place")
@@ -163,7 +181,7 @@ class RouteStore:
             raise ValueError("waypoints must be a list")
         cleaned: list[str] = []
         for raw in waypoints:
-            wp = WaypointStore._clean_name(str(raw))
+            wp = WaypointStore._clean_name(raw)
             if cleaned and cleaned[-1] == wp:
                 continue
             cleaned.append(wp)
@@ -247,27 +265,34 @@ class ZoneStore:
             return
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-            items = raw if isinstance(raw, list) else []
-            loaded: list[dict[str, Any]] = []
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                vals = [float(item[k]) for k in ("x1", "y1", "x2", "y2")]
-                if not all(math.isfinite(v) for v in vals):
-                    continue
-                x1, x2 = sorted((vals[0], vals[2]))
-                y1, y2 = sorted((vals[1], vals[3]))
-                loaded.append({
-                    "id": str(item.get("id") or f"zn-{uuid.uuid4().hex[:8]}").strip(),
-                    "name": str(item.get("name") or "障碍区域").strip()[:80],
-                    "x1": round(x1, 4),
-                    "y1": round(y1, 4),
-                    "x2": round(x2, 4),
-                    "y2": round(y2, 4),
-                })
-            self._zones = loaded
-        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError):
             self._zones = []
+            return
+        items = raw if isinstance(raw, list) else []
+        loaded: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                raw_vals = [item[k] for k in ("x1", "y1", "x2", "y2")]
+                if any(isinstance(v, bool) for v in raw_vals):
+                    continue
+                vals = [float(v) for v in raw_vals]
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not all(math.isfinite(v) for v in vals):
+                continue
+            x1, x2 = sorted((vals[0], vals[2]))
+            y1, y2 = sorted((vals[1], vals[3]))
+            loaded.append({
+                "id": str(item.get("id") or f"zn-{uuid.uuid4().hex[:8]}").strip(),
+                "name": str(item.get("name") or "障碍区域").strip()[:80],
+                "x1": round(x1, 4),
+                "y1": round(y1, 4),
+                "x2": round(x2, 4),
+                "y2": round(y2, 4),
+            })
+        self._zones = loaded
 
     def _write(self) -> None:
         _atomic_write_json(self.path, self._zones)

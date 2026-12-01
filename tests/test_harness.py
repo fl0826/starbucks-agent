@@ -2340,6 +2340,150 @@ class TestNavigationContract(unittest.TestCase):
                 redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
             self.assertTrue(check_teleop(cfg))
 
+    def test_estop_cancel_survives_broken_config_and_go_to_503_cancels(self) -> None:
+        cancels: list[str] = []
+
+        class FakeNav:
+            def cancel(self, request_id="", cancel_token=""):
+                cancels.append(request_id)
+                return True
+
+        def make_handler(path: str, body: bytes = b"{}"):
+            h = Handler.__new__(Handler)
+            h.path = path
+            h.headers = {"Content-Length": str(len(body))}
+            h.rfile = io.BytesIO(body)
+            h._json = Mock()
+            return h
+
+        with patch.object(Handler, "config", side_effect=ValueError("broken yaml")), \
+                patch("starbucks_agent.clients.NavRemote", return_value=FakeNav()):
+            h_cancel = make_handler("/api/nav/cancel", b'{"request_id":"r-1"}')
+            h_cancel.do_POST()
+            code, payload = h_cancel._json.call_args.args
+            self.assertEqual(code, 200)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(cancels, ["r-1"])
+
+        cancels.clear()
+        with patch.object(Handler, "_nav_proxy", return_value=(503, {"ok": False, "error": "timeout"})), \
+                patch("starbucks_agent.clients.NavRemote", return_value=FakeNav()):
+            h_goto = make_handler("/api/nav/go_to", b'{"station":"A"}')
+            h_goto.do_POST()
+            code, _ = h_goto._json.call_args.args
+            self.assertEqual(code, 503)
+            self.assertEqual(len(cancels), 1)
+            self.assertTrue(cancels[0].startswith("webnav-"))
+
+    def test_manual_stop_interrupts_hanging_verify_completion_immediately(self) -> None:
+        from starbucks_agent.state import VlaResult
+
+        rt = make_dynamic_runtime(step_timeout_s=0.001)
+        rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"}, llm_timeout_s=10.0)
+        rt.ports.vla.inner.infer = lambda req: VlaResult(ok=True, request_id=req.request_id, meta={"task_status": "running"})
+        entered = threading.Event()
+        release = threading.Event()
+
+        def hanging_verify(_payload):
+            entered.set()
+            release.wait(5.0)
+            return {"completed": False}
+
+        rt.ports.llm.inner.verify_completion = hanging_verify
+        out: list[dict] = []
+        worker = threading.Thread(target=lambda: out.append(Orchestrator(rt).run_cup("拿铁", "hang-stop")), daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1.5))
+            t0 = time.monotonic()
+            rt.stop_event.set()
+            worker.join(timeout=1.5)
+            elapsed = time.monotonic() - t0
+        finally:
+            release.set()
+        self.assertFalse(worker.is_alive())
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(out[0]["abort_reason"], "manual_stop")
+
+    def test_safety_failure_cases_cancel_flag_and_disabled_nav_skips_stillness(self) -> None:
+        from starbucks_agent.clients import NavRemote, VlaRemote
+        from starbucks_agent.state import Ctx, NavGoal, NavResult, VlaRequest
+
+        self.assertEqual(
+            Orchestrator._nav_failure_case(NavResult(ok=False, error="chassis_topic_conflict:vr")),
+            "chassis_topic_conflict",
+        )
+        self.assertEqual(
+            Orchestrator._nav_failure_case(NavResult(ok=False, error="tracking_error_exceeded:pos=0.2m")),
+            "tracking_error_exceeded",
+        )
+        self.assertEqual(
+            Orchestrator._nav_failure_case(NavResult(ok=False, error="cancelled")),
+            "cancelled",
+        )
+
+        # _cancel_active clears active_request_id BEFORE calling cancel()
+        rt = make_dynamic_runtime(step_timeout_s=0.001)
+        orch = Orchestrator(rt)
+        ctx = Ctx(cup_id="c1", active_request_id="req-9", active_port="nav")
+        seen_during_cancel: list[str] = []
+
+        def check_cleared(_rid):
+            seen_during_cancel.append(ctx.active_request_id)
+            return False
+
+        rt.ports.nav.inner.cancel = check_cleared
+        self.assertFalse(orch._cancel_active(ctx))
+        self.assertEqual(seen_during_cancel, [""])
+
+        # navigation_enabled=False fails navigate_to immediately without calling verify_completion
+        rt2 = make_dynamic_runtime(step_timeout_s=0.001)
+        rt2.cfg = replace(rt2.cfg, navigation_enabled=False, request_impl_overrides={"vla": "remote"})
+        calls: list[str] = []
+
+        def track_verify(payload):
+            calls.append(payload["step"])
+            return {"completed": True}
+
+        rt2.ports.llm.inner.verify_completion = track_verify
+        summary = Orchestrator(rt2).run_cup("拿铁", "nav-off-skip-stillness")
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "navigation_disabled:navigate_to")
+        self.assertNotIn("navigate_to", calls)
+
+        # NavRemote records real cancelled=False when cancel fails; VlaRemote skips cancel on 409
+        nav = NavRemote("http://unused:8002", 2.0)
+        nav.http = Mock()
+        nav.http.timeout_s = 2.0
+        nav.http.post.side_effect = [TimeoutError("timed out"), OSError("down")]
+        res = nav.go_to(NavGoal(step="brew", station="A", timeout_s=1.0, request_id="r-fail"))
+        self.assertFalse(res.ok)
+        self.assertFalse(res.meta["cancelled"])
+
+        vla = VlaRemote("http://unused:8001", 2.0)
+        vla.http = Mock()
+        vla.http.timeout_s = 2.0
+        vla.http.post.side_effect = urllib.error.HTTPError(
+            "http://unused:8001/infer", 409, "Conflict", {}, io.BytesIO(b'{"error":"vla_busy"}')
+        )
+        vla_res = vla.infer(VlaRequest(step="brew", instruction="test", request_id="v-busy"))
+        self.assertFalse(vla_res.ok)
+        self.assertEqual(vla_res.error, "vla_busy")
+        self.assertEqual(vla.http.post.call_count, 1)  # no /cancel after 409
+
+        # Config rejects bool/negative & Memory survives corrupt file entries
+        with self.assertRaises(ValueError):
+            Config(timeout_s=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            Config(degrade_retries=-1)
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / "memory.json"
+            mp.write_text('{"brew": {"pass": 2, "fail": "bad"}, "bad": 123}', encoding="utf-8")
+            mem = Memory(mp)
+            self.assertEqual(mem.stats("brew")["pass"], 2)
+            self.assertEqual(mem.stats("brew")["fail"], 0)
+            self.assertNotIn("bad", mem.data)
+
 
 if __name__ == "__main__":
     unittest.main()

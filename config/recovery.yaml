@@ -32,10 +32,25 @@ cases:
     default_action: reobserve
     max_retries: 1
   timeout:
-    description: "服务超时或请求被取消"
+    description: "服务调用超时或网络传输中断"
     actions: [retry, manual, abort]
     default_action: retry
     max_retries: 1
+  cancelled:
+    description: "指令被人工急停或外部取消，禁止自动重试"
+    actions: [manual, abort]
+    default_action: manual
+    max_retries: 0
+  chassis_topic_conflict:
+    description: "检测到外部节点占用底盘指令话题，独占安全门禁已拦截"
+    actions: [manual, abort]
+    default_action: manual
+    max_retries: 0
+  tracking_error_exceeded:
+    description: "底盘实测位姿与指令偏差超限（可能受阻或异常），已自动刹停"
+    actions: [manual, abort]
+    default_action: manual
+    max_retries: 0
   grasp_failed:
     description: "疑似抓空、抓偏或末端没有形成有效抓取"
     actions: [reobserve, retry, manual, abort]

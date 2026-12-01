@@ -7,11 +7,14 @@ small ROS 2 node on the robot's Orin host over an SSH stdio channel.
 from __future__ import annotations
 
 import base64
+from collections import deque
+from contextlib import nullcontext
 import json
 import math
 import select
 import subprocess
 import threading
+import time
 from typing import Any
 
 from .controller import Pose2D, normalize_angle
@@ -68,9 +71,9 @@ class Bridge(Node):
             qos,
         )
         self.pose = None
-        self.scan = None
-        self.points = None
-        self.image = None
+        self._scan_msg = None
+        self._points_msg = None
+        self._image_msg = None
         self.lock = threading.Lock()
         self._own_cmd_stamps = deque(maxlen=128)
         self._own_cmd_stamp_set = set()
@@ -118,44 +121,19 @@ class Bridge(Node):
 
     def _scan(self, msg):
         with self.lock:
-            self.scan = {
-                "ranges": [float(v) for v in msg.ranges],
-                "angle_min": float(msg.angle_min),
-                "angle_increment": float(msg.angle_increment),
-                "range_min": float(msg.range_min),
-                "range_max": float(msg.range_max),
-            }
+            self._scan_msg = msg
 
     def get_scan(self):
         with self.lock:
-            if self.points is not None:
-                return {"points": list(self.points)}
-            return None if self.scan is None else dict(self.scan)
-
-    def _image(self, msg):
-        with self.lock:
-            self.image = {
-                "data": base64.b64encode(bytes(msg.data)).decode("ascii"),
-                "format": str(msg.format),
-                "stamp": {
-                    "sec": int(msg.header.stamp.sec),
-                    "nanosec": int(msg.header.stamp.nanosec),
-                },
-            }
-
-    def get_image(self):
-        with self.lock:
-            return None if self.image is None else dict(self.image)
-
-    def _point_cloud(self, msg):
-        with self.lock:
-            # Livox publishes a dense 3-D cloud.  Navigation only needs a
-            # bounded horizontal obstacle slice; voxelising here prevents the
-            # SSH bridge and mapper from accumulating millions of duplicate
-            # floor/ceiling returns.
+            points_msg = self._points_msg
+            scan_msg = self._scan_msg
+        if points_msg is not None:
+            # Livox publishes a dense 3-D cloud.  Voxelise lazily outside the
+            # spin thread so 250 Hz chassis state and cmd monitor callbacks
+            # never stall behind point cloud processing.
             points = []
             cells = set()
-            for p in point_cloud2.read_points(msg, field_names=("x", "y", "z"), skip_nans=True):
+            for p in point_cloud2.read_points(points_msg, field_names=("x", "y", "z"), skip_nans=True):
                 x, y, z = float(p[0]), float(p[1]), float(p[2])
                 distance = (x * x + y * y) ** 0.5
                 if not (0.35 <= distance <= 8.0 and -0.5 <= z <= 1.5):
@@ -167,7 +145,38 @@ class Bridge(Node):
                 points.append([x, y])
                 if len(points) >= 2500:
                     break
-            self.points = points
+            return {"points": points}
+        if scan_msg is None:
+            return None
+        return {
+            "ranges": [float(v) for v in scan_msg.ranges],
+            "angle_min": float(scan_msg.angle_min),
+            "angle_increment": float(scan_msg.angle_increment),
+            "range_min": float(scan_msg.range_min),
+            "range_max": float(scan_msg.range_max),
+        }
+
+    def _image(self, msg):
+        with self.lock:
+            self._image_msg = msg
+
+    def get_image(self):
+        with self.lock:
+            msg = self._image_msg
+        if msg is None:
+            return None
+        return {
+            "data": base64.b64encode(bytes(msg.data)).decode("ascii"),
+            "format": str(msg.format),
+            "stamp": {
+                "sec": int(msg.header.stamp.sec),
+                "nanosec": int(msg.header.stamp.nanosec),
+            },
+        }
+
+    def _point_cloud(self, msg):
+        with self.lock:
+            self._points_msg = msg
 
     def _cmd_monitor(self, msg):
         key = (int(msg.header.stamp.sec), int(msg.header.stamp.nanosec))
@@ -296,7 +305,10 @@ class Bridge(Node):
                 time.sleep(step)
 
 
-def reply(obj):
+def reply(obj, req_id=None):
+    if req_id is not None:
+        obj = dict(obj)
+        obj["id"] = req_id
     sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
     sys.stdout.flush()
 
@@ -314,52 +326,54 @@ else:
     reply({"ok": True, "pose": node.get_pose()})
 
 for raw in sys.stdin:
+    req_id = None
     try:
         req = json.loads(raw)
+        req_id = req.get("id")
         op = req.get("op")
         if op == "get_pose":
             pose = node.get_pose()
             if pose is None:
-                reply({"ok": False, "error": "chassis state unavailable"})
+                reply({"ok": False, "error": "chassis state unavailable"}, req_id)
             else:
-                reply({"ok": True, "pose": pose})
+                reply({"ok": True, "pose": pose}, req_id)
         elif op == "check_exclusive":
             ok, err = node.check_exclusive(
                 quiet_window_s=req.get("quiet_window_s", 0.25),
             )
             if ok:
-                reply({"ok": True, "pose": node.get_pose()})
+                reply({"ok": True, "pose": node.get_pose()}, req_id)
             else:
-                reply({"ok": False, "error": err, "pose": node.get_pose()})
+                reply({"ok": False, "error": err, "pose": node.get_pose()}, req_id)
         elif op == "command":
             pose = req.get("pose")
             if not isinstance(pose, list) or len(pose) != 3:
-                reply({"ok": False, "error": "pose must contain x, y, yaw"})
+                reply({"ok": False, "error": "pose must contain x, y, yaw"}, req_id)
             else:
                 ok, err = node.check_runtime_exclusive()
                 if not ok:
                     node.stop(repeat=12, interval_s=0.02)
-                    reply({"ok": False, "error": err, "pose": node.get_pose()})
+                    reply({"ok": False, "error": err, "pose": node.get_pose()}, req_id)
                 else:
                     node.position(pose)
-                    reply({"ok": True, "pose": node.get_pose()})
+                    reply({"ok": True, "pose": node.get_pose()}, req_id)
         elif op == "get_scan":
-            reply({"ok": True, "scan": node.get_scan()})
+            reply({"ok": True, "scan": node.get_scan()}, req_id)
         elif op == "get_image":
-            reply({"ok": True, "image": node.get_image()})
+            reply({"ok": True, "image": node.get_image()}, req_id)
         elif op == "stop":
             node.stop(
                 repeat=req.get("repeat", 12),
                 interval_s=req.get("interval_s", 0.02),
             )
-            reply({"ok": True, "pose": node.get_pose()})
+            reply({"ok": True, "pose": node.get_pose()}, req_id)
         elif op == "close":
-            reply({"ok": True})
+            reply({"ok": True}, req_id)
             break
         else:
-            reply({"ok": False, "error": "unknown operation"})
+            reply({"ok": False, "error": "unknown operation"}, req_id)
     except Exception as exc:
-        reply({"ok": False, "error": str(exc)})
+        reply({"ok": False, "error": str(exc)}, req_id)
 
 rclpy.shutdown()
 '''
@@ -439,6 +453,15 @@ class Ros2SshBackend:
             bufsize=1,
         )
         self._lock = threading.Lock()
+        self._pose_lock = threading.Lock()
+        self._next_req_id = 0
+        self._stderr_lines: deque[str] = deque(maxlen=64)
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stderr,
+            name="ros2-bridge-stderr",
+            daemon=True,
+        )
+        self._stderr_thread.start()
         try:
             initial = self._read_response()
             if not initial.get("ok"):
@@ -449,30 +472,91 @@ class Ros2SshBackend:
             self.close()
             raise
 
-    def _read_response(self) -> dict[str, Any]:
+    def _pose_guard(self):
+        lock = getattr(self, "_pose_lock", None)
+        return lock if lock is not None else nullcontext()
+
+    def _drain_stderr(self) -> None:
+        stderr = getattr(self._proc, "stderr", None)
+        if stderr is None:
+            return
+        try:
+            for line in stderr:
+                text = line.strip()
+                if text:
+                    self._stderr_lines.append(text)
+        except Exception:
+            pass
+
+    def _stderr_tail(self) -> str:
+        lines = getattr(self, "_stderr_lines", None)
+        if not lines:
+            return ""
+        return " | ".join(list(lines)[-6:])
+
+    def _terminate_proc(self) -> None:
+        proc = getattr(self, "_proc", None)
+        if proc is None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def _read_response(
+        self,
+        *,
+        expected_id: int | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
         if self._proc.stdout is None:
             raise RuntimeError("ROS 2 bridge stdout is unavailable")
-        ready, _, _ = select.select([self._proc.stdout], [], [], self._timeout)
-        if not ready:
-            detail = ""
-            if self._proc.poll() is not None and self._proc.stderr is not None:
-                detail = self._proc.stderr.read().strip()
-            raise RuntimeError(detail or "timed out waiting for ROS 2 bridge")
-        line = self._proc.stdout.readline()
-        if not line:
-            detail = ""
-            if self._proc.stderr is not None:
-                detail = self._proc.stderr.read().strip()
-            raise RuntimeError(detail or "ROS 2 bridge exited")
-        return json.loads(line)
+        budget = self._timeout if timeout_s is None else max(0.05, float(timeout_s))
+        deadline = time.monotonic() + budget
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                detail = self._stderr_tail()
+                raise TimeoutError(detail or "timed out waiting for ROS 2 bridge")
+            ready, _, _ = select.select([self._proc.stdout], [], [], remaining)
+            if not ready:
+                detail = self._stderr_tail()
+                raise TimeoutError(detail or "timed out waiting for ROS 2 bridge")
+            line = self._proc.stdout.readline()
+            if not line:
+                detail = self._stderr_tail()
+                raise RuntimeError(detail or "ROS 2 bridge exited")
+            response = json.loads(line)
+            if expected_id is not None and response.get("id") != expected_id:
+                continue
+            return response
 
     def _request(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._proc.stdin is None:
             raise RuntimeError("ROS 2 bridge stdin is unavailable")
         with self._lock:
-            self._proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
-            self._proc.stdin.flush()
-            response = self._read_response()
+            if self._proc.poll() is not None:
+                raise RuntimeError(self._stderr_tail() or "ROS 2 bridge exited")
+            self._next_req_id = getattr(self, "_next_req_id", 0) + 1
+            req_id = self._next_req_id
+            framed = dict(payload)
+            framed["id"] = req_id
+            try:
+                self._proc.stdin.write(json.dumps(framed, separators=(",", ":")) + "\n")
+                self._proc.stdin.flush()
+                response = self._read_response(expected_id=req_id)
+            except TimeoutError as exc:
+                # Close wedged bridge so future callers cannot read a stale
+                # response shifted off by one from this timed-out request.
+                self._terminate_proc()
+                raise RuntimeError(str(exc)) from exc
+            except OSError as exc:
+                self._terminate_proc()
+                raise RuntimeError(self._stderr_tail() or str(exc)) from exc
         if not response.get("ok"):
             raise RuntimeError(response.get("error", "ROS 2 bridge command failed"))
         return response
@@ -482,13 +566,16 @@ class Ros2SshBackend:
         pose = response.get("pose")
         if not isinstance(pose, list) or len(pose) != 3:
             raise RuntimeError("invalid chassis pose from ROS 2 bridge")
-        self._pose = Pose2D(*map(float, pose)).normalized()
-        return self._pose
+        measured = Pose2D(*map(float, pose)).normalized()
+        with self._pose_guard():
+            self._pose = measured
+        return measured
 
     def sync_pose(self) -> Pose2D:
         """Refresh the commanded pose anchor from measured ROS 2 feedback."""
         pose = self.get_pose()
-        self._commanded_pose = pose
+        with self._pose_guard():
+            self._commanded_pose = pose
         return pose
 
     def check_exclusive(self, quiet_window_s: float | None = None) -> None:
@@ -501,22 +588,25 @@ class Ros2SshBackend:
         response = self._request({"op": "check_exclusive", "quiet_window_s": window})
         pose = response.get("pose")
         if isinstance(pose, list) and len(pose) == 3:
-            self._pose = Pose2D(*map(float, pose)).normalized()
+            measured = Pose2D(*map(float, pose)).normalized()
+            with self._pose_guard():
+                self._pose = measured
 
     def command_pose(self, pose: Pose2D) -> None:
-        current = getattr(self, "_commanded_pose", self._pose)
-        command = limit_command_pose(current, pose)
+        with self._pose_guard():
+            current = getattr(self, "_commanded_pose", self._pose)
+            command = limit_command_pose(current, pose)
         response = self._request({"op": "command", "pose": command.as_list()})
-        self._commanded_pose = command
         measured = response.get("pose") if isinstance(response, dict) else None
-        if isinstance(measured, list) and len(measured) == 3:
-            self._pose = Pose2D(*map(float, measured)).normalized()
-        else:
-            self._pose = command
+        with self._pose_guard():
+            self._commanded_pose = command
+            if isinstance(measured, list) and len(measured) == 3:
+                self._pose = Pose2D(*map(float, measured)).normalized()
 
     def last_measured_pose(self) -> Pose2D:
         """Return the latest measured pose cached from ROS 2 feedback."""
-        return self._pose
+        with self._pose_guard():
+            return self._pose
 
     def get_scan(self) -> dict[str, Any] | None:
         response = self._request({"op": "get_scan"})
@@ -537,8 +627,9 @@ class Ros2SshBackend:
         pose = response.get("pose")
         if isinstance(pose, list) and len(pose) == 3:
             measured = Pose2D(*map(float, pose)).normalized()
-            self._pose = measured
-            self._commanded_pose = measured
+            with self._pose_guard():
+                self._pose = measured
+                self._commanded_pose = measured
         else:
             self.sync_pose()
 
@@ -549,16 +640,19 @@ class Ros2SshBackend:
         try:
             if proc.poll() is None and proc.stdin is not None:
                 with self._lock:
-                    proc.stdin.write('{"op":"close"}\n')
+                    self._next_req_id = getattr(self, "_next_req_id", 0) + 1
+                    req_id = self._next_req_id
+                    proc.stdin.write(
+                        json.dumps({"op": "close", "id": req_id}, separators=(",", ":")) + "\n"
+                    )
                     proc.stdin.flush()
-                    self._read_response()
+                    self._read_response(expected_id=req_id, timeout_s=min(self._timeout, 1.5))
         except Exception:
             pass
-        try:
-            proc.terminate()
-            proc.wait(timeout=2)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        self._terminate_proc()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass

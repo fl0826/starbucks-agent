@@ -14,6 +14,15 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, Protocol
 
 
+def _finite_float(value: Any, name: str = "value") -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a number")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite")
+    return result
+
+
 def normalize_angle(angle: float) -> float:
     return (float(angle) + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -25,9 +34,8 @@ class Pose2D:
     yaw: float
 
     def __post_init__(self) -> None:
-        values = (self.x, self.y, self.yaw)
-        if not all(math.isfinite(float(v)) for v in values):
-            raise ValueError("pose values must be finite")
+        for name, value in (("x", self.x), ("y", self.y), ("yaw", self.yaw)):
+            _finite_float(value, name)
 
     def as_list(self) -> list[float]:
         return [float(self.x), float(self.y), float(self.yaw)]
@@ -39,11 +47,9 @@ class Pose2D:
 def relative_goal(start: Pose2D, forward_m: float = 0.0,
                   left_m: float = 0.0, turn_deg: float = 0.0) -> Pose2D:
     """Convert robot-frame forward/left/turn into an absolute world goal."""
-    forward_m = float(forward_m)
-    left_m = float(left_m)
-    turn_deg = float(turn_deg)
-    if not all(math.isfinite(v) for v in (forward_m, left_m, turn_deg)):
-        raise ValueError("relative command values must be finite")
+    forward_m = _finite_float(forward_m, "forward_m")
+    left_m = _finite_float(left_m, "left_m")
+    turn_deg = _finite_float(turn_deg, "turn_deg")
     c, s = math.cos(start.yaw), math.sin(start.yaw)
     return Pose2D(
         start.x + c * forward_m - s * left_m,
@@ -96,7 +102,8 @@ class AstribotSdkBackend:
     is_dry_run = False
 
     def __init__(self, freq_hz: float = 30.0):
-        if freq_hz <= 0 or not math.isfinite(freq_hz):
+        freq = _finite_float(freq_hz, "freq_hz")
+        if freq <= 0:
             raise ValueError("freq_hz must be positive and finite")
         try:
             from core.astribot_api.astribot_client import Astribot
@@ -105,7 +112,7 @@ class AstribotSdkBackend:
                 "Astribot SDK import failed; source the vendor env.sh on the "
                 "ROS-capable control host"
             ) from exc
-        self._robot = Astribot(freq=float(freq_hz))
+        self._robot = Astribot(freq=freq)
         self._name = self._robot.chassis_name
 
     def get_pose(self) -> Pose2D:
@@ -162,7 +169,9 @@ class Navigator:
             yaw_tolerance_rad, max_tracking_error_m, max_tracking_error_rad,
             min_duration_s, hold_timeout_s,
         )
-        if not all(math.isfinite(float(v)) and float(v) > 0 for v in values):
+        if any(isinstance(v, bool) for v in values) or not all(
+            math.isfinite(float(v)) and float(v) > 0 for v in values
+        ):
             raise ValueError("navigation limits must be positive and finite")
         self.backend = backend
         self.max_linear_speed_mps = float(max_linear_speed_mps)
@@ -232,22 +241,44 @@ class Navigator:
             self.max_angular_speed_rps = new_ang
             return self._speed_dict_locked()
 
+    def _status_dict_locked(self, pose: Pose2D) -> dict[str, Any]:
+        return {
+            "active": self._active,
+            "pose": {"x": pose.x, "y": pose.y, "yaw_rad": pose.yaw},
+            "goal": None if self._last_goal is None else {
+                "x": self._last_goal.x,
+                "y": self._last_goal.y,
+                "yaw_rad": self._last_goal.yaw,
+            },
+            "speed": self._speed_dict_locked(),
+            "last_result": self._last_result,
+            "last_error": self._last_error,
+            "dry_run": bool(self.backend.is_dry_run),
+        }
+
     def status(self) -> dict[str, Any]:
         pose = self.backend.get_pose()
         with self._lock:
-            return {
-                "active": self._active,
-                "pose": {"x": pose.x, "y": pose.y, "yaw_rad": pose.yaw},
-                "goal": None if self._last_goal is None else {
-                    "x": self._last_goal.x,
-                    "y": self._last_goal.y,
-                    "yaw_rad": self._last_goal.yaw,
-                },
-                "speed": self._speed_dict_locked(),
-                "last_result": self._last_result,
-                "last_error": self._last_error,
-                "dry_run": bool(self.backend.is_dry_run),
-            }
+            return self._status_dict_locked(pose)
+
+    def clear_last_error(self) -> None:
+        with self._lock:
+            if not self._active:
+                self._last_error = None
+
+    def _finish(
+        self,
+        result: str,
+        *,
+        error: Optional[str] = None,
+        pose: Optional[Pose2D] = None,
+    ) -> dict[str, Any]:
+        final_pose = pose if pose is not None else self._measured_pose_after_command()
+        with self._lock:
+            self._last_error = error
+            self._last_result = result
+            self._active = False
+            return self._status_dict_locked(final_pose)
 
     def cancel(self) -> None:
         with self._cmd_lock:
@@ -346,19 +377,6 @@ class Navigator:
             ))
         return waypoints
 
-    def _bounded_step(self, current: Pose2D, goal: Pose2D) -> Pose2D:
-        """Move at most one command step toward a goal for feedback holds."""
-        dx, dy = goal.x - current.x, goal.y - current.y
-        distance = math.hypot(dx, dy)
-        scale = min(1.0, self.max_step_m / distance) if distance else 1.0
-        dyaw = normalize_angle(goal.yaw - current.yaw)
-        yaw_scale = min(1.0, self.max_step_rad / abs(dyaw)) if dyaw else 1.0
-        return Pose2D(
-            current.x + dx * scale,
-            current.y + dy * scale,
-            normalize_angle(current.yaw + dyaw * yaw_scale),
-        )
-
     def _at_goal(self, pose: Pose2D, goal: Pose2D) -> bool:
         return (
             math.hypot(pose.x - goal.x, pose.y - goal.y) <= self.position_tolerance_m
@@ -371,31 +389,28 @@ class Navigator:
         *,
         cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
-        with self._lock:
-            if self._active:
-                raise RuntimeError("another navigation command is active")
-            self._active = True
-            self._last_error = None
-            self._last_result = None
-        try:
-            with self._cmd_lock:
-                self._cancel.clear()
-                self._stopped_for_cancel = False
+        # Keep lock order acyclic (_cmd_lock -> _lock) with cancel() so
+        # _cancel.clear() cannot wipe a cancel arriving during startup.
+        with self._cmd_lock:
+            with self._lock:
+                if self._active:
+                    raise RuntimeError("another navigation command is active")
+                self._active = True
+                self._last_error = None
+                self._last_result = None
+            self._cancel.clear()
+            self._stopped_for_cancel = False
 
+        motion_started = False
+        try:
             if self._is_cancelled(cancel_event):
                 self._ensure_stopped_on_cancel()
-                with self._lock:
-                    self._last_result = "stopped"
-                    self._active = False
-                return self.status()
+                return self._finish("stopped")
 
             self._check_exclusive()
             if self._is_cancelled(cancel_event):
                 self._ensure_stopped_on_cancel()
-                with self._lock:
-                    self._last_result = "stopped"
-                    self._active = False
-                return self.status()
+                return self._finish("stopped")
 
             start = self._sync_start_pose()
             goal = goal_resolver(start).normalized()
@@ -405,75 +420,66 @@ class Navigator:
             waypoints = self._waypoints(start, goal)
             dt = 1.0 / self.rate_hz
             for waypoint in waypoints:
+                motion_started = True
                 if not self._send_pose_if_active(waypoint, cancel_event):
-                    with self._lock:
-                        self._last_result = "stopped"
-                        self._active = False
-                    return self.status()
+                    return self._finish("stopped")
                 if not self.backend.is_dry_run:
                     measured = self._measured_pose_after_command()
                     tracking_err = self._tracking_error_message(measured, waypoint)
                     if tracking_err is not None:
                         self._stop_chassis()
-                        with self._lock:
-                            self._last_error = tracking_err
-                            self._last_result = "error"
-                            self._active = False
-                        return self.status()
+                        return self._finish("error", error=tracking_err)
                     self._sleep(dt)
 
             if self.backend.is_dry_run:
                 if self._is_cancelled(cancel_event):
                     self._ensure_stopped_on_cancel()
-                    result = "stopped"
-                else:
+                    return self._finish("stopped")
+                return self._finish("reached")
+
+            # Hold the final target until measured feedback enters tolerance.
+            # waypoints[-1] is already goal, so holding goal directly avoids
+            # pulling the setpoint backwards when feedback lags.
+            deadline = time.monotonic() + self.hold_timeout_s
+            result = "timeout"
+            final_measured: Optional[Pose2D] = None
+            while time.monotonic() < deadline:
+                if self._is_cancelled(cancel_event):
+                    self._ensure_stopped_on_cancel()
+                    return self._finish("stopped")
+                measured = self.backend.get_pose()
+                final_measured = measured
+                if self._at_goal(measured, goal):
                     result = "reached"
-            else:
-                # Hold the final target until measured feedback enters tolerance.
-                deadline = time.monotonic() + self.hold_timeout_s
-                result = "timeout"
-                while time.monotonic() < deadline:
-                    if self._is_cancelled(cancel_event):
-                        self._ensure_stopped_on_cancel()
-                        with self._lock:
-                            self._last_result = "stopped"
-                            self._active = False
-                        return self.status()
-                    measured = self.backend.get_pose()
-                    if self._at_goal(measured, goal):
-                        result = "reached"
-                        break
-                    tracking_err = self._tracking_error_message(measured, goal)
-                    if tracking_err is not None:
-                        self._stop_chassis()
-                        with self._lock:
-                            self._last_error = tracking_err
-                            self._last_result = "error"
-                            self._active = False
-                        return self.status()
-                    # Feedback may lag behind the interpolated trajectory. Do
-                    # not jump straight to the final target during the hold
-                    # loop; keep the same per-command displacement limit.
-                    if not self._send_pose_if_active(self._bounded_step(measured, goal), cancel_event):
-                        with self._lock:
-                            self._last_result = "stopped"
-                            self._active = False
-                        return self.status()
-                    self._sleep(dt)
-                if result == "timeout":
-                    if self._is_cancelled(cancel_event):
-                        self._ensure_stopped_on_cancel()
-                    else:
-                        self._stop_chassis()
+                    break
+                tracking_err = self._tracking_error_message(measured, goal)
+                if tracking_err is not None:
+                    self._stop_chassis()
+                    return self._finish("error", error=tracking_err)
+                if not self._send_pose_if_active(goal, cancel_event):
+                    return self._finish("stopped")
+                self._sleep(dt)
+            if result == "timeout":
+                if self._is_cancelled(cancel_event):
+                    self._ensure_stopped_on_cancel()
+                    return self._finish("stopped")
+                self._stop_chassis()
+                final_measured = None
 
             if self._is_cancelled(cancel_event):
                 self._ensure_stopped_on_cancel()
-                result = "stopped"
-            with self._lock:
-                self._last_result = result
-                self._active = False
-            return self.status()
-        except Exception as exc:
+                return self._finish("stopped")
+            return self._finish(result, pose=final_measured)
+        except BaseException as exc:
+            if (
+                motion_started
+                and not self._stopped_for_cancel
+                and "chassis_topic_conflict:" not in str(exc)
+            ):
+                try:
+                    self._stop_chassis()
+                except Exception:
+                    pass
             with self._lock:
                 self._last_error = str(exc)
                 self._last_result = "error"
@@ -499,11 +505,9 @@ class Navigator:
         *,
         cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
-        forward_m = float(forward_m)
-        left_m = float(left_m)
-        turn_deg = float(turn_deg)
-        if not all(math.isfinite(v) for v in (forward_m, left_m, turn_deg)):
-            raise ValueError("relative command values must be finite")
+        forward_m = _finite_float(forward_m, "forward_m")
+        left_m = _finite_float(left_m, "left_m")
+        turn_deg = _finite_float(turn_deg, "turn_deg")
         return self._execute_move(
             lambda start: relative_goal(start, forward_m, left_m, turn_deg),
             cancel_event=cancel_event,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import getpass
+import http.client
 import json
 import os
 import signal
@@ -14,6 +15,7 @@ import time
 import traceback
 import uuid
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,7 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from . import clients
-from .config import Config
+from .config import Config, Endpoints, load_settings, parse_camera_views
 from .engine import Orchestrator, configure_vision_log
 from .mock import FaultPlan
 from .plan import SKILLS
@@ -118,12 +120,6 @@ class OrderScheduler:
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
-def _camera_views(value: Any) -> tuple[str, ...]:
-    """将视角列表或逗号分隔字符串统一为元组。"""
-    values = value.split(",") if isinstance(value, str) else (value or ("head",))
-    return tuple(str(item).strip() for item in values if str(item).strip()) or ("head",)
-
-
 def _run_config(payload: dict[str, Any], config_path: str | None,
                 default_impl: str | None) -> Config:
     """把网页/命令行传来的参数叠加到基准配置上。
@@ -146,7 +142,7 @@ def _run_config(payload: dict[str, Any], config_path: str | None,
         mock_latency_ms=float(payload.get("latency_ms", base_cfg.mock_latency_ms)),
         step_timeout_s=float(payload.get("step_timeout_s", base_cfg.step_timeout_s)),
         nav_timeout_s=float(payload.get("nav_timeout_s", base_cfg.nav_timeout_s)),
-        camera_views=_camera_views(payload.get("camera_views", base_cfg.camera_views)),
+        camera_views=parse_camera_views(payload.get("camera_views", base_cfg.camera_views)),
         degrade_retries=int(payload.get("degrade_retries", base_cfg.degrade_retries)),
     )
 
@@ -165,17 +161,16 @@ def run_orders(payload: dict[str, Any], *, config_path: str | None = None,
     stop_event = stop_event if stop_event is not None else threading.Event()
     rt = Runtime(cfg=cfg, ports=clients.build_ports(cfg, faults=faults), memory=memory,
                  stop_event=stop_event)
-
-    def report(snapshot: dict) -> None:
-        """在进度快照上补齐订单信息，再转给网页。"""
-        on_progress({**snapshot, "order": order, "cups": cups,
-                     "cup_number": int(snapshot["cup"].removeprefix("cup"))})
-
-    orch = Orchestrator(rt, report if on_progress else None, run_id=run_id)
-    scheduler = OrderScheduler(orch, cfg)
-    for i in range(1, cups + 1):
-        scheduler.submit(order, f"cup{i:03d}")
     try:
+        def report(snapshot: dict) -> None:
+            """在进度快照上补齐订单信息，再转给网页。"""
+            on_progress({**snapshot, "order": order, "cups": cups,
+                         "cup_number": int(snapshot["cup"].removeprefix("cup"))})
+
+        orch = Orchestrator(rt, report if on_progress else None, run_id=run_id)
+        scheduler = OrderScheduler(orch, cfg)
+        for i in range(1, cups + 1):
+            scheduler.submit(order, f"cup{i:03d}")
         summaries = scheduler.run_pending()
     finally:
         close = getattr(rt.llm, "close", None)
@@ -263,6 +258,20 @@ class Handler(BaseHTTPRequestHandler):
     def config(cls) -> Config:
         """按启动参数读一份配置，用于 /api/meta、/api/health 和启动检查。"""
         return _run_config({}, cls.config_path, cls.default_impl)
+
+    @classmethod
+    def _nav_endpoint(cls) -> tuple[str, float]:
+        """解析导航服务地址；任意无关 YAML 损坏时回落至环境变量/默认值，确保急停永不失效。"""
+        try:
+            cfg = cls.config()
+            return cfg.endpoints.nav.rstrip("/"), cfg.timeout_s
+        except Exception:
+            try:
+                settings = load_settings(cls.config_path or os.environ.get("COFFEE_CONFIG"))
+                services = settings.get("services") if isinstance(settings, dict) else None
+                return Endpoints.from_env(services).nav.rstrip("/"), 2.0
+            except Exception:
+                return Endpoints.from_env().nav.rstrip("/"), 2.0
 
     @classmethod
     def _camera_endpoint(cls) -> tuple[str, float]:
@@ -353,15 +362,15 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         if path == "/api/nav/status":
-            cfg = self.config()
-            nav = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s)
-            timeout_s = min(cfg.timeout_s, 2.0)
+            nav_url, nav_timeout = self._nav_endpoint()
+            nav = clients.NavRemote(nav_url, nav_timeout)
+            timeout_s = min(nav_timeout, 2.0)
             st = nav.status(timeout_s=timeout_s)
             loc = nav.current_location(timeout_s=timeout_s) if st.state != "error" else None
             ok = st.state != "error" and (loc is None or loc.ok)
             self._json(200, {
                 "ok": ok,
-                "url": cfg.endpoints.nav,
+                "url": nav_url,
                 "state": st.state,
                 "station": (loc.station if loc and loc.station else st.location),
                 "pose": list(loc.pose) if loc and loc.pose else [],
@@ -388,10 +397,14 @@ class Handler(BaseHTTPRequestHandler):
                 with clients.open_robot_url(upstream, timeout=camera_timeout) as resp:
                     raw = resp.read()
                     ctype = resp.headers.get("Content-Type", "image/jpeg")
+                    frame_ts = resp.headers.get("X-Frame-Timestamp-Ms")
             except urllib.error.HTTPError as exc:
-                self._json(exc.code, {"ok": False, "camera": view, "error": f"camera_http_{exc.code}"})
+                try:
+                    self._json(exc.code, {"ok": False, "camera": view, "error": f"camera_http_{exc.code}"})
+                finally:
+                    exc.close()
                 return
-            except (OSError, ValueError) as exc:
+            except (OSError, http.client.HTTPException, ValueError) as exc:
                 self._json(503, {"ok": False, "camera": view, "error": f"相机暂不可用（{type(exc).__name__}）"})
                 return
             self.send_response(200)
@@ -399,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Camera-View", view)
+            if frame_ts:
+                self.send_header("X-Frame-Timestamp-Ms", frame_ts)
             self.end_headers()
             self.wfile.write(raw)
             return
@@ -415,19 +430,19 @@ class Handler(BaseHTTPRequestHandler):
     def _nav_proxy(self, method: str, path: str, payload: dict[str, Any] | None = None,
                    *, timeout_s: float | None = None) -> tuple[int, dict[str, Any]]:
         """将网页导航控制请求薄转发至 services.nav.url，不泄露堆栈。"""
-        cfg = self.config()
-        url = cfg.endpoints.nav.rstrip("/") + path
+        nav_base, default_timeout = self._nav_endpoint()
+        url = nav_base + path
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with clients.open_robot_url(req, timeout=timeout_s or cfg.timeout_s) as resp:
+            with clients.open_robot_url(req, timeout=timeout_s or default_timeout) as resp:
                 parsed = json.loads(resp.read().decode("utf-8") or "{}")
                 return resp.status, (parsed if isinstance(parsed, dict) else {"ok": True, "data": parsed})
         except urllib.error.HTTPError as exc:
             parsed = clients._read_http_error_json(exc)
             return exc.code, (parsed if parsed is not None else {"ok": False, "error": f"http_{exc.code}"})
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, http.client.HTTPException, ValueError, TypeError) as exc:
             return 503, {"ok": False, "error": f"导航服务不可用（{type(exc).__name__}）"}
 
     @staticmethod
@@ -462,6 +477,29 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("请求体必须是 JSON 对象")
         return body
 
+    @contextmanager
+    def _locked_json(self, *, lock_error: str | None = None, strict: bool = True):
+        """统一执行 run_lock 互斥与 JSON 解析；失败时自动写回 409/400 并产出 None。"""
+        cls = type(self)
+        locked = False
+        if lock_error:
+            locked = cls.run_lock.acquire(blocking=False)
+            if not locked:
+                self._json(409, {"ok": False, "error": lock_error})
+                yield None
+                return
+        try:
+            try:
+                body = self._read_json(strict=strict)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                yield None
+                return
+            yield body
+        finally:
+            if locked:
+                cls.run_lock.release()
+
     def _handle_nav_action(
         self,
         route_map: dict[str, str],
@@ -473,18 +511,8 @@ class Handler(BaseHTTPRequestHandler):
         timeout_s: float = 4.0,
     ) -> None:
         """统一处理 /api/nav/{origin,places,routes,zones} 的解析、锁互斥与薄转发。"""
-        cls = type(self)
-        locked = False
-        if lock_error:
-            locked = cls.run_lock.acquire(blocking=False)
-            if not locked:
-                self._json(409, {"ok": False, "error": lock_error})
-                return
-        try:
-            try:
-                body = self._read_json(strict=strict)
-            except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
+        with self._locked_json(lock_error=lock_error, strict=strict) as body:
+            if body is None:
                 return
             action = str(body.get("action") or default_action).strip().lower()
             target = route_map.get(action)
@@ -493,9 +521,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             code, data = self._nav_proxy("POST", target, {} if empty_payload else body, timeout_s=timeout_s)
             self._json(code, data)
-        finally:
-            if locked:
-                cls.run_lock.release()
 
     def do_POST(self) -> None:  # noqa: N802
         """/api/stop 请求停止，/api/nav/* 代理底盘控制与急停，/api/run 开始做单。"""
@@ -513,20 +538,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, status)
             return
         if path == "/api/nav/cancel":
-            # 急停通道永不等待 run_lock，确保任何时刻可第一时间刹停。
+            # 急停通道永不等待 run_lock，也不受无关配置损坏影响，确保任何时刻第一时间刹停。
             body = self._read_json(strict=False)
             rid = str(body.get("request_id") or "")
-            cfg = self.config()
-            ok = clients.NavRemote(cfg.endpoints.nav, cfg.timeout_s).cancel(rid)
-            self._json(200, {"ok": ok, "request_id": rid, "url": cfg.endpoints.nav})
+            nav_url, nav_timeout = self._nav_endpoint()
+            ok = clients.NavRemote(nav_url, nav_timeout).cancel(rid)
+            self._json(200, {"ok": ok, "request_id": rid, "url": nav_url})
             return
         if path == "/api/nav/move_relative":
-            if not cls.run_lock.acquire(blocking=False):
-                self._json(409, {"ok": False, "error": "订单制作或底盘移动中，禁止同时操作"})
-                return
-            try:
+            with self._locked_json(lock_error="订单制作或底盘移动中，禁止同时操作", strict=True) as body:
+                if body is None:
+                    return
                 try:
-                    body = self._read_json(strict=True)
                     vals: dict[str, float] = {}
                     for key in ("forward_m", "left_m", "turn_deg"):
                         val = clients._finite_float(body.get(key, 0.0))
@@ -564,8 +587,6 @@ class Handler(BaseHTTPRequestHandler):
                     "latency_ms": round(res.latency_ms, 1),
                     "error": res.error,
                 })
-            finally:
-                cls.run_lock.release()
             return
         if path == "/api/nav/origin":
             self._handle_nav_action(
@@ -577,19 +598,11 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/nav/speed":
-            if not cls.run_lock.acquire(blocking=False):
-                self._json(409, {"ok": False, "error": "订单制作中，禁止调节底盘速度"})
-                return
-            try:
-                try:
-                    body = self._read_json(strict=True)
-                except ValueError as exc:
-                    self._json(400, {"ok": False, "error": str(exc)})
+            with self._locked_json(lock_error="订单制作中，禁止调节底盘速度", strict=True) as body:
+                if body is None:
                     return
                 code, data = self._nav_proxy("POST", "/speed", body, timeout_s=4.0)
                 self._json(code, data)
-            finally:
-                cls.run_lock.release()
             return
         if path == "/api/nav/places":
             self._handle_nav_action(
@@ -604,22 +617,25 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_nav_action({"save": "/zones/save", "delete": "/zones/delete"}, default_action="save")
             return
         if path == "/api/nav/go_to":
-            if not cls.run_lock.acquire(blocking=False):
-                self._json(409, {"ok": False, "error": "订单制作或底盘移动中，禁止同时移动底盘"})
-                return
-            try:
-                try:
-                    body = self._read_json(strict=True)
-                except ValueError as exc:
-                    self._json(400, {"ok": False, "error": str(exc)})
+            with self._locked_json(lock_error="订单制作或底盘移动中，禁止同时移动底盘", strict=True) as body:
+                if body is None:
                     return
                 cfg = self.config()
                 timeout_s = self._nav_timeout(body, max(cfg.nav_timeout_s, 180.0))
-                payload = {**body, "step": "web_manual", "timeout_s": timeout_s, "deadline_ms": 0}
+                req_id = str(body.get("request_id") or "").strip() or f"webnav-{uuid.uuid4().hex}"
+                payload = {
+                    **body,
+                    "request_id": req_id,
+                    "step": "web_manual",
+                    "timeout_s": timeout_s,
+                    "deadline_ms": 0,
+                }
                 code, data = self._nav_proxy("POST", "/go_to", payload, timeout_s=timeout_s + 5.0)
+                if code == 503:
+                    # 代理超时或连接中断时尽力向底盘补发取消，防止底盘在后台继续移动。
+                    nav_url, _ = self._nav_endpoint()
+                    clients.NavRemote(nav_url, 2.0).cancel(req_id)
                 self._json(code, data)
-            finally:
-                cls.run_lock.release()
             return
         if path != "/api/run":
             self._json(404, {"error": "not_found"})
@@ -788,6 +804,7 @@ def main() -> None:
         if args.check:
             return
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server.daemon_threads = True
     configure_vision_log()
     if hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, _exit_if_idle)

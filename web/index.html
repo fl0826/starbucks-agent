@@ -419,6 +419,7 @@
           <div class="row" style="flex-wrap:wrap;gap:6px">
             <button type="button" class="btn sm soft-blue" id="btnSetOrigin" title="将机器人当前位置设为局部原点 (0,0,0°)">设为原点 (0,0,0°)</button>
             <button type="button" class="btn sm" id="btnResetOrigin" hidden title="恢复为底盘默认硬件原点">重置原点</button>
+            <button type="button" class="btn sm primary" id="btnPinHere" title="以机器人当前实测坐标建点，可输入名称并自选朝向">+ 当前位置建点</button>
             <button type="button" class="btn sm" id="btnNavCam" aria-pressed="false" title="展开或折叠实时相机小窗（默认折叠省流）">📷 相机</button>
             <div class="seg" id="canvasToolSeg" role="group" aria-label="画布工具">
               <button type="button" data-tool="view" aria-pressed="true">查看</button>
@@ -550,9 +551,10 @@
 
           <!-- 子标签 2：点位与折线导航 -->
           <div class="sub-body" id="paneRoute" hidden>
-            <form id="savePlaceForm" class="row" style="gap:8px">
+            <form id="savePlaceForm" class="row" style="gap:6px">
               <input id="newPlaceName" type="text" placeholder="输入点位名称（如 A 取杯区）" maxlength="80">
-              <button type="submit" class="btn primary">+ 保存当前位置</button>
+              <input id="newPlaceYaw" class="num" type="number" step="any" min="-180" max="180" placeholder="朝向°(默认当前)" style="width:124px;flex:none" title="留空直接保存机器人当前朝向，填写则按当前坐标 + 指定朝向保存">
+              <button type="submit" class="btn primary" style="flex:none">+ 保存当前位置</button>
             </form>
 
             <div class="wp-list" id="wpList"></div>
@@ -1380,6 +1382,7 @@
     $('navComboRun').disabled = blocked;
     $('btnSetOrigin').disabled = blocked;
     $('btnResetOrigin').disabled = blocked;
+    $('btnPinHere').disabled = !navOnline;
     $('spdLin').disabled = blocked;
     $('spdAng').disabled = blocked;
     $('btnSpeedReset').disabled = blocked;
@@ -1726,10 +1729,10 @@
     pushLog(`保存点位 ${clean}`, true, [data.pose.x, data.pose.y, data.pose.yaw_rad], '已写入');
     await Promise.all([refreshNavScene(), refreshNavStatus()]);
   }
-  async function savePlaceAt(name, x, y, yawDeg) {
+  async function savePlaceAt(name, x, y, yawDeg, label='画布标点') {
     const data = await navPost('/api/nav/places', {action:'save_at', name, x, y, yaw_rad: yawDeg * Math.PI / 180}, '标点失败');
-    pushLog(`画布标点 ${name}`, true, [data.pose.x, data.pose.y, data.pose.yaw_rad], `${yawDeg}°`);
-    await refreshNavScene();
+    pushLog(`${label} ${name}`, true, [data.pose.x, data.pose.y, data.pose.yaw_rad], `${yawDeg}°`);
+    await Promise.all([refreshNavScene(), refreshNavStatus()]);
   }
   async function renamePlace(oldName, newName) {
     await navPost('/api/nav/places', {action:'rename', old_name:oldName, new_name:newName}, '重命名失败');
@@ -1747,8 +1750,20 @@
     e.preventDefault();
     const name = $('newPlaceName').value.trim();
     if (!name) { $('newPlaceName').focus(); return; }
-    try { await savePlaceHere(name); $('newPlaceName').value = ''; }
-    catch (err) { pushLog('保存点位', false, [], err.message); }
+    const rawYaw = $('newPlaceYaw').value.trim();
+    try {
+      if (rawYaw === '') {
+        await savePlaceHere(name);
+      } else {
+        const yawDeg = Number(rawYaw);
+        if (!Number.isFinite(yawDeg) || yawDeg < -180 || yawDeg > 180) { $('newPlaceYaw').focus(); return; }
+        await refreshNavStatus();
+        if (!navOnline) throw new Error('8002 离线，无法读取当前位置');
+        await savePlaceAt(name, navPose[0], navPose[1], yawDeg, '当前位置建点');
+      }
+      $('newPlaceName').value = '';
+      $('newPlaceYaw').value = '';
+    } catch (err) { pushLog('保存点位', false, [], err.message); }
   };
   function addToDraft(name) {
     if (routeDraft[routeDraft.length - 1] === name) return;
@@ -2057,13 +2072,14 @@
   }
   $('canvasToolSeg').querySelectorAll('button').forEach(b => b.onclick = () => setCanvasTool(b.dataset.tool));
 
-  function openPinCreator(sx, sy, wx, wy, presetName='', presetYaw=null) {
-    const defYaw = presetYaw != null ? Math.round(presetYaw) : Math.round((navPose[2] || 0) * 180 / Math.PI);
+  function openPinCreator(sx, sy, wx, wy, presetName='', presetYaw=null, title='', logLabel='画布标点') {
+    const curYawDeg = Number(((navPose[2] || 0) * 180 / Math.PI).toFixed(1));
+    const defYaw = presetYaw != null ? Number(Number(presetYaw).toFixed(1)) : curYawDeg;
     draftPin = {x: wx, y: wy, yaw: defYaw, name: presetName};
     renderPreview();
     showPopover(sx, sy, `
-      <h4>${presetName ? `编辑点位「${esc(presetName)}」` : '画布新增点位'}</h4>
-      <div class="muted num" style="margin-bottom:6px">坐标：X ${wx.toFixed(2)}m, Y ${wy.toFixed(2)}m</div>
+      <h4>${esc(title || (presetName ? `编辑点位「${presetName}」` : '画布新增点位'))}</h4>
+      <div class="muted num" style="margin-bottom:6px">坐标：X ${wx.toFixed(3)}m, Y ${wy.toFixed(3)}m</div>
       <input id="popName" type="text" placeholder="点位名称" value="${esc(presetName)}" maxlength="80">
       <div class="muted" style="margin-top:8px">车头朝向（°）</div>
       <div class="yaw-chips">
@@ -2072,7 +2088,7 @@
         <button type="button" data-y="-90">-90° 右</button>
         <button type="button" data-y="180">180° 后</button>
       </div>
-      <input id="popYaw" class="num" type="number" step="1" min="-180" max="180" value="${defYaw}">
+      <input id="popYaw" class="num" type="number" step="any" min="-180" max="180" value="${defYaw}">
       <div class="row" style="margin-top:10px;justify-content:flex-end">
         <button type="button" class="btn sm" id="popCancel">取消</button>
         <button type="button" class="btn sm blue" id="popSave">保存</button>
@@ -2090,9 +2106,10 @@
     const doSave = async () => {
       const name = $('popName').value.trim(), yaw = Number($('popYaw').value || 0);
       if (!name) { $('popName').focus(); return; }
+      if (!Number.isFinite(yaw) || yaw < -180 || yaw > 180) { $('popYaw').focus(); return; }
       try {
         if (presetName && presetName !== name) await renamePlace(presetName, name);
-        await savePlaceAt(name, wx, wy, yaw);
+        await savePlaceAt(name, wx, wy, yaw, logLabel);
         closePopover();
       } catch (e) { pushLog('保存点位', false, [], e.message); }
     };
@@ -2102,6 +2119,13 @@
     }));
     $('popName').focus();
   }
+  $('btnPinHere').onclick = async () => {
+    await refreshNavStatus();
+    if (!navOnline) { pushLog('当前位置建点', false, [], '8002 离线'); return; }
+    const [sx, sy] = w2s(navPose[0], navPose[1]);
+    const yawDeg = Number(((navPose[2] || 0) * 180 / Math.PI).toFixed(1));
+    openPinCreator(sx, sy, navPose[0], navPose[1], '', yawDeg, '以机器人当前位置建点', '当前位置建点');
+  };
   function openPinActions(name, sx, sy) {
     const p = places[name];
     if (!p) return;

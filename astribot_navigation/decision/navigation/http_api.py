@@ -21,19 +21,10 @@ import time
 import uuid
 from typing import Any, Callable, Optional
 
-from .controller import Navigator, Pose2D, normalize_angle
+from .controller import Navigator, Pose2D, _finite_float, normalize_angle
 from .places import RouteStore, WaypointStore, ZoneStore
 
 CAPABILITIES = ["go_to", "move_relative", "cancel", "origin", "speed", "routes", "zones"]
-
-
-def _finite_float(value: Any, name: str = "value") -> float:
-    if isinstance(value, bool):
-        raise ValueError(f"{name} must be a number")
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError(f"{name} must be finite")
-    return result
 
 
 def _pose_dict(pose: Pose2D) -> dict[str, float]:
@@ -143,9 +134,19 @@ class NavigationApi:
 
     def _reset_idle_locked(self) -> None:
         self._state = "ready"
+        self._cancel_token = ""
         self._active_cancel_event = None
         self._timeout_requested = False
         self._cancel_requested = False
+
+    def shutdown_cancel(self) -> None:
+        """Signal any in-flight multi-segment request to stop without sending idle hardware stops."""
+        with self._lock:
+            if self._state in ("navigating", "stopping"):
+                self._cancel_requested = True
+                self._state = "stopping"
+            if self._active_cancel_event is not None:
+                self._active_cancel_event.set()
 
     def _raw_to_local(self, raw: Pose2D) -> Pose2D:
         with self._lock:
@@ -230,9 +231,9 @@ class NavigationApi:
         return {"ok": True, "speed": speed}
 
     def save_current_place(self, name: str) -> dict[str, Any]:
+        clean = WaypointStore._clean_name(name)
         pose = self._raw_to_local(self.navigator.backend.get_pose())
-        saved = self.places.save(name, pose)
-        clean = str(name).strip()
+        saved = self.places.save(clean, pose)
         with self._lock:
             if not self._is_busy_locked():
                 self._current_station = clean
@@ -240,17 +241,22 @@ class NavigationApi:
         return {"name": clean, "pose": saved}
 
     def save_place_at(self, name: str, x: float, y: float, yaw_rad: float = 0.0) -> dict[str, Any]:
+        clean = WaypointStore._clean_name(name)
         pose = Pose2D(
             _finite_float(x, "x"),
             _finite_float(y, "y"),
             _finite_float(yaw_rad, "yaw_rad"),
         ).normalized()
-        saved = self.places.save(name, pose)
-        return {"name": str(name).strip(), "pose": saved}
+        saved = self.places.save(clean, pose)
+        with self._lock:
+            if self._current_station == clean:
+                self._current_station = ""
+                self._station_anchor_pose = None
+        return {"name": clean, "pose": saved}
 
     def rename_place(self, old_name: str, new_name: str) -> dict[str, Any]:
-        old_clean = str(old_name).strip()
-        new_clean = str(new_name).strip()
+        old_clean = WaypointStore._clean_name(old_name)
+        new_clean = WaypointStore._clean_name(new_name)
         pose = self.places.rename(old_clean, new_clean)
         self.routes.rename_station(old_clean, new_clean)
         with self._lock:
@@ -259,7 +265,7 @@ class NavigationApi:
         return {"old_name": old_clean, "name": new_clean, "pose": pose}
 
     def delete_place(self, name: str) -> dict[str, Any]:
-        clean = str(name).strip()
+        clean = WaypointStore._clean_name(name)
         self.places.delete(clean)
         self.routes.remove_station(clean)
         with self._lock:
@@ -290,10 +296,6 @@ class NavigationApi:
             raise ValueError("request_id must be 1-128 characters")
         return value
 
-    @staticmethod
-    def _pose_from_value(value: Any) -> Pose2D:
-        return _pose_from_value(value)
-
     def _within_station_tolerance(self, pose: Pose2D, target: Pose2D) -> bool:
         return (
             math.hypot(pose.x - target.x, pose.y - target.y) <= self.station_match_distance_m
@@ -304,7 +306,7 @@ class NavigationApi:
         best_name = ""
         best_key: Optional[tuple[float, float, str]] = None
         for name, item in self.places.list().items():
-            wp = self._pose_from_value(item)
+            wp = _pose_from_value(item)
             dist = math.hypot(pose.x - wp.x, pose.y - wp.y)
             yaw_err = abs(normalize_angle(pose.yaw - wp.yaw))
             if dist <= self.station_match_distance_m and yaw_err <= self.station_match_yaw_rad:
@@ -332,7 +334,8 @@ class NavigationApi:
         except Exception:
             return None
 
-    def _resolve_target(self, payload: dict[str, Any]) -> tuple[str, Pose2D]:
+    def _resolve_target(self, payload: dict[str, Any]) -> tuple[str, str, Pose2D]:
+        """Return (display_station, canonical_waypoint_name, local_pose)."""
         station_value = payload.get("station")
         metadata = payload.get("metadata")
         if metadata is None:
@@ -340,20 +343,21 @@ class NavigationApi:
         if not isinstance(metadata, dict):
             raise ValueError("metadata must be an object")
 
-        station_name = str(metadata.get("station_name") or "").strip()
+        raw_station_name = metadata.get("station_name")
+        station_name = raw_station_name.strip() if isinstance(raw_station_name, str) else ""
 
         # The documented form is a named station saved in waypoints.json.
         if isinstance(station_value, str) and station_value.strip():
             station = station_value.strip()
             try:
                 saved = self.places.get(station)
-                return station, self._pose_from_value(saved)
+                return station, station, _pose_from_value(saved)
             except KeyError:
                 pass
             if station_name:
                 try:
                     saved = self.places.get(station_name)
-                    return station, self._pose_from_value(saved)
+                    return station, station_name, _pose_from_value(saved)
                 except KeyError:
                     pass
             # Fallback to direct pose in metadata for callers providing scene poses.
@@ -362,12 +366,12 @@ class NavigationApi:
                 pose_value = metadata
             if pose_value is None:
                 raise ValueError(f"unknown station: {station}")
-            return station, self._pose_from_value(pose_value)
+            return station, "", _pose_from_value(pose_value)
 
         if station_name:
             try:
                 saved = self.places.get(station_name)
-                return station_name, self._pose_from_value(saved)
+                return station_name, station_name, _pose_from_value(saved)
             except KeyError:
                 pass
 
@@ -379,10 +383,10 @@ class NavigationApi:
             pose_value = station_value
         if pose_value is None:
             raise ValueError("station is required")
-        station = str(metadata.get("station") or station_name or "coordinate-target").strip()
-        if not station:
-            station = "coordinate-target"
-        return station, self._pose_from_value(pose_value)
+        raw_meta_station = metadata.get("station")
+        meta_station = raw_meta_station.strip() if isinstance(raw_meta_station, str) else ""
+        station = meta_station or station_name or "coordinate-target"
+        return station, "", _pose_from_value(pose_value)
 
     @staticmethod
     def _timeout_seconds(payload: dict[str, Any]) -> Optional[float]:
@@ -713,51 +717,72 @@ class NavigationApi:
                     self._station_anchor_pose = None
                     self._reset_idle_locked()
 
-    def _resolve_segments(self, payload: dict[str, Any]) -> tuple[str, list[tuple[str, Pose2D]]]:
+    def _parse_go_to_plan(
+        self, payload: dict[str, Any]
+    ) -> tuple[str, str, Optional[list[tuple[str, Pose2D]]], Optional[Pose2D]]:
+        """Validate static go_to target/waypoints without touching live robot pose."""
         raw_wps = payload.get("waypoints")
         if raw_wps is not None:
             if not isinstance(raw_wps, list) or not raw_wps:
                 raise ValueError("waypoints must be a non-empty list of station names")
             segments: list[tuple[str, Pose2D]] = []
             for item in raw_wps:
-                name = str(item).strip()
-                if not name:
-                    raise ValueError("waypoint name cannot be empty")
+                name = WaypointStore._clean_name(item)
                 if segments and segments[-1][0] == name:
                     continue
                 try:
                     saved = self.places.get(name)
                 except KeyError as exc:
                     raise ValueError(f"unknown station: {name}") from exc
-                segments.append((name, self._pose_from_value(saved)))
-            cur_pose = self._safe_pose()
-            cur_station = self._resolve_current_station(cur_pose) if cur_pose is not None else ""
-            if len(segments) >= 2 and cur_station == segments[0][0]:
-                segments = segments[1:]
-            station = str(payload.get("station") or segments[-1][0]).strip() or segments[-1][0]
-            return station, segments
+                segments.append((name, _pose_from_value(saved)))
+            raw_station = payload.get("station")
+            station = raw_station.strip() if isinstance(raw_station, str) and raw_station.strip() else segments[-1][0]
+            return station, segments[-1][0], segments, None
 
-        station, target = self._resolve_target(payload)
+        station, canonical_target, target = self._resolve_target(payload)
+        return station, canonical_target, None, target
+
+    def _plan_live_segments(
+        self,
+        station: str,
+        canonical_target: str,
+        explicit_segments: Optional[list[tuple[str, Pose2D]]],
+        direct_target: Optional[Pose2D],
+    ) -> list[tuple[str, Pose2D]]:
+        """Resolve live start-station trimming and saved polyline expansion under navigation lock."""
         cur_pose = self._safe_pose()
         cur_station = self._resolve_current_station(cur_pose) if cur_pose is not None else ""
-        via_names = self.routes.find_waypoints(cur_station, station) if cur_station else None
+        if explicit_segments is not None:
+            segments = list(explicit_segments)
+            if len(segments) >= 2 and cur_station == segments[0][0]:
+                segments = segments[1:]
+            return segments
+
+        route_target = canonical_target or station
+        via_names = self.routes.find_waypoints(cur_station, route_target) if cur_station else None
         if via_names and len(via_names) >= 2:
             try:
-                planned = [(name, self._pose_from_value(self.places.get(name))) for name in via_names]
-                return station, planned
+                return [(name, _pose_from_value(self.places.get(name))) for name in via_names]
             except (KeyError, ValueError):
                 pass
-        return station, [(station, target)]
+        assert direct_target is not None
+        return [(station, direct_target)]
 
     def go_to(self, payload: dict[str, Any]) -> dict[str, Any]:
-        station, segments = self._resolve_segments(payload)
+        station, canonical_target, explicit_segments, direct_target = self._parse_go_to_plan(payload)
         timeout_s = self._timeout_seconds(payload)
         request_id = self._request_id_from(payload)
         cancel_token = str(payload.get("cancel_token") or "")
-        route_names = [name for name, _ in segments]
+        route_names: list[str] = []
         completed_waypoints: list[str] = []
 
         def _execute(cancel_ev: threading.Event) -> dict[str, Any]:
+            if cancel_ev.is_set():
+                return {"last_result": "stopped", "last_error": None}
+            segments = self._plan_live_segments(
+                station, canonical_target, explicit_segments, direct_target
+            )
+            route_names.extend(name for name, _ in segments)
             last_res: dict[str, Any] = {"last_result": "reached", "last_error": None}
             for wp_name, local_pose in segments:
                 if cancel_ev.is_set():
@@ -870,7 +895,7 @@ class NavigationApi:
             with self._lock:
                 self._begin_cancel_locked()
             self._finish_navigator_cancel()
-            return self.navigator.status()
+            return self.status()
 
         place_name = ""
         if command == "goto":
@@ -890,7 +915,7 @@ class NavigationApi:
             def exec_fn(cancel_ev: threading.Event) -> dict[str, Any]:
                 return self.navigator.relative(fwd, left, turn, cancel_event=cancel_ev)
         elif command in ("goto_place", "goto_name"):
-            place_name = str(payload["name"]).strip()
+            place_name = WaypointStore._clean_name(payload["name"])
             place = self.places.get(place_name)
             target = Pose2D(place["x"], place["y"], place["yaw_rad"])
 
@@ -929,7 +954,16 @@ class NavigationApi:
                 self._last_error = result.get("last_error")
                 self._reset_idle_locked()
                 finalized = True
-            return result
+            localized = dict(result)
+            if actual_pose is not None:
+                localized["pose"] = _pose_dict(actual_pose)
+            raw_goal = localized.get("goal")
+            if raw_goal is not None:
+                try:
+                    localized["goal"] = _pose_dict(self._raw_to_local(_pose_from_value(raw_goal)))
+                except (TypeError, ValueError):
+                    pass
+            return localized
         except BaseException as exc:
             with self._lock:
                 self._wait_cancels_locked()

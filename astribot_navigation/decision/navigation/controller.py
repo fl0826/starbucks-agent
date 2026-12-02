@@ -191,6 +191,8 @@ class Navigator:
         self._lock = threading.RLock()
         self._cmd_lock = threading.Lock()
         self._cancel = threading.Event()
+        self._closed = False
+        self._motion_started = False
         self._stopped_for_cancel = False
         self._active = False
         self._last_error: Optional[str] = None
@@ -265,6 +267,7 @@ class Navigator:
         with self._lock:
             if not self._active:
                 self._last_error = None
+                self._last_result = None
 
     def _finish(
         self,
@@ -288,19 +291,24 @@ class Navigator:
         with self._lock:
             self._last_result = "stopped"
 
-    def cancel_if_active(self) -> bool:
-        """Cancel and brake only if a navigation motion is currently active.
+    def cancel_if_active(self, *, closing: bool = False) -> bool:
+        """Cancel and brake only if a navigation motion has actually started.
 
-        Always sets the cancel event so a racing startup cannot proceed during
-        shutdown, while avoiding unnecessary chassis topic traffic when idle.
+        When ``closing=True``, latches a permanent shutdown flag so no racing
+        or subsequent move can clear ``_cancel`` and start during teardown.
+        Avoids publishing any chassis frames while idle or during pre-motion
+        exclusivity checks.
         """
         with self._cmd_lock:
             self._cancel.set()
             with self._lock:
+                if closing:
+                    self._closed = True
                 if not self._active:
                     return False
-            self.backend.stop()
-            self._stopped_for_cancel = True
+            if self._motion_started and not self._stopped_for_cancel:
+                self.backend.stop()
+                self._stopped_for_cancel = True
         with self._lock:
             self._last_result = "stopped"
         return True
@@ -310,7 +318,7 @@ class Navigator:
 
     def _ensure_stopped_on_cancel(self) -> None:
         with self._cmd_lock:
-            if not self._stopped_for_cancel:
+            if self._motion_started and not self._stopped_for_cancel:
                 self.backend.stop()
                 self._stopped_for_cancel = True
 
@@ -321,10 +329,11 @@ class Navigator:
     ) -> bool:
         with self._cmd_lock:
             if self._is_cancelled(cancel_event):
-                if not self._stopped_for_cancel:
+                if self._motion_started and not self._stopped_for_cancel:
                     self.backend.stop()
                     self._stopped_for_cancel = True
                 return False
+            self._motion_started = True
             self.backend.command_pose(pose)
             return True
 
@@ -410,15 +419,17 @@ class Navigator:
         # _cancel.clear() cannot wipe a cancel arriving during startup.
         with self._cmd_lock:
             with self._lock:
+                if self._closed:
+                    raise RuntimeError("navigator is closing")
                 if self._active:
                     raise RuntimeError("another navigation command is active")
                 self._active = True
                 self._last_error = None
                 self._last_result = None
             self._cancel.clear()
+            self._motion_started = False
             self._stopped_for_cancel = False
 
-        motion_started = False
         try:
             if self._is_cancelled(cancel_event):
                 self._ensure_stopped_on_cancel()
@@ -437,7 +448,6 @@ class Navigator:
             waypoints = self._waypoints(start, goal)
             dt = 1.0 / self.rate_hz
             for waypoint in waypoints:
-                motion_started = True
                 if not self._send_pose_if_active(waypoint, cancel_event):
                     return self._finish("stopped")
                 if not self.backend.is_dry_run:
@@ -488,22 +498,26 @@ class Navigator:
                 return self._finish("stopped")
             return self._finish(result, pose=final_measured)
         except BaseException as exc:
-            if (
-                motion_started
-                and not self._stopped_for_cancel
-                and "chassis_topic_conflict:" not in str(exc)
-            ):
-                try:
-                    self._stop_chassis()
-                except Exception:
-                    pass
+            with self._cmd_lock:
+                if (
+                    self._motion_started
+                    and not self._stopped_for_cancel
+                    and "chassis_topic_conflict:" not in str(exc)
+                ):
+                    try:
+                        self.backend.stop()
+                        self._stopped_for_cancel = True
+                    except Exception:
+                        pass
             with self._lock:
                 self._last_error = str(exc)
                 self._last_result = "error"
             raise
         finally:
-            with self._lock:
-                self._active = False
+            with self._cmd_lock:
+                self._motion_started = False
+                with self._lock:
+                    self._active = False
 
     def goto(
         self,

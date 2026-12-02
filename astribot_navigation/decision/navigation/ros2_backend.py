@@ -11,6 +11,7 @@ from collections import deque
 from contextlib import nullcontext
 import json
 import math
+import os
 import select
 import subprocess
 import threading
@@ -38,6 +39,7 @@ from sensor_msgs_py import point_cloud2
 
 
 CHASSIS_COMMAND_TOPIC = "/astribot_chassis/joint_space_command"
+CHASSIS_JOINT_NAMES = ["astribot_chassis_x", "astribot_chassis_y", "astribot_chassis_z_rot"]
 # Official Astribot SDK clients (e.g. always-on boot daemon web_control_client,
 # upper-body-only VLA bridges) unconditionally create an idle publisher under
 # this internal node name on init.  Allow them as passive handles ONLY when the
@@ -113,8 +115,10 @@ class Bridge(Node):
 
     def _state(self, msg):
         if len(msg.position) >= 3:
-            with self.lock:
-                self.pose = [float(msg.position[0]), float(msg.position[1]), float(msg.position[2])]
+            vals = [float(msg.position[0]), float(msg.position[1]), float(msg.position[2])]
+            if all(math.isfinite(v) for v in vals):
+                with self.lock:
+                    self.pose = vals
 
     def get_pose(self):
         with self.lock:
@@ -203,7 +207,6 @@ class Bridge(Node):
         self_name = str(self.get_name() or "")
         self_count = 0
         blocking_nodes = []
-        passive_count = 0
         info_ok = False
         try:
             infos = list(self.get_publishers_info_by_topic(self.cmd_topic))
@@ -213,15 +216,15 @@ class Bridge(Node):
                 if name == self_name:
                     self_count += 1
                 elif name in PASSIVE_SDK_PUBLISHER_NODES or name in TRANSIENT_UNKNOWN_PUBLISHER_NODES:
-                    passive_count += 1
+                    continue
                 else:
                     blocking_nodes.append(name)
         except Exception:
             info_ok = False
-        return pub_count, self_count, blocking_nodes, passive_count, info_ok
+        return pub_count, self_count, blocking_nodes, info_ok
 
     def _publisher_conflict_error(self):
-        pub_count, self_count, blocking_nodes, _passive_count, info_ok = (
+        pub_count, self_count, blocking_nodes, info_ok = (
             self._inspect_publishers()
         )
         if not info_ok:
@@ -287,7 +290,7 @@ class Bridge(Node):
         msg = RobotJointController()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.mode = 1
-        msg.name = ["astribot_chassis_x", "astribot_chassis_y", "astribot_chassis_z_rot"]
+        msg.name = list(CHASSIS_JOINT_NAMES)
         msg.command = [float(x) for x in pose] + [0.0, 0.0, 0.0] + [0.0, 0.0, 0.0]
         self._record_own_stamp(msg.header.stamp)
         self.pub.publish(msg)
@@ -304,20 +307,14 @@ class Bridge(Node):
             or len(hold_pose) != 3
             or not all(math.isfinite(float(x)) for x in hold_pose)
         ):
-            return
+            return False
         count = max(1, int(repeat))
         step = max(0.0, float(interval_s))
-        cmd = [float(x) for x in hold_pose] + [0.0, 0.0, 0.0] + [0.0, 0.0, 0.0]
         for idx in range(count):
-            msg = RobotJointController()
-            msg.header.stamp = self.get_clock().now().to_msg()
-            msg.mode = 1
-            msg.name = ["astribot_chassis_x", "astribot_chassis_y", "astribot_chassis_z_rot"]
-            msg.command = list(cmd)
-            self._record_own_stamp(msg.header.stamp)
-            self.pub.publish(msg)
+            self.position(hold_pose)
             if idx + 1 < count and step > 0.0:
                 time.sleep(step)
+        return True
 
 
 def reply(obj, req_id=None):
@@ -377,11 +374,11 @@ for raw in sys.stdin:
         elif op == "get_image":
             reply({"ok": True, "image": node.get_image()}, req_id)
         elif op == "stop":
-            node.stop(
+            held = node.stop(
                 repeat=req.get("repeat", 12),
                 interval_s=req.get("interval_s", 0.02),
             )
-            reply({"ok": True, "pose": node.get_pose()}, req_id)
+            reply({"ok": True, "held": held, "pose": node.get_pose()}, req_id)
         elif op == "close":
             reply({"ok": True}, req_id)
             break
@@ -464,11 +461,12 @@ class Ros2SshBackend:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
+            text=False,
+            bufsize=0,
         )
         self._lock = threading.Lock()
         self._pose_lock = threading.Lock()
+        self._stdout_buf = bytearray()
         self._next_req_id = 0
         self._stderr_lines: deque[str] = deque(maxlen=64)
         self._stderr_thread = threading.Thread(
@@ -478,7 +476,9 @@ class Ros2SshBackend:
         )
         self._stderr_thread.start()
         try:
-            initial = self._read_response()
+            # Give the Orin bridge slightly more than its 8s initial ROS pose wait
+            # so any remote "no chassis state received" error arrives intact.
+            initial = self._read_response(timeout_s=self._timeout + 4.0)
             if not initial.get("ok"):
                 raise RuntimeError(initial.get("error", "ROS 2 bridge failed to start"))
             self._pose = Pose2D(*map(float, initial["pose"])).normalized()
@@ -496,8 +496,12 @@ class Ros2SshBackend:
         if stderr is None:
             return
         try:
-            for line in stderr:
-                text = line.strip()
+            for raw_line in stderr:
+                text = (
+                    raw_line.decode("utf-8", errors="replace").strip()
+                    if isinstance(raw_line, (bytes, bytearray))
+                    else str(raw_line).strip()
+                )
                 if text:
                     self._stderr_lines.append(text)
         except Exception:
@@ -522,30 +526,59 @@ class Ros2SshBackend:
             except Exception:
                 pass
 
+    def _write_json_line(self, payload: dict[str, Any]) -> None:
+        if self._proc.stdin is None:
+            raise RuntimeError("ROS 2 bridge stdin is unavailable")
+        raw = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        self._proc.stdin.write(raw)
+        self._proc.stdin.flush()
+
     def _read_response(
         self,
         *,
         expected_id: int | None = None,
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
-        if self._proc.stdout is None:
+        stdout = self._proc.stdout
+        if stdout is None:
             raise RuntimeError("ROS 2 bridge stdout is unavailable")
+        buf = getattr(self, "_stdout_buf", None)
+        if buf is None:
+            buf = bytearray()
+            self._stdout_buf = buf
+        fd = stdout.fileno()
         budget = self._timeout if timeout_s is None else max(0.05, float(timeout_s))
         deadline = time.monotonic() + budget
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                detail = self._stderr_tail()
-                raise TimeoutError(detail or "timed out waiting for ROS 2 bridge")
-            ready, _, _ = select.select([self._proc.stdout], [], [], remaining)
-            if not ready:
-                detail = self._stderr_tail()
-                raise TimeoutError(detail or "timed out waiting for ROS 2 bridge")
-            line = self._proc.stdout.readline()
+            nl = buf.find(b"\n")
+            while nl < 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    detail = self._stderr_tail()
+                    raise TimeoutError(detail or "timed out waiting for ROS 2 bridge")
+                ready, _, _ = select.select([fd], [], [], remaining)
+                if not ready:
+                    detail = self._stderr_tail()
+                    raise TimeoutError(detail or "timed out waiting for ROS 2 bridge")
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    detail = self._stderr_tail()
+                    raise RuntimeError(detail or "ROS 2 bridge exited")
+                buf.extend(chunk)
+                nl = buf.find(b"\n")
+            line = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
+            del buf[: nl + 1]
             if not line:
+                continue
+            try:
+                response = json.loads(line)
+            except json.JSONDecodeError as exc:
                 detail = self._stderr_tail()
-                raise RuntimeError(detail or "ROS 2 bridge exited")
-            response = json.loads(line)
+                raise RuntimeError(
+                    detail or f"invalid JSON from ROS 2 bridge: {line[:120]}"
+                ) from exc
+            if not isinstance(response, dict):
+                raise RuntimeError("invalid response payload from ROS 2 bridge")
             if expected_id is not None and response.get("id") != expected_id:
                 continue
             return response
@@ -561,8 +594,7 @@ class Ros2SshBackend:
             framed = dict(payload)
             framed["id"] = req_id
             try:
-                self._proc.stdin.write(json.dumps(framed, separators=(",", ":")) + "\n")
-                self._proc.stdin.flush()
+                self._write_json_line(framed)
                 response = self._read_response(expected_id=req_id)
             except TimeoutError as exc:
                 # Close wedged bridge so future callers cannot read a stale
@@ -654,14 +686,17 @@ class Ros2SshBackend:
             return
         try:
             if proc.poll() is None and proc.stdin is not None:
-                with self._lock:
-                    self._next_req_id = getattr(self, "_next_req_id", 0) + 1
-                    req_id = self._next_req_id
-                    proc.stdin.write(
-                        json.dumps({"op": "close", "id": req_id}, separators=(",", ":")) + "\n"
-                    )
-                    proc.stdin.flush()
-                    self._read_response(expected_id=req_id, timeout_s=min(self._timeout, 1.5))
+                lock = getattr(self, "_lock", None)
+                acquired = True if lock is None else lock.acquire(timeout=min(self._timeout, 1.0))
+                if acquired:
+                    try:
+                        self._next_req_id = getattr(self, "_next_req_id", 0) + 1
+                        req_id = self._next_req_id
+                        self._write_json_line({"op": "close", "id": req_id})
+                        self._read_response(expected_id=req_id, timeout_s=min(self._timeout, 1.0))
+                    finally:
+                        if lock is not None:
+                            lock.release()
         except Exception:
             pass
         self._terminate_proc()

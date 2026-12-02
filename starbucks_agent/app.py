@@ -83,20 +83,36 @@ class OrderScheduler:
             job.attempts += 1
             summary = self.orchestrator.run_cup(job.order, job.cup_id)
             job.summary = summary
-            if self.orchestrator.rt.stop_event.is_set() or summary.get("abort_reason") == "manual_stop":
+            abort_reason = str(summary.get("abort_reason") or "")
+            non_retriable_abort = (
+                "chassis_topic_conflict" in abort_reason
+                or "tracking_error_exceeded" in abort_reason
+                or abort_reason.startswith((
+                    "manual_intervention_required:",
+                    "navigation_disabled:",
+                    "station_missing:",
+                    "plan_invalid:",
+                ))
+                or abort_reason in {"recipe_not_found", "plan_missing"}
+            )
+            if self.orchestrator.rt.stop_event.is_set() or abort_reason == "manual_stop":
                 job.status = "completed" if summary.get("ok") else "stopped"
                 self.paused = True
-            elif (summary.get("abort_reason") or "").startswith("visual_poll_limit_reached:"):
+            elif abort_reason.startswith("visual_poll_limit_reached:"):
                 job.status = "stopped"
                 self.paused = True
             elif summary.get("ok"):
                 job.status = "completed"
-            elif self.config.recovery_enabled and job.attempts <= self.config.order_retries:
+            elif (
+                not non_retriable_abort
+                and self.config.recovery_enabled
+                and job.attempts <= self.config.order_retries
+            ):
                 job.status = "queued"
                 self.queue.appendleft(job)
             else:
                 job.status = "failed"
-                if self.config.pause_on_order_failure:
+                if self.config.pause_on_order_failure or non_retriable_abort:
                     self.paused = True
             if job.status != "queued":
                 self.results.append(summary)
@@ -296,12 +312,15 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status: int, value: Any) -> None:
         """统一的 JSON 应答；带 no-store，避免浏览器缓存状态接口。"""
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            pass
 
     def do_GET(self) -> None:  # noqa: N802
         """只读接口：状态、元数据、健康检查、导航状态/场景、相机转发与控制台页。"""
@@ -366,14 +385,22 @@ class Handler(BaseHTTPRequestHandler):
             nav = clients.NavRemote(nav_url, nav_timeout)
             timeout_s = min(nav_timeout, 2.0)
             st = nav.status(timeout_s=timeout_s)
-            loc = nav.current_location(timeout_s=timeout_s) if st.state != "error" else None
+            status_pose = st.meta.get("pose") if isinstance(st.meta.get("pose"), list) else []
+            # 8002 /status 已携带实时位姿与站点；仅当兼容后端未返回位姿时才回退调用 /location，
+            # 避免 4 Hz 轮询时多打一趟 SSH get_pose() 与 30 Hz 导航控制循环争抢锁。
+            loc = (
+                nav.current_location(timeout_s=timeout_s)
+                if st.state != "error" and len(status_pose) < 3
+                else None
+            )
             ok = st.state != "error" and (loc is None or loc.ok)
+            pose = list(loc.pose) if loc and loc.pose else list(status_pose)
             self._json(200, {
                 "ok": ok,
                 "url": nav_url,
                 "state": st.state,
                 "station": (loc.station if loc and loc.station else st.location),
-                "pose": list(loc.pose) if loc and loc.pose else [],
+                "pose": pose,
                 "request_id": st.request_id,
                 "dry_run": bool(st.meta.get("dry_run", False)),
                 "origin_calibrated": bool(st.meta.get("origin_calibrated", False)),
@@ -407,15 +434,18 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, http.client.HTTPException, ValueError) as exc:
                 self._json(503, {"ok": False, "camera": view, "error": f"相机暂不可用（{type(exc).__name__}）"})
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Camera-View", view)
-            if frame_ts:
-                self.send_header("X-Frame-Timestamp-Ms", frame_ts)
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Camera-View", view)
+                if frame_ts:
+                    self.send_header("X-Frame-Timestamp-Ms", frame_ts)
+                self.end_headers()
+                self.wfile.write(raw)
+            except ConnectionError:
+                pass
             return
         if path in {"/", "/index.html"}:
             body = (WEB_DIR / "index.html").read_bytes()
@@ -574,7 +604,10 @@ class Handler(BaseHTTPRequestHandler):
                     code = 200
                 elif res.meta.get("failure_case") == "service_busy":
                     code = 409
-                elif str(res.error or "").startswith("transport:"):
+                elif (
+                    str(res.error or "").startswith("transport:")
+                    or int(res.meta.get("http_status") or 0) >= 500
+                ):
                     code = 503
                 else:
                     code = 400
@@ -620,8 +653,11 @@ class Handler(BaseHTTPRequestHandler):
             with self._locked_json(lock_error="订单制作或底盘移动中，禁止同时移动底盘", strict=True) as body:
                 if body is None:
                     return
-                cfg = self.config()
-                timeout_s = self._nav_timeout(body, max(cfg.nav_timeout_s, 180.0))
+                try:
+                    default_nav_timeout = max(self.config().nav_timeout_s, 180.0)
+                except Exception:
+                    default_nav_timeout = 180.0
+                timeout_s = self._nav_timeout(body, default_nav_timeout)
                 req_id = str(body.get("request_id") or "").strip() or f"webnav-{uuid.uuid4().hex}"
                 payload = {
                     **body,
@@ -698,7 +734,8 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
 
     def head_frame() -> tuple[int, set[str]]:
         """取一帧相机图，校验 head 图像非空且格式正确；启用多视角时顺带汇报辅视角状态。"""
-        obs = read(cfg.endpoints.camera, frame_path)["observation"]
+        body = read(cfg.endpoints.camera, frame_path)
+        obs = body["observation"]
         images = obs["images"]
         if cfg.camera_views == ("head",) and set(images) != {"head"}:
             raise ValueError("没有收到单独的 head 帧")
@@ -707,7 +744,10 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
         header, encoded = images["head"].split(",", 1)
         if not header.startswith("data:image/") or not base64.b64decode(encoded, validate=True):
             raise ValueError("head 图像为空或格式无效")
-        return int(obs["timestamp_ms"]), set(images)
+        meta = body.get("meta") if isinstance(body.get("meta"), dict) else {}
+        stamps = meta.get("timestamps_ms") if isinstance(meta.get("timestamps_ms"), dict) else {}
+        head_ts = int(stamps.get("head") or obs["timestamp_ms"])
+        return head_ts, set(images)
 
     problems = []
     if (any(cfg.impl_for(port) != "remote" for port in ("vla", "camera", "llm")) or

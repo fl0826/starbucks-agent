@@ -12,7 +12,7 @@
 ## 本地 dry-run
 
 ```bash
-cd /Users/tree/astribot_navigation
+cd astribot_navigation
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 tools/astribot_navigation.py server --port 8877
 ```
@@ -49,4 +49,4 @@ python3 tools/astribot_navigation.py \
 
 快速建图使用 ROS LaserScan 和 Astribot 世界坐标，导出 PGM/YAML/JSON/SVG；它是手动驾驶采集的快速占据栅格图，不包含回环优化。
 
-兼容外部 Agent 的四个导航接口已经封装在同一个 HTTP 服务中：`GET /status`、`GET /location`、`POST /go_to`、`POST /cancel`。`/go_to` 使用 `station` 查找 `data/quick_maps/waypoints.json` 中的保存点，并在后台执行；通过 `request_id` 和 `cancel_token` 可以取消。详细字段见 `docs/navigation.md`。
+兼容外部 Agent 的 4+1 导航接口已封装在同一个 HTTP 服务中：`GET /status`、`GET /location`、`POST /go_to`、`POST /move_relative`、`POST /cancel`（另提供 `/scene`、`/origin/*`、`/speed`、`/places/*`、`/routes/*`、`/zones/*`）。`/go_to` 查找 `data/quick_maps/waypoints.json`（及 `routes.json` 折线）并**同步阻塞**直到到达、取消或超时；`/move_relative` 提供有界本体相对微调；真机 `ros2-ssh` 具备底盘话题独占门禁、跟踪偏差熔断与 `mode=1` 当前实测位姿原地保持刹停（空闲关闭零发包）。详细字段见 `docs/navigation.md`。

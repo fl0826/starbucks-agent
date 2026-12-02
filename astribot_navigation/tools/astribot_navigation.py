@@ -20,6 +20,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -97,6 +98,9 @@ def _print_json(value: Any) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
 
 
+MAX_JSON_BODY_BYTES = 10 * 1024 * 1024
+
+
 class NavigationHttpHandler(BaseHTTPRequestHandler):
     navigator: Navigator
     mapping: MappingSession
@@ -105,13 +109,19 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
     localization: VisualRelocalizer
     navigation_api: NavigationApi
 
+    def _send_bytes(self, code: int, content_type: str, data: bytes) -> None:
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def _reply(self, code: int, payload: Any) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self._send_bytes(code, "application/json; charset=utf-8", data)
 
     def _read_json(self) -> dict[str, Any]:
         raw_len = self.headers.get("Content-Length", "0")
@@ -119,81 +129,85 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             length = int(raw_len)
         except (TypeError, ValueError) as exc:
             raise ValueError("invalid Content-Length") from exc
-        if length < 0:
+        if length < 0 or length > MAX_JSON_BODY_BYTES:
             raise ValueError("invalid Content-Length")
         payload = json.loads(self.rfile.read(length) or b"{}")
         if not isinstance(payload, dict):
             raise TypeError("JSON body must be an object")
         return payload
 
-    def do_GET(self) -> None:
-        if self.path in ("/", "/index.html"):
-            data = INDEX_HTML.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+    def _drain_body(self) -> None:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
             return
-        if self.path == "/mapping/status":
+        if 0 < length <= MAX_JSON_BODY_BYTES:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
+
+    def do_GET(self) -> None:
+        path = urlsplit(self.path).path
+        if path in ("/", "/index.html"):
+            self._send_bytes(200, "text/html; charset=utf-8", INDEX_HTML.encode("utf-8"))
+            return
+        if path == "/mapping/status":
             self._reply(200, self.mapping.status())
             return
-        if self.path == "/mapping/visual":
+        if path == "/mapping/visual":
             self._reply(200, self.mapping.visual())
             return
-        if self.path == "/places":
+        if path == "/places":
             self._reply(200, self.places.list())
             return
-        if self.path == "/routes":
+        if path == "/routes":
             self._reply(200, self.navigation_api.routes.list())
             return
-        if self.path == "/zones":
+        if path == "/zones":
             self._reply(200, self.navigation_api.zones.list())
             return
-        if self.path == "/scene":
+        if path == "/scene":
             self._reply(200, self.navigation_api.scene_snapshot())
             return
-        if self.path == "/exploration/status":
+        if path == "/exploration/status":
             self._reply(200, self.exploration.status())
             return
-        if self.path == "/localization/status":
+        if path == "/localization/status":
             self._reply(200, self.localization.status())
             return
-        if self.path.startswith("/mapping/preview.svg"):
+        if path == "/mapping/preview.svg":
             output = self.mapping.status().get("output") or {}
             svg_path = output.get("svg")
             if not svg_path or not Path(svg_path).is_file():
                 self._reply(404, {"error": "map preview unavailable"})
                 return
-            data = Path(svg_path).read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            self._send_bytes(200, "image/svg+xml", Path(svg_path).read_bytes())
             return
-        if self.path == "/location":
+        if path == "/location":
             try:
                 self._reply(200, self.navigation_api.location())
             except Exception as exc:
                 self._reply(503, {"ok": False, "station": "", "pose": [], "error": str(exc)})
             return
-        if self.path != "/status":
+        if path != "/status":
             self._reply(404, {"error": "not found"})
             return
         self._reply(200, self.navigation_api.status())
 
     def do_POST(self) -> None:
-        if self.path in ("/go_to", "/move_relative", "/cancel"):
+        path = urlsplit(self.path).path
+        if path in ("/go_to", "/move_relative", "/cancel"):
             req_id = ""
             try:
                 payload = self._read_json()
                 req_id = str(payload.get("request_id") or "").strip()
-                if self.path == "/go_to":
+                if path == "/go_to":
                     result = self.navigation_api.go_to(payload)
                     code = 409 if result.get("error") == "navigation_busy" else 200
                     self._reply(code, result)
-                elif self.path == "/move_relative":
+                elif path == "/move_relative":
                     result = self.navigation_api.move_relative(payload)
                     code = 409 if result.get("error") == "navigation_busy" else 200
                     self._reply(code, result)
@@ -205,11 +219,12 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._reply(500, {"ok": False, "request_id": req_id, "error": str(exc)})
             return
-        if self.path in ("/origin/set", "/origin/reset"):
+        if path in ("/origin/set", "/origin/reset"):
+            self._drain_body()
             try:
                 res = (
                     self.navigation_api.set_origin()
-                    if self.path == "/origin/set"
+                    if path == "/origin/set"
                     else self.navigation_api.reset_origin()
                 )
                 self._reply(200, res)
@@ -219,7 +234,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._reply(500, {"ok": False, "error": str(exc)})
             return
-        if self.path == "/speed":
+        if path == "/speed":
             try:
                 self._reply(200, self.navigation_api.set_speed(self._read_json()))
             except RuntimeError as exc:
@@ -229,7 +244,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._reply(500, {"ok": False, "error": str(exc)})
             return
-        if self.path == "/places/save":
+        if path == "/places/save":
             try:
                 payload = self._read_json()
                 self._reply(200, self.navigation_api.save_current_place(payload["name"]))
@@ -238,7 +253,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except (RuntimeError, OSError) as exc:
                 self._reply(503, {"error": str(exc)})
             return
-        if self.path == "/places/save-at":
+        if path == "/places/save-at":
             try:
                 payload = self._read_json()
                 self._reply(200, self.navigation_api.save_place_at(
@@ -252,7 +267,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._reply(500, {"error": str(exc)})
             return
-        if self.path == "/places/rename":
+        if path == "/places/rename":
             try:
                 payload = self._read_json()
                 self._reply(200, self.navigation_api.rename_place(payload["old_name"], payload["new_name"]))
@@ -261,7 +276,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._reply(500, {"error": str(exc)})
             return
-        if self.path == "/places/delete":
+        if path == "/places/delete":
             try:
                 payload = self._read_json()
                 res = self.navigation_api.delete_place(payload["name"])
@@ -271,13 +286,21 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._reply(500, {"error": str(exc)})
             return
-        if self.path == "/routes/save":
+        if path == "/routes/save":
             try:
                 payload = self._read_json()
+                raw_bi = payload.get("bidirectional", True)
+                if not isinstance(raw_bi, bool):
+                    raise ValueError("bidirectional must be a boolean")
+                waypoints = payload["waypoints"]
+                if not isinstance(waypoints, list):
+                    raise ValueError("waypoints must be a list")
+                for wp in waypoints:
+                    self.places.get(wp)
                 saved = self.navigation_api.routes.save(
-                    payload["waypoints"],
+                    waypoints,
                     name=str(payload.get("name") or ""),
-                    bidirectional=bool(payload.get("bidirectional", True)),
+                    bidirectional=raw_bi,
                     route_id=payload.get("id"),
                 )
                 self._reply(200, saved)
@@ -286,7 +309,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._reply(500, {"error": str(exc)})
             return
-        if self.path == "/routes/delete":
+        if path == "/routes/delete":
             try:
                 payload = self._read_json()
                 self._reply(200, self.navigation_api.routes.delete(payload["id"]))
@@ -295,7 +318,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._reply(500, {"error": str(exc)})
             return
-        if self.path == "/zones/save":
+        if path == "/zones/save":
             try:
                 payload = self._read_json()
                 saved = self.navigation_api.zones.save(
@@ -312,7 +335,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._reply(500, {"error": str(exc)})
             return
-        if self.path == "/zones/delete":
+        if path == "/zones/delete":
             try:
                 payload = self._read_json()
                 self._reply(200, self.navigation_api.zones.delete(payload["id"]))
@@ -321,13 +344,13 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._reply(500, {"error": str(exc)})
             return
-        if self.path == "/mapping/start":
+        if path == "/mapping/start":
             try:
                 self._reply(200, self.mapping.start())
             except Exception as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/mapping/quick-scan":
+        if path == "/mapping/quick-scan":
             try:
                 payload = self._read_json()
                 duration = float(payload.get("duration_s", 8.0))
@@ -335,19 +358,19 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/mapping/stop":
+        if path == "/mapping/stop":
             try:
                 self._reply(200, self.mapping.stop(save=True))
             except Exception as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/mapping/save":
+        if path == "/mapping/save":
             try:
                 self._reply(200, self.mapping.save())
             except Exception as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/mapping/edit":
+        if path == "/mapping/edit":
             try:
                 payload = self._read_json()
                 result = self.mapping.edit(
@@ -359,23 +382,23 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except (KeyError, TypeError, ValueError) as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/exploration/preview":
+        if path == "/exploration/preview":
             try:
                 self._reply(200, self.exploration.preview())
             except Exception as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/exploration/start":
+        if path == "/exploration/start":
             try:
                 payload = self._read_json()
                 self._reply(409, self.exploration.start(str(payload.get("confirmation", ""))))
             except Exception as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/exploration/stop":
+        if path == "/exploration/stop":
             self._reply(200, self.exploration.stop())
             return
-        if self.path == "/localization/reference":
+        if path == "/localization/reference":
             try:
                 payload = self._read_json()
                 pose = Pose2D(float(payload["x"]), float(payload["y"]), float(payload.get("yaw_rad", 0.0)))
@@ -386,7 +409,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except (KeyError, TypeError, ValueError, RuntimeError) as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/localization/current-reference":
+        if path == "/localization/current-reference":
             try:
                 payload = self._read_json()
                 name = str(payload.get("name", "")).strip()
@@ -402,7 +425,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except (KeyError, TypeError, ValueError, RuntimeError) as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/localization/match":
+        if path == "/localization/match":
             try:
                 payload = self._read_json()
                 radar = payload.get("radar_pose")
@@ -415,7 +438,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except (KeyError, TypeError, ValueError, RuntimeError) as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path == "/localization/current-match":
+        if path == "/localization/current-match":
             try:
                 get_image = getattr(self.navigator.backend, "get_image", None)
                 image = get_image() if callable(get_image) else None
@@ -429,7 +452,7 @@ class NavigationHttpHandler(BaseHTTPRequestHandler):
             except (KeyError, TypeError, ValueError, RuntimeError) as exc:
                 self._reply(400, {"error": str(exc)})
             return
-        if self.path != "/command":
+        if path != "/command":
             self._reply(404, {"error": "not found"})
             return
         try:
@@ -469,30 +492,42 @@ def make_http_handler(
 
 def run_server(args) -> int:
     navigator = _navigator(args)
-    mapping = _mapping(args, navigator)
-    places = WaypointStore(args.place_file)
-    navigation_api = NavigationApi(navigator, places)
-    exploration = ExplorationController(navigator, mapping)
-    localization = VisualRelocalizer(args.visual_reference_dir)
-    handler_cls = make_http_handler(
-        navigator, mapping, places, exploration, localization, navigation_api
-    )
-    server = ThreadingHTTPServer((args.host, args.port), handler_cls)
-    server.daemon_threads = True
+    mapping = None
+    navigation_api = None
+    server = None
     prev_term = None
-    if hasattr(signal, "SIGTERM"):
-        def _on_term(_signum, _frame):
-            raise SystemExit(0)
-        prev_term = signal.signal(signal.SIGTERM, _on_term)
-    print(f"navigation server listening on http://{args.host}:{args.port}", flush=True)
     try:
+        mapping = _mapping(args, navigator)
+        places = WaypointStore(args.place_file)
+        navigation_api = NavigationApi(navigator, places)
+        exploration = ExplorationController(navigator, mapping)
+        localization = VisualRelocalizer(args.visual_reference_dir)
+        handler_cls = make_http_handler(
+            navigator, mapping, places, exploration, localization, navigation_api
+        )
+        server = ThreadingHTTPServer((args.host, args.port), handler_cls)
+        server.daemon_threads = True
+        if hasattr(signal, "SIGTERM"):
+            def _on_term(_signum, _frame):
+                raise SystemExit(0)
+            prev_term = signal.signal(signal.SIGTERM, _on_term)
+        print(f"navigation server listening on http://{args.host}:{args.port}", flush=True)
         server.serve_forever()
     except (KeyboardInterrupt, SystemExit):
         return 0
     finally:
         if prev_term is not None:
             signal.signal(signal.SIGTERM, prev_term)
-        for cleanup in (navigator.cancel_if_active, mapping.close, server.server_close, navigator.close):
+        cleanups = []
+        if server is not None:
+            cleanups.append(server.server_close)
+        if navigation_api is not None:
+            cleanups.append(navigation_api.shutdown_cancel)
+        cleanups.append(lambda: navigator.cancel_if_active(closing=True))
+        if mapping is not None:
+            cleanups.append(mapping.close)
+        cleanups.append(navigator.close)
+        for cleanup in cleanups:
             try:
                 cleanup()
             except Exception:
@@ -556,6 +591,9 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "server":
         return run_server(args)
+    if args.command == "places":
+        _print_json(WaypointStore(args.place_file).list())
+        return 0
     navigator = _navigator(args)
     try:
         if args.command == "status":
@@ -567,18 +605,16 @@ def main(argv=None) -> int:
             _print_json(navigator.goto(Pose2D(args.x, args.y, math.radians(args.yaw_deg))))
         elif args.command == "relative":
             _print_json(navigator.relative(args.forward_m, args.left_m, args.turn_deg))
-        elif args.command in ("places", "save-place", "goto-place"):
+        elif args.command in ("save-place", "goto-place"):
             places = WaypointStore(args.place_file)
-            if args.command == "places":
-                _print_json(places.list())
-            elif args.command == "save-place":
+            if args.command == "save-place":
                 _print_json({"name": args.name, "pose": places.save(args.name, navigator.backend.get_pose())})
             else:
                 place = places.get(args.name)
                 _print_json(navigator.goto(Pose2D(place["x"], place["y"], place["yaw_rad"])))
     except KeyboardInterrupt:
         try:
-            navigator.cancel_if_active()
+            navigator.cancel_if_active(closing=True)
         except Exception:
             pass
         return 130

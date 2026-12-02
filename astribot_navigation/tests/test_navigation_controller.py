@@ -553,6 +553,91 @@ class NavigationControllerTest(unittest.TestCase):
         self.assertEqual(moving_backend.events[-1], "stop")
         self.assertEqual(outcome["res"]["last_result"], "stopped")
 
+    def test_shutdown_latch_pre_motion_cancel_and_bridge_nan_guard(self):
+        # 1. cancel_if_active(closing=True) permanently blocks new moves without idle stop
+        b_close = _TracingSlowBackend(delay_s=0.0)
+        nav_close = Navigator(b_close, rate_hz=30.0)
+        self.assertFalse(nav_close.cancel_if_active(closing=True))
+        self.assertEqual(b_close.events, [])
+        with self.assertRaisesRegex(RuntimeError, "navigator is closing"):
+            nav_close.goto(Pose2D(0.1, 0.0, 0.0))
+        self.assertEqual(b_close.events, [])
+
+        # 2. Cancelling during check_exclusive (before first command_pose) sends 0 stops
+        class SlowExclusiveBackend(_TracingSlowBackend):
+            def __init__(self):
+                super().__init__(delay_s=0.0)
+                self.in_exclusive = threading.Event()
+                self.release_exclusive = threading.Event()
+
+            def check_exclusive(self):
+                self.in_exclusive.set()
+                self.release_exclusive.wait(timeout=2.0)
+
+        b_ex = SlowExclusiveBackend()
+        nav_ex = Navigator(b_ex, rate_hz=30.0, sleep_fn=lambda _dt: None)
+        out: dict = {}
+        t = threading.Thread(target=lambda: out.setdefault("res", nav_ex.goto(Pose2D(0.2, 0.0, 0.0))))
+        t.start()
+        self.assertTrue(b_ex.in_exclusive.wait(timeout=2.0))
+        self.assertTrue(nav_ex.cancel_if_active(closing=True))
+        b_ex.release_exclusive.set()
+        t.join(timeout=2.0)
+        self.assertEqual(out["res"]["last_result"], "stopped")
+        self.assertEqual(b_ex.events, [])
+        self.assertFalse(b_ex.stopped)
+
+        # 3. Remote Bridge._state ignores NaN/inf samples instead of poisoning pose
+        import sys
+        import types
+        from unittest import mock
+        from decision.navigation.ros2_backend import _REMOTE_BRIDGE
+
+        class _MinimalNode:
+            def __init__(self, name):
+                self._name = name
+                self._published = []
+
+            def get_name(self):
+                return self._name
+
+            def create_publisher(self, *_a, **_kw):
+                return types.SimpleNamespace(publish=lambda m: self._published.append(m))
+
+            def create_subscription(self, *_a, **_kw):
+                return object()
+
+        fake_mods = {
+            "rclpy": types.ModuleType("rclpy"),
+            "rclpy.node": types.ModuleType("rclpy.node"),
+            "rclpy.qos": types.ModuleType("rclpy.qos"),
+            "astribot_msgs": types.ModuleType("astribot_msgs"),
+            "astribot_msgs.msg": types.ModuleType("astribot_msgs.msg"),
+            "sensor_msgs": types.ModuleType("sensor_msgs"),
+            "sensor_msgs.msg": types.ModuleType("sensor_msgs.msg"),
+            "sensor_msgs_py": types.ModuleType("sensor_msgs_py"),
+        }
+        fake_mods["rclpy.node"].Node = _MinimalNode
+        fake_mods["rclpy.qos"].HistoryPolicy = types.SimpleNamespace(KEEP_LAST=1)
+        fake_mods["rclpy.qos"].ReliabilityPolicy = types.SimpleNamespace(BEST_EFFORT=2)
+        fake_mods["rclpy.qos"].QoSProfile = lambda **kw: kw
+        fake_mods["astribot_msgs.msg"].RobotJointController = object
+        fake_mods["astribot_msgs.msg"].RobotJointState = object
+        fake_mods["sensor_msgs.msg"].CompressedImage = object
+        fake_mods["sensor_msgs.msg"].LaserScan = object
+        fake_mods["sensor_msgs.msg"].PointCloud2 = object
+        fake_mods["sensor_msgs_py"].point_cloud2 = object()
+
+        bridge_defs = _REMOTE_BRIDGE.split("\nrclpy.init()", 1)[0]
+        ns: dict = {}
+        with mock.patch.dict(sys.modules, fake_mods):
+            exec(compile(bridge_defs, "<nav-bridge-nan>", "exec"), ns)
+            bridge = ns["Bridge"]()
+            bridge._state(types.SimpleNamespace(position=[0.25, -0.10, 0.5]))
+            bridge._state(types.SimpleNamespace(position=[float("nan"), 0.0, 0.0]))
+            bridge._state(types.SimpleNamespace(position=[0.0, float("inf"), 0.0]))
+            self.assertEqual(bridge.get_pose(), [0.25, -0.10, 0.5])
+
 
 if __name__ == "__main__":
     unittest.main()

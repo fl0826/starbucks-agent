@@ -10,11 +10,13 @@ Astribot S1 咖啡制作与底盘导航统一控制台。LLM 从订单识别饮�
 
 每个遥操动作先按饮品 YAML 的 `timeout_s` 定期缓存 head 过程帧，再把当前大图（NOW）和最多六张历史小图（PAST `#1~#6`，2×3 排布）拼成 7 帧动态拼图，连同步骤指令、验收判据与 `completion_criteria` 分项发给视觉模型做全真聚合核验。当前视频调校值为取杯 30 秒、接浓缩 10 秒、倒奶 55 秒、倒浓缩 35 秒、压盖落位 40 秒，加糖和加冰为 20 秒。接浓缩、倒牛奶与倒入浓缩要求两张不同时间戳的视觉结果连续确认（`completion_confirmations: 2`），其余步骤默认一次确认。`timeout_s` 是首次验收的预留时间，不是失败截止时间；模型返回未完成时，Agent 立即取新帧继续识别，直到确认完成才下发下一条指令。操作员可随时按网页红色急停按钮或空格键无条件刹停底盘并中止订单。
 
-## 底盘安全护栏（`v0.9.0`）
+## 底盘安全护栏与协同规则（`v0.9.2`）
 
-- **话题独占硬门禁**：起步前检查 `/astribot_chassis/joint_space_command` 发布者（放行静默状态的官方常驻 SDK 句柄，拒绝重复桥接及第三方发布者）并执行 `250ms` 外部指令静默窗；运动中持续监听外部包，发现冲突立即 50Hz 连发 12 帧 `mode=2` 刹停。
-- **跟踪偏差熔断与速度上限**：插值轨迹严格限制在滑块设定线速度/角速度内，实测与指令偏差超 `0.15 m / 12°` 自动触发 `mode=2` 刹停。
-- **无条件软件急停**：空闲与运动态均直接下发 50Hz 连续刹停；前端急停按钮永不禁用，且代理层即使遇到无关 YAML 损坏也能独立直达 `8002 /cancel`。
+- **话题独占硬门禁**：起步前检查 `/astribot_chassis/joint_space_command` 发布者（放行静默状态的官方常驻 SDK 句柄，拒绝重复桥接及第三方发布者）并执行 `250ms` 外部指令静默窗；运动中持续监听外部包，发现冲突立即 50Hz 连发 12 帧 `mode=1` 当前实测位姿保持刹停。Agent 收到 `chassis_topic_conflict` 或预检 400 拒单时不再补发 `/cancel`，杜绝向活跃外部发布者话题注入刹停包。
+- **安全原地保持刹停与空闲零发包**：`Bridge.stop()` 统一采用 `mode=1` 原地保持（`[cur_x, cur_y, cur_yaw, 0..0]`），彻底废弃 `mode=2 [0,0,0]`（防止官方 SDK `get_desired_joints_position()` 误读归零触发倒车）；`stop.sh` 退出或门禁前取消时采用关闭锁存 `cancel_if_active(closing=True)`，空闲态发送 **0 条**底盘消息。
+- **跟踪偏差熔断与速度上限**：smoothstep 插值轨迹按 `1.5×` 峰值导数限速，实测与指令偏差超 `0.15 m / 12°` 自动原地保持刹停；多视角相机（`[head, torso]`）以 `head` 时间戳为准并自动丢弃滞后 `>2s` 的陈旧辅视角。
+- **无条件软件急停**：人工点击网页红色急停或按空格键时，空闲与运动态均直接下发 50Hz 原地保持刹停；前端急停永不禁用，且软件急停失败告警常驻双标签顶部可见。
+- **遥操 / VLA 共存规则**：与 VR 上身遥操联调时，必须在工作站终端运行 `start_teleop.sh --no-chassis`（底盘 `0 Hz`），在 `8093` 仅点下方「启动」，**切勿点左上角「启动遥操作」**（见[启动手册](docs/启动手册.md)）；纯上身 VLA（如 `pi05` 的 `use_wbc=False` 配置）天然 0 Hz 底盘发包，可直接与 `8002` 共存。
 
 ## 启动
 
@@ -34,7 +36,8 @@ Python 3.10+，新环境在项目目录执行 `python -m pip install -e .`。Win
 
 ```bash
 python -m unittest discover -s tests -q
-python -m starbucks_agent --impl mock --cups 1 --order "大杯拿铁"
+PYTHONPATH=astribot_navigation python -m unittest discover -s astribot_navigation/tests -q
+python -m starbucks_agent --impl mock --cups 1 --order "大杯美式"
 ```
 
 网页和 CLI 共用 `starbucks_agent/app.py`。读代码可依次看 `plan.py`（生成配方和指令）、`engine.py`（按步调度）、`clients.py`（调用服务和拼图）。`web/index.html` 是集成了点单、实时相机与底盘导航的统一控制台，`services/vla_stub/vla_stub.py` 提供 8001 纯接口桩。

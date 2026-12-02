@@ -106,6 +106,18 @@ class WaypointStoreTest(unittest.TestCase):
             zn_store = ZoneStore(zn_path)
             self.assertEqual([z["id"] for z in zn_store.list()], ["ok"])
 
+            # RouteStore isolates malformed entries instead of wiping all valid routes
+            rt_path = Path(directory) / "mixed_routes.json"
+            rt_path.write_text(
+                '[{"id": "bad1", "waypoints": "not-a-list"}, '
+                '{"id": "bad2", "waypoints": [123, "B"]}, '
+                '{"id": "good1", "waypoints": ["A", "A", "B", "C"], "bidirectional": true}]',
+                encoding="utf-8",
+            )
+            mixed_routes = RouteStore(rt_path)
+            self.assertEqual([r["id"] for r in mixed_routes.list()], ["good1"])
+            self.assertEqual(mixed_routes.list()[0]["waypoints"], ["A", "B", "C"])
+
 
 if __name__ == "__main__":
     unittest.main()

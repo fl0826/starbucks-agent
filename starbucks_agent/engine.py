@@ -1091,7 +1091,15 @@ class Orchestrator:
             nav = replace(nav, ok=False,
                           error="nav_wrong_station" if nav.station else "nav_missing_station",
                           meta={**nav.meta, "failure_case": "nav_failure"})
-        if not nav.meta.get("cancelled") and nav.meta.get("failure_case") != "service_busy":
+        failure_case = self._nav_failure_case(nav)
+        # 8002 已在门禁前拒单（冲突/忙/400 参数错）或已完成刹停（跟踪偏差/已取消）时，
+        # 不再向底盘补发 /cancel，避免把刹停帧注入到正在控制底盘的外部发布者话题上。
+        skip_cancel = (
+            bool(nav.meta.get("cancelled"))
+            or nav.meta.get("http_status") == 400
+            or failure_case in {"service_busy", "chassis_topic_conflict", "tracking_error_exceeded", "cancelled"}
+        )
+        if not skip_cancel:
             self._cancel_request("nav", nav.request_id)
         return nav
 

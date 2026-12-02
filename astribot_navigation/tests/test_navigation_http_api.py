@@ -792,6 +792,57 @@ class NavigationApiTest(unittest.TestCase):
         )
         self.assertEqual(r_code, 400)
 
+    def test_v092_alias_route_matching_legacy_local_pose_and_validation(self):
+        api, handler_cls, _, places = self.make_env(DryRunBackend(Pose2D(1.0, 2.0, 0.0)))
+        self.assertTrue(api.set_origin()["calibrated"])
+
+        places.save("原点", Pose2D(0.0, 0.0, 0.0))
+        places.save("转角", Pose2D(0.2, 0.0, 0.0))
+        places.save("制冰机", Pose2D(0.2, 0.3, 0.0))
+        api.routes.save(["原点", "转角", "制冰机"], bidirectional=True)
+
+        # 1. Alias station resolved via metadata.station_name still matches canonical saved route
+        res = api.go_to({
+            "station": "ice_station",
+            "metadata": {"station_name": "制冰机"},
+            "request_id": "alias-route",
+        })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["station"], "ice_station")
+        self.assertEqual(res["route"], ["转角", "制冰机"])
+        self.assertEqual(res["completed_waypoints"], ["转角", "制冰机"])
+
+        # 2. Legacy /command returns local coordinates under calibrated soft origin
+        leg = api.run_legacy_command({"command": "goto", "x": 0.1, "y": 0.0, "yaw_rad": 0.0})
+        self.assertAlmostEqual(leg["pose"]["x"], 0.1, places=4)
+        self.assertAlmostEqual(leg["pose"]["y"], 0.0, places=4)
+        self.assertAlmostEqual(leg["goal"]["x"], 0.1, places=4)
+        leg_stop = api.run_legacy_command({"command": "stop"})
+        self.assertAlmostEqual(leg_stop["pose"][0], 0.1, places=4)
+
+        # 3. save_place_at clears stale _current_station if moving the current station
+        api.save_current_place("临时点")
+        self.assertEqual(api._current_station, "临时点")
+        api.save_place_at("临时点", 1.5, 1.5, 0.0)
+        self.assertEqual(api._current_station, "")
+
+        # 4. Non-string null names rejected (not coerced to "None"); /routes/save validates bool & places
+        c1, _ = _dispatch_http(handler_cls, "POST", "/places/rename", {"old_name": None, "new_name": "X"})
+        self.assertEqual(c1, 400)
+        c2, _ = _dispatch_http(handler_cls, "POST", "/places/delete", {"name": None})
+        self.assertEqual(c2, 400)
+        c3, _ = _dispatch_http(
+            handler_cls, "POST", "/routes/save", {"waypoints": ["原点", "制冰机"], "bidirectional": "false"}
+        )
+        self.assertEqual(c3, 400)
+        c4, _ = _dispatch_http(
+            handler_cls, "POST", "/routes/save", {"waypoints": ["原点", "不存在点"]}
+        )
+        self.assertEqual(c4, 400)
+        c5, st_q = _dispatch_http(handler_cls, "GET", "/status?t=12345")
+        self.assertEqual(c5, 200)
+        self.assertEqual(st_q["state"], "ready")
+
 
 if __name__ == "__main__":
     unittest.main()

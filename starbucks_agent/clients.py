@@ -104,12 +104,16 @@ class _RobotRemote:
             if raw_loc is None:
                 raw_loc = body.get("station")
             raw_meta = body.get("meta")
+            meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+            pose = _normalize_pose(body.get("pose"))
+            if pose and "pose" not in meta:
+                meta["pose"] = pose
             return RobotStatus(
                 state=_clean_str(raw_state) or "error",
                 location=_clean_str(raw_loc),
                 request_id=_clean_str(body.get("request_id")),
                 error=None if body.get("error") is None else str(body.get("error")),
-                meta=dict(raw_meta) if isinstance(raw_meta, dict) else {},
+                meta=meta,
             )
         except _TRANSPORT_ERRORS as exc:
             if isinstance(exc, urllib.error.HTTPError):
@@ -208,14 +212,35 @@ class CameraRemote:
             raw = body.get("observation", meta.get("observation", body))
             if not isinstance(raw, dict):
                 raise ValueError("camera_observation_non_dict")
+            images = dict(raw.get("images") or {})
+            raw_stamps = meta.get("timestamps_ms")
+            timestamps_ms = raw_stamps if isinstance(raw_stamps, dict) else {}
+            head_ts = 0
+            if "head" in images and "head" in timestamps_ms:
+                try:
+                    head_ts = int(timestamps_ms["head"] or 0)
+                except (TypeError, ValueError):
+                    head_ts = 0
+            if head_ts > 0:
+                # 丢弃明显滞后于主视角 head 的陈旧辅视角帧（>2s），自动降级单 head。
+                for view in list(images):
+                    if view == "head" or view not in timestamps_ms:
+                        continue
+                    try:
+                        aux_ts = int(timestamps_ms[view] or 0)
+                    except (TypeError, ValueError):
+                        aux_ts = 0
+                    if aux_ts <= 0 or (head_ts - aux_ts) > 2000:
+                        images.pop(view, None)
+            timestamp_ms = head_ts if head_ts > 0 else int(raw.get("timestamp_ms") or 0)
             return Observation(
-                images=dict(raw.get("images") or {}),
+                images=images,
                 joints=list(raw.get("joints") or []),
                 eef=dict(raw.get("eef") or {}),
                 measurements=dict(raw.get("measurements") or raw.get("measure") or {}),
                 step=step,
                 source="camera",
-                timestamp_ms=int(raw.get("timestamp_ms") or 0),
+                timestamp_ms=timestamp_ms,
             )
         except (*_TRANSPORT_ERRORS, AttributeError) as exc:
             if isinstance(exc, urllib.error.HTTPError):
@@ -244,14 +269,18 @@ class NavRemote(_RobotRemote):
 
     def _http_error_result(self, exc: urllib.error.HTTPError, *, request_id: str,
                            elapsed_ms: float, cancel_token: str = "") -> NavResult:
-        """把 409/400 等业务 HTTP 错误转为结构化 NavResult，避免误发 /cancel。"""
+        """把 409/400 等业务 HTTP 错误转为结构化 NavResult，避免误发 /cancel；5xx 仍触发 /cancel。"""
         body = _read_http_error_json(exc)
         if body is not None:
             meta = self._parse_nav_meta(body)
+            meta["http_status"] = exc.code
             if exc.code == 409:
                 meta.setdefault("failure_case", "service_busy")
             elif exc.code == 400:
                 meta.setdefault("failure_case", "nav_failure")
+            elif exc.code >= 500:
+                meta.setdefault("failure_case", "default_failure")
+                meta["cancelled"] = self.cancel(request_id, cancel_token) if request_id else False
             raw_lat = _finite_float(body.get("latency_ms"))
             return NavResult(
                 ok=False,
@@ -265,18 +294,18 @@ class NavRemote(_RobotRemote):
         if exc.code == 409:
             return NavResult(
                 ok=False, request_id=request_id, latency_ms=elapsed_ms,
-                error="navigation_busy", meta={"failure_case": "service_busy"},
+                error="navigation_busy", meta={"failure_case": "service_busy", "http_status": 409},
             )
         if exc.code == 400:
             return NavResult(
                 ok=False, request_id=request_id, latency_ms=elapsed_ms,
-                error="http_400", meta={"failure_case": "nav_failure"},
+                error="http_400", meta={"failure_case": "nav_failure", "http_status": 400},
             )
         cancelled = self.cancel(request_id, cancel_token) if request_id else False
         return NavResult(
             ok=False, request_id=request_id, latency_ms=elapsed_ms,
             error=f"transport:{type(exc).__name__}",
-            meta={"failure_case": "default_failure", "cancelled": cancelled},
+            meta={"failure_case": "default_failure", "cancelled": cancelled, "http_status": exc.code},
         )
 
     def current_location(self, timeout_s: float | None = None) -> NavResult:
@@ -318,7 +347,8 @@ class NavRemote(_RobotRemote):
         }
         t0 = time.perf_counter()
         try:
-            remaining_s = max(0.001, (deadline - int(time.time() * 1000)) / 1000.0)
+            # 留出 0.4s 读裕量，让 8002 超时刹停帧（~0.24s）完成后正常返回 JSON，避免重复 /cancel。
+            remaining_s = max(0.001, (deadline - int(time.time() * 1000)) / 1000.0) + 0.4
             body = self.http.post(path, body_payload, timeout_s=remaining_s)
             if not isinstance(body, dict):
                 raise TypeError(f"invalid {path} payload")

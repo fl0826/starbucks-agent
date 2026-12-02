@@ -316,6 +316,11 @@ def _vla_step(ctx: Ctx, rt: Runtime, step: str, instruction: str) -> StepOutcome
         return StepOutcome(ok=False, error="manual_stop", request_id=request_id)
     ctx.active_request_id = request_id
     ctx.active_port = "vla"
+    # 登记后再复检一次 stop_event，闭合「刚检查完 stop_event 就触发急停」的竞态窗口。
+    if rt.stop_event.is_set():
+        ctx.active_request_id = ""
+        ctx.active_port = ""
+        return StepOutcome(ok=False, error="manual_stop", request_id=request_id)
     request = VlaRequest(
         step=step, instruction=instruction, request_id=request_id,
     )
@@ -326,6 +331,18 @@ def _vla_step(ctx: Ctx, rt: Runtime, step: str, instruction: str) -> StepOutcome
             param = "ml" if quantity in {"milk_ml", "water_ml"} else quantity
             request.quantities = {param: ctx.recipe[quantity]}
     result = rt.vla.infer(request)
+    # 若在派发期间触发了急停且主线程尚未取消，补发一次 cancel，避免 8001 卡在 inferencing。
+    if rt.stop_event.is_set():
+        if ctx.active_request_id == request_id:
+            ctx.active_request_id = ""
+            ctx.active_port = ""
+        if result.ok:
+            try:
+                rt.vla.cancel(request_id)
+            except Exception:
+                pass
+        return StepOutcome(ok=False, error="manual_stop", request_id=request_id,
+                           observation=ctx.observation)
     # 超时取消后，迟到响应不能覆盖新步骤的上下文。
     if ctx.active_request_id != request_id:
         return StepOutcome(ok=False, meta={"failure_case": "timeout"},

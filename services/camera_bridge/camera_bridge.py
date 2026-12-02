@@ -145,7 +145,8 @@ class Handler(BaseHTTPRequestHandler):
                 "measurements": {},
                 "source": "ros-camera",
                 "cameras": list(images),
-                "timestamp_ms": max(timestamps.values()),
+                # 多视角时以主视角 head 时间戳为准，避免辅视角持续推高时间戳掩盖 head 冻结。
+                "timestamp_ms": timestamps["head"] if "head" in timestamps else max(timestamps.values()),
             }
             self._json(200, {
                 "ok": True,
@@ -236,12 +237,13 @@ def main() -> None:
         pass
     finally:
         server.server_close()
+        if rclpy.ok():
+            rclpy.shutdown()
+        spin_thread.join(timeout=1.0)
         try:
             CAMERA.destroy_node()
         except Exception:
             pass
-        if rclpy.ok():
-            rclpy.shutdown()
 
 
 if __name__ == "__main__":

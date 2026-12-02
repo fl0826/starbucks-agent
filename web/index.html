@@ -289,6 +289,13 @@
     </div>
   </div></header>
 
+  <div class="wrap" id="globalSafetyWrap" hidden style="padding-bottom:0">
+    <div class="safety-alert" id="globalSafetyAlert" role="alert">
+      <span id="globalSafetyAlertTxt"></span>
+      <button type="button" id="globalSafetyAlertClose" aria-label="关闭全局告警">×</button>
+    </div>
+  </div>
+
   <!-- ==================== 页面 1：点单制作（49/51 大画幅双视角相机 + 进度对照） ==================== -->
   <main class="wrap" id="orderPage">
     <div class="order-grid">
@@ -716,8 +723,26 @@
     if (s.startsWith('station_missing')) return '当前导航步骤未配置目标站点';
     if (s === 'stillness_unconfirmed') return '未通过静止视觉门禁，禁止移动底盘';
     if (s.startsWith('visual_poll_limit_reached')) return '视觉验收达到轮数上限，流程已暂停';
-    if (s.startsWith('nav_failed:')) return `导航失败：${formatError(s.slice('nav_failed:'.length))}`;
-    if (s.startsWith('nav_location_failed:')) return `定位读取失败：${s.slice('nav_location_failed:'.length)}`;
+    if (s.startsWith('nav_failed:')) {
+      const rest = s.slice('nav_failed:'.length);
+      const sep = rest.indexOf(':');
+      if (sep > 0) {
+        const st = rest.slice(0, sep);
+        const label = stationsMap[st]?.name || st;
+        return `导航失败（${label}）：${formatError(rest.slice(sep + 1))}`;
+      }
+      return `导航失败：${formatError(rest)}`;
+    }
+    if (s.startsWith('nav_location_failed:')) {
+      const rest = s.slice('nav_location_failed:'.length);
+      const sep = rest.indexOf(':');
+      if (sep > 0) {
+        const st = rest.slice(0, sep);
+        const label = stationsMap[st]?.name || st;
+        return `定位读取失败（${label}）：${formatError(rest.slice(sep + 1))}`;
+      }
+      return `定位读取失败：${formatError(rest)}`;
+    }
     return s;
   }
   async function fetchJson(url, opts={}, fallbackErr='请求失败') {
@@ -1014,18 +1039,37 @@
       return false;
     } finally { await refreshRunState(); }
   }
+  function showGlobalAlert(msg) {
+    if (!msg) return;
+    $('globalSafetyAlertTxt').textContent = msg;
+    $('globalSafetyWrap').hidden = false;
+  }
+  function clearGlobalAlert() {
+    $('globalSafetyWrap').hidden = true;
+    $('globalSafetyAlertTxt').textContent = '';
+  }
+  $('globalSafetyAlertClose').onclick = clearGlobalAlert;
+
   async function triggerGlobalEstop() {
     document.activeElement?.blur?.();
     if (pendingGoTo) closeNavConfirm();
     const hadOrder = serverRunning || requestPending;
     $('status').textContent = hadOrder ? '已触发急停：正在刹停底盘并中止订单…' : '已下发底盘急停指令（/cancel）…';
-    const [cancelRes] = await Promise.allSettled([sendCancel(), stopOrderFlow()]);
+    const [cancelRes, stopRes] = await Promise.allSettled([sendCancel(), stopOrderFlow()]);
     const cancelOk = cancelRes.status === 'fulfilled' && cancelRes.value === true;
+    const stopOk = stopRes.status === 'fulfilled' && stopRes.value === true;
     if (!cancelOk) {
       const warn = '⚠ 软件急停下发失败，请立即拍下机器人物理急停！';
       $('status').textContent = warn;
+      showGlobalAlert(warn);
+      showNavAlert(warn);
+    } else if (hadOrder && !stopOk) {
+      const warn = '⚠ 底盘已刹停，但订单中止请求失败（/api/stop），请立即确认订单状态或再次点击停止！';
+      $('status').textContent = warn;
+      showGlobalAlert(warn);
       showNavAlert(warn);
     } else {
+      clearGlobalAlert();
       $('status').textContent = hadOrder ? '已刹停底盘并请求中止当前订单' : '底盘急停指令已确认送达（/cancel）';
     }
   }
@@ -1429,7 +1473,7 @@
       const {data} = await fetchJson('/api/nav/status', {cache:'no-store', signal:AbortSignal.timeout(3500)});
       const prevStation = navStation;
       navOnline = Boolean(data.ok);
-      navState = data.state || 'error';
+      navState = navOnline ? (data.state || 'error') : 'error';
       navStation = data.station || '';
       originCalibrated = Boolean(data.origin_calibrated);
       $('btnResetOrigin').hidden = !originCalibrated;
@@ -2274,7 +2318,8 @@
       drinks = meta.drinks?.length ? meta.drinks : (meta.orders || []).map(name => ({id:name, name}));
       if (!drinks.length) throw new Error('没有饮品配置');
       const drinkSubtitle = d => {
-        const steps = Array.isArray(d.steps) ? d.steps : [];
+        const allSteps = Array.isArray(d.steps) ? d.steps : [];
+        const steps = allSteps.filter(s => matchesStepWhen(s.when, d.defaults || {}));
         const navStep = steps.find(s => s.id === 'navigate_to');
         if (navStep) {
           const target = stationsMap[navStep.station]?.name || navStep.station || '目标点';

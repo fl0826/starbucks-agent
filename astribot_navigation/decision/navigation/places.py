@@ -81,15 +81,14 @@ class WaypointStore:
             raise ValueError("invalid saved place")
         return pose
 
-    def _write(self) -> None:
-        _atomic_write_json(self.path, self._places)
-
     def save(self, name: str, pose: Any) -> dict[str, float]:
         clean = self._clean_name(name)
         value = self._pose_dict(pose)
         with self._lock:
-            self._places[clean] = value
-            self._write()
+            candidate = dict(self._places)
+            candidate[clean] = value
+            _atomic_write_json(self.path, candidate)
+            self._places = candidate
             return dict(value)
 
     def get(self, name: str) -> dict[str, float]:
@@ -107,21 +106,25 @@ class WaypointStore:
                 raise KeyError(f"unknown place: {src}")
             if src != dst and dst in self._places:
                 raise ValueError(f"place already exists: {dst}")
-            value = self._places.pop(src)
-            self._places[dst] = value
-            self._write()
+            candidate = dict(self._places)
+            value = candidate.pop(src)
+            candidate[dst] = value
+            _atomic_write_json(self.path, candidate)
+            self._places = candidate
             return dict(value)
 
     def delete(self, name: str) -> None:
         clean = self._clean_name(name)
         with self._lock:
-            self._places.pop(clean, None)
-            self._write()
+            candidate = dict(self._places)
+            candidate.pop(clean, None)
+            _atomic_write_json(self.path, candidate)
+            self._places = candidate
 
     def clear(self) -> None:
         with self._lock:
+            _atomic_write_json(self.path, {})
             self._places.clear()
-            self._write()
 
     def list(self) -> dict[str, dict[str, float]]:
         with self._lock:
@@ -142,28 +145,41 @@ class RouteStore:
             return
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-            items = raw if isinstance(raw, list) else []
-            loaded: list[dict[str, Any]] = []
-            for item in items:
-                if not isinstance(item, dict):
+        except (OSError, json.JSONDecodeError):
+            self._routes = []
+            return
+        items = raw if isinstance(raw, list) else []
+        loaded: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                raw_wps = item.get("waypoints")
+                if not isinstance(raw_wps, list):
                     continue
-                wps = [str(w).strip() for w in (item.get("waypoints") or []) if str(w).strip()]
+                wps: list[str] = []
+                for raw_wp in raw_wps:
+                    if not isinstance(raw_wp, str):
+                        raise ValueError("waypoint must be a string")
+                    wp = WaypointStore._clean_name(raw_wp)
+                    if wps and wps[-1] == wp:
+                        continue
+                    wps.append(wp)
                 if len(wps) < 2:
                     continue
-                rid = str(item.get("id") or f"rt-{uuid.uuid4().hex[:8]}").strip()
-                name = str(item.get("name") or " → ".join(wps)).strip()
+                raw_id = item.get("id")
+                rid = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else f"rt-{uuid.uuid4().hex[:8]}"
+                raw_name = item.get("name")
+                name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else " → ".join(wps)
                 loaded.append({
                     "id": rid,
-                    "name": name,
+                    "name": name[:120],
                     "waypoints": wps,
                     "bidirectional": bool(item.get("bidirectional", True)),
                 })
-            self._routes = loaded
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            self._routes = []
-
-    def _write(self) -> None:
-        _atomic_write_json(self.path, self._routes)
+            except (TypeError, ValueError):
+                continue
+        self._routes = loaded
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -198,44 +214,51 @@ class RouteStore:
             "bidirectional": bool(bidirectional),
         }
         with self._lock:
+            candidate = [{**r, "waypoints": list(r["waypoints"])} for r in self._routes]
             replaced = False
-            for idx, existing in enumerate(self._routes):
+            for idx, existing in enumerate(candidate):
                 if existing["id"] == rid:
-                    self._routes[idx] = entry
+                    candidate[idx] = entry
                     replaced = True
                     break
             if not replaced:
-                self._routes.append(entry)
-            self._write()
+                candidate.append(entry)
+            _atomic_write_json(self.path, candidate)
+            self._routes = candidate
         return {**entry, "waypoints": list(cleaned)}
 
     def delete(self, route_id: str) -> list[dict[str, Any]]:
         rid = str(route_id or "").strip()
         with self._lock:
-            self._routes = [r for r in self._routes if r["id"] != rid]
-            self._write()
+            candidate = [r for r in self._routes if r["id"] != rid]
+            _atomic_write_json(self.path, candidate)
+            self._routes = candidate
             return self.list()
 
     def rename_station(self, old_name: str, new_name: str) -> None:
         with self._lock:
             changed = False
+            candidate: list[dict[str, Any]] = []
             for route in self._routes:
-                updated = [new_name if wp == old_name else wp for wp in route["waypoints"]]
-                if updated != route["waypoints"]:
-                    old_default = " → ".join(route["waypoints"])
-                    route["waypoints"] = updated
-                    if route["name"] == old_default:
-                        route["name"] = " → ".join(updated)
+                copy = {**route, "waypoints": list(route["waypoints"])}
+                updated = [new_name if wp == old_name else wp for wp in copy["waypoints"]]
+                if updated != copy["waypoints"]:
+                    old_default = " → ".join(copy["waypoints"])
+                    copy["waypoints"] = updated
+                    if copy["name"] == old_default:
+                        copy["name"] = " → ".join(updated)
                     changed = True
+                candidate.append(copy)
             if changed:
-                self._write()
+                _atomic_write_json(self.path, candidate)
+                self._routes = candidate
 
     def remove_station(self, name: str) -> None:
         with self._lock:
             kept = [r for r in self._routes if name not in r["waypoints"]]
             if len(kept) != len(self._routes):
+                _atomic_write_json(self.path, kept)
                 self._routes = kept
-                self._write()
 
     def find_waypoints(self, start_station: str, target_station: str) -> Optional[list[str]]:
         """Return ordered targets after start_station if a saved route matches."""
@@ -294,9 +317,6 @@ class ZoneStore:
             })
         self._zones = loaded
 
-    def _write(self) -> None:
-        _atomic_write_json(self.path, self._zones)
-
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
             return [dict(z) for z in self._zones]
@@ -333,20 +353,23 @@ class ZoneStore:
             "y2": round(ny2, 4),
         }
         with self._lock:
+            candidate = [dict(z) for z in self._zones]
             replaced = False
-            for idx, existing in enumerate(self._zones):
+            for idx, existing in enumerate(candidate):
                 if existing["id"] == zid:
-                    self._zones[idx] = entry
+                    candidate[idx] = entry
                     replaced = True
                     break
             if not replaced:
-                self._zones.append(entry)
-            self._write()
+                candidate.append(entry)
+            _atomic_write_json(self.path, candidate)
+            self._zones = candidate
         return dict(entry)
 
     def delete(self, zone_id: str) -> list[dict[str, Any]]:
         zid = str(zone_id or "").strip()
         with self._lock:
-            self._zones = [z for z in self._zones if z["id"] != zid]
-            self._write()
+            candidate = [z for z in self._zones if z["id"] != zid]
+            _atomic_write_json(self.path, candidate)
+            self._zones = candidate
             return self.list()

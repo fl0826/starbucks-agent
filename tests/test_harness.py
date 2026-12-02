@@ -2484,6 +2484,113 @@ class TestNavigationContract(unittest.TestCase):
             self.assertEqual(mem.stats("brew")["fail"], 0)
             self.assertNotIn("bad", mem.data)
 
+    def test_v092_safety_gates_multiview_timestamps_and_nonretriable_aborts(self) -> None:
+        from starbucks_agent.app import Handler, OrderScheduler
+        from starbucks_agent.clients import CameraRemote, NavRemote
+        from starbucks_agent.plan import SKILLS, _vla_step
+        from starbucks_agent.state import Ctx, NavGoal, NavResult, RobotStatus, VlaResult
+
+        # 1. _navigate() must NOT send /cancel on chassis_topic_conflict, tracking_error_exceeded,
+        #    or pre-motion HTTP 400 — otherwise 8002 injects a stop burst over an active publisher.
+        for nav_res in (
+            NavResult(ok=False, request_id="r-conf", error="chassis_topic_conflict:vr_teleop"),
+            NavResult(ok=False, request_id="r-trk", error="tracking_error_exceeded:pos=0.20m"),
+            NavResult(ok=False, request_id="r-400", error="unknown station: 制冰机", meta={"http_status": 400}),
+        ):
+            rt = make_dynamic_runtime(step_timeout_s=0.001)
+            cancel_calls: list[str] = []
+            rt.ports.nav.inner.status = lambda timeout_s=None: RobotStatus(state="ready")
+            rt.ports.nav.inner.go_to = lambda goal, r=nav_res: replace(r, request_id=goal.request_id)
+            rt.ports.nav.inner.cancel = lambda rid: (cancel_calls.append(rid) or True)
+            orch = Orchestrator(rt)
+            ctx = Ctx(cup_id="c-safe")
+            skill = replace(SKILLS["navigate_to"], station="制冰机")
+            out = orch._navigate(skill, ctx, 1.0)
+            self.assertFalse(out.ok)
+            self.assertEqual(cancel_calls, [], f"must not cancel after {nav_res.error}")
+
+        # 2. NavRemote HTTP 500 with JSON body MUST still trigger /cancel and record http_status=500
+        nav = NavRemote("http://unused:8002", 2.0)
+        nav.http = Mock()
+        nav.http.timeout_s = 2.0
+        nav.http.post.side_effect = [
+            urllib.error.HTTPError(
+                "http://unused:8002/go_to", 500, "Server Error", {}, io.BytesIO(b'{"error":"bridge crash"}')
+            ),
+            {"ok": True},
+        ]
+        res500 = nav.go_to(NavGoal(step="navigate_to", station="制冰机", timeout_s=1.0, request_id="r-500"))
+        self.assertFalse(res500.ok)
+        self.assertEqual(res500.meta.get("http_status"), 500)
+        self.assertTrue(res500.meta.get("cancelled"))
+        self.assertEqual(nav.http.post.call_count, 2)
+
+        # 3. CameraRemote uses head timestamp authority and drops stale auxiliary views (>2000ms lag)
+        cam = CameraRemote("http://unused:8003", 2.0, views=("head", "torso"))
+        cam.http = Mock()
+        cam.http.get.return_value = {
+            "ok": True,
+            "observation": {
+                "images": {"head": "data:image/jpeg;base64,AA==", "torso": "data:image/jpeg;base64,BB=="},
+                "timestamp_ms": 99999,
+            },
+            "meta": {"timestamps_ms": {"head": 50000, "torso": 45000}},
+        }
+        obs = cam.frame("navigate_to")
+        self.assertEqual(obs.timestamp_ms, 50000)
+        self.assertEqual(list(obs.images.keys()), ["head"])
+
+        # 4. OrderScheduler skips retries for non-retriable safety aborts even with recovery enabled
+        rt_sched = make_dynamic_runtime(step_timeout_s=0.001)
+        rt_sched.cfg = replace(rt_sched.cfg, recovery_enabled=True, order_retries=2)
+        orch_sched = Orchestrator(rt_sched)
+        run_calls = 0
+
+        def fake_run_cup(order: str, cup_id: str):
+            nonlocal run_calls
+            run_calls += 1
+            return {"ok": False, "order": order, "cup": cup_id,
+                    "abort_reason": "nav_failed:制冰机:chassis_topic_conflict:vr_teleop"}
+
+        orch_sched.run_cup = fake_run_cup  # type: ignore[method-assign]
+        sched = OrderScheduler(orch_sched, rt_sched.cfg)
+        sched.submit("拿铁", "cup-conflict")
+        sched.run_pending()
+        self.assertEqual(run_calls, 1)
+        self.assertEqual(sched.jobs["cup-conflict"].status, "failed")
+        self.assertTrue(sched.paused)
+
+        # 5. /api/nav/status reuses pose from GET /status without calling GET /location
+        h = Handler.__new__(Handler)
+        h.path = "/api/nav/status"
+        h.headers = {}
+        h._json = Mock()
+        fake_st = RobotStatus(state="ready", location="原点", meta={"pose": [0.1, 0.2, 0.3], "dry_run": True})
+        with patch.object(Handler, "_nav_endpoint", return_value=("http://127.0.0.1:8002", 2.0)), \
+             patch.object(NavRemote, "status", return_value=fake_st), \
+             patch.object(NavRemote, "current_location", side_effect=AssertionError("redundant /location")):
+            h.do_GET()
+        code, body = h._json.call_args.args
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["pose"], [0.1, 0.2, 0.3])
+
+        # 6. _vla_step cancels 8001 if stop_event fires while infer() is in flight
+        rt_vla = make_dynamic_runtime(step_timeout_s=0.001)
+        vla_cancels: list[str] = []
+
+        def infer_then_stop(req):
+            rt_vla.stop_event.set()
+            return VlaResult(ok=True, request_id=req.request_id)
+
+        rt_vla.ports.vla.inner.infer = infer_then_stop
+        rt_vla.ports.vla.inner.cancel = lambda rid: (vla_cancels.append(rid) or True)
+        vla_ctx = Ctx(cup_id="v-stop")
+        step_out = _vla_step(vla_ctx, rt_vla, "prepare_cup", "取杯")
+        self.assertFalse(step_out.ok)
+        self.assertEqual(step_out.error, "manual_stop")
+        self.assertEqual(len(vla_cancels), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

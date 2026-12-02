@@ -43,11 +43,13 @@ commands, world-frame A-to-B targets, and an emergency stop button. It polls
 /status and sends JSON commands to /command. The page does not bypass the
 backend motion lock.
 
-The controller applies smoothstep position and yaw profiles with linear and
-angular acceleration limits. During feedback hold, it advances toward the
-target in bounded steps; the ROS 2 bridge applies a final 0.02 m / 3 degree
-per-command clamp. This prevents a delayed feedback sample or a new target
-from becoming a large desired-position jump.
+The controller applies smoothstep position and yaw profiles (budgeting the
+1.5x peak smoothstep derivative so actual velocity stays within configured
+limits) with linear and angular acceleration limits. During feedback hold, it
+holds `goal` monotonically while enforcing a 0.15 m / 12 deg tracking-error
+cutoff; the ROS 2 bridge also applies a final 0.02 m / 3 degree per-command
+clamp. This prevents a delayed feedback sample or a new target from becoming a
+large desired-position jump.
 
 Click `启用键盘控制` before using `W/A/S/D` or the arrow keys (`Q/E` also
 rotate). Each key press sends one small relative step in series. Releasing the
@@ -170,7 +172,11 @@ the active station or `metadata.station` on success), measured `pose` (`[x, y, y
 
     {"request_id":"nav-001","cancel_token":""}
 
-Cancellation is always idempotent (`200 {"ok": true, ...}`) when idle. While navigating, a
-matching (or empty) `request_id` and matching (or empty) `cancel_token` immediately triggers a
-serialized chassis stop (`mode=2` on `ros2-ssh`). Legacy `/command` requests share the same lock
-so browser controls cannot race with `/go_to` or `/move_relative`.
+Cancellation is always idempotent (`200 {"ok": true, ...}`): whether idle or
+navigating, a matching (or empty) `request_id` and matching (or empty)
+`cancel_token` immediately triggers a serialized chassis stop — on `ros2-ssh`,
+a 50 Hz 12-frame `mode=1` **hold-current-measured-pose** burst (`[cur_x, cur_y,
+cur_yaw, 0,0,0, 0,0,0]`, never `mode=2 [0,0,0]`, so other SDK clients are never
+poisoned toward origin). Server shutdown uses `cancel_if_active(closing=True)`,
+emitting zero chassis packets when idle. Legacy `/command` requests share the
+same lock so browser controls cannot race with `/go_to` or `/move_relative`.

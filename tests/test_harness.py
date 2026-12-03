@@ -496,7 +496,7 @@ class TestFlow(unittest.TestCase):
                     recipe = resolve_recipe("", selected, cfg.recipes, cfg.drinks)
                     steps = [s["id"] for s in recipe["plan_steps"]]
                     if drink_id == "latte":
-                        self.assertEqual(steps, ["accept_order", "prepare_cup", "navigate_to"])
+                        self.assertEqual(steps, ["accept_order", "prepare_cup", "navigate_to", "navigate_to"])
                         continue
                     expected = tabletop_actions(syrup=sweetness != "none", ice=serving in ("less", "standard", "extra"))
                     self.assertEqual(steps, ["accept_order", *expected])
@@ -1258,6 +1258,10 @@ class TestPortContract(unittest.TestCase):
                         "navigate_to": 1.0,
                     }[step["id"]]
                     self.assertEqual(step["timeout_s"], expected_timeout)
+                    if step["id"] == "navigate_to" and not step.get("stillness_check"):
+                        self.assertEqual(step.get("station"), "原点")
+                        self.assertEqual(step.get("pre_wait_s"), 3.0)
+                        continue
                     expected_confirmations = (
                         3 if step["id"] == "navigate_to"
                         else 2 if step["id"] in {"brew", "add_milk", "pour_coffee"}
@@ -2274,9 +2278,13 @@ class TestNavigationContract(unittest.TestCase):
 
         def track_go_to(goal):
             events.append(("go_to", f"{goal.step}:{goal.station}"))
-            self.assertEqual(goal.station, "制冰机")
-            self.assertEqual(goal.metadata.get("name"), "制冰机")
-            self.assertEqual(goal.metadata.get("pose"), [0.0, -0.3, 0.0])
+            if goal.station == "制冰机":
+                self.assertEqual(goal.metadata.get("name"), "制冰机")
+                self.assertEqual(goal.metadata.get("pose"), [0.0, -0.3, 0.0])
+            else:
+                self.assertEqual(goal.station, "原点")
+                self.assertEqual(goal.metadata.get("name"), "原点")
+                self.assertEqual(goal.metadata.get("pose"), [0.0, 0.0, 0.0])
             return orig_go_to(goal)
 
         rt.ports.vla.inner.infer = running_infer
@@ -2285,10 +2293,13 @@ class TestNavigationContract(unittest.TestCase):
 
         summary = Orchestrator(rt).run_cup("拿铁", "latte-nav-gate")
         self.assertTrue(summary["ok"], summary.get("abort_reason"))
-        self.assertEqual([s["step"] for s in summary["steps"]], ["accept_order", "prepare_cup", "navigate_to"])
+        self.assertEqual([s["step"] for s in summary["steps"]], ["accept_order", "prepare_cup", "navigate_to", "navigate_to"])
         self.assertEqual([r.step for r in rt.ports.vla.inner.requests], ["prepare_cup"])
         self.assertEqual(summary["steps"][2]["station"], "制冰机")
         self.assertEqual(summary["steps"][2]["completion_polls"], 5)
+        self.assertEqual(summary["steps"][3]["station"], "原点")
+        self.assertEqual(summary["steps"][3]["completion_polls"], 0)
+        self.assertIn("nav_pre_wait:3s", [t["reason"] for t in summary["transitions"]])
         self.assertEqual(events, [
             ("verify", "prepare_cup"),
             ("stillness", "navigate_to:True"),
@@ -2297,6 +2308,7 @@ class TestNavigationContract(unittest.TestCase):
             ("stillness", "navigate_to:True"),
             ("stillness", "navigate_to:True"),
             ("go_to", "navigate_to:制冰机"),
+            ("go_to", "navigate_to:原点"),
         ])
 
     def test_manual_stop_during_stillness_check_never_moves_chassis(self) -> None:

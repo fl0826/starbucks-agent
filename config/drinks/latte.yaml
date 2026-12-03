@@ -1,5 +1,5 @@
 # 饮品标识和用户可输入的名称。
-# 当前拿铁配置为「取杯贴标 → 连续视觉静止确认 → 导航至制冰机」3 步联调流程；美式保持完整 6 步不变。
+# 当前拿铁配置为「取杯贴标 → 连续视觉静止确认 → 导航至制冰机 → 停 3 秒返回原点」4 步往返联调流程；美式保持完整 6 步不变。
 id: latte
 name: 拿铁
 station: coffee_table  # 桌面操作在原点原地完成；navigate_to 步骤覆盖为制冰机点位
@@ -33,10 +33,11 @@ sizes:
 sweetness_pumps: {none: 0, 3: 1, 5: 2, 7: 3, standard: 2, full: 3}
 ice_cubes: {none: 0, less: 3, standard: 5, extra: 7}
 
-# 3 步导航联调流程：
+# 4 步往返导航联调流程：
 #   1. accept_order : 线上接单
 #   2. prepare_cup  : 原地取杯贴标并放稳工作区（视觉验收通过后结束 VLA 会话）
-#   3. navigate_to  : 连续 3 次视觉 API 确认视角不动、机械臂静止、画面无变化后，调用 8002 导航至制冰机（原点右侧 30cm）并停止
+#   3. navigate_to  : 连续 3 次视觉 API 确认视角不动、机械臂静止且已收臂后，调用 8002 导航至制冰机（原点右侧 30cm）
+#   4. navigate_to  : 在制冰机点位停留 3 秒后，调用 8002 自动导航返回原点
 steps:
   - id: accept_order  # 线上接单，直接进入制作流程。
   - id: prepare_cup
@@ -59,5 +60,12 @@ steps:
       arms_still: "NOW 与最近的历史帧相比，机器人机械臂和双手位置完全静止（或已完全离开画面），没有继续移动、调整姿态或操作物品"
       arms_retracted: "NOW 画面中机器人双臂与双手已收回车身安全区或完全离开画面，未前伸悬停在桌面、饮用杯或咖啡机等设备上方"
       scene_unchanged: "NOW 与最近的历史帧相比，杯子与整体桌面画面保持不变，遥操动作已完全停止"
+    timeout_s: 1.0
+    nav_timeout_s: 30.0
+  - id: navigate_to
+    station: 原点
+    instruction: "在制冰机点位停留 3 秒后，自动导航返回原点"
+    stillness_check: false
+    pre_wait_s: 3.0
     timeout_s: 1.0
     nav_timeout_s: 30.0

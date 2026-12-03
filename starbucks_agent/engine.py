@@ -893,6 +893,20 @@ class Orchestrator:
                                  elapsed_s=time.perf_counter() - t0, outcome=outcome)
             return
 
+        pre_wait_s = max(0.0, float(step_cfg.get("pre_wait_s", 0.0) or 0.0))
+        if pre_wait_s > 0.0:
+            wait_s = (
+                pre_wait_s if cfg.impl_for("nav") == "remote"
+                else min(pre_wait_s, max(0.0, cfg.mock_latency_ms / 1000.0))
+            )
+            ctx.transition(TaskState.NAVIGATING, reason=f"nav_pre_wait:{pre_wait_s:g}s", step=skill.name)
+            ctx.report("waiting")
+            if wait_s > 0.0 and self.rt.stop_event.wait(wait_s):
+                self._abort_nav_step(ctx, skill, nav_timeout_s, 0, [], "manual_stop",
+                                     verdict=Verdict.UNKNOWN, reason="manual_stop",
+                                     elapsed_s=time.perf_counter() - t0, outcome=outcome)
+                return
+
         needs_stillness = (
             bool(step_cfg.get("stillness_check", False))
             and bool(ctx.completion_check or ctx.completion_criteria)

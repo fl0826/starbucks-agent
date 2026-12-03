@@ -36,7 +36,7 @@ ice_cubes: {none: 0, less: 3, standard: 5, extra: 7}
 # 4 步往返导航联调流程：
 #   1. accept_order : 线上接单
 #   2. prepare_cup  : 原地取杯贴标并放稳工作区（视觉验收通过后结束 VLA 会话）
-#   3. navigate_to  : 连续 3 次视觉 API 确认视角不动、机械臂静止、画面无变化后，调用 8002 导航至制冰机（原点右侧 30cm）
+#   3. navigate_to  : 连续 2 次视觉 API 确认视角不动、机械臂静止、画面无变化后，调用 8002 导航至制冰机（原点右侧 30cm）
 #   4. navigate_to  : 在制冰机点位停留 3 秒后，调用 8002 自动导航返回原点
 steps:
   - id: accept_order  # 线上接单，直接进入制作流程。
@@ -50,10 +50,10 @@ steps:
     timeout_s: 30.0
   - id: navigate_to
     station: 制冰机
-    instruction: "连续 3 次视觉确认视角与机械臂完全静止后，导航至制冰机点位（原点右侧 30cm）"
+    instruction: "连续 2 次视觉确认视角与机械臂完全静止后，导航至制冰机点位（原点右侧 30cm）"
     stillness_check: true
     stillness_interval_s: 1.0
-    completion_confirmations: 3
+    completion_confirmations: 2
     completion_check: "对比下方历史帧（PAST）与上方当前帧（NOW），必须同时确认：1）相机视角与桌面背景位置完全一致，没有晃动、平移或旋转；2）机器人机械臂与双手位置相对上一帧完全静止不动（双手自然停在画面下方初始待机位且未抓持物品属于正常静止，不要求离开画面）；3）画面中杯子与桌面场景整体无明显变化，说明上一步遥操动作已彻底停止。只要机械臂仍在移动或正在操作物品，必须判未完成。"
     completion_criteria:
       view_steady: "NOW 与最近的历史帧（PAST）相比，相机视角和桌面背景边缘位置完全对齐，没有晃动或视角移动"

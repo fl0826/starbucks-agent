@@ -1263,8 +1263,7 @@ class TestPortContract(unittest.TestCase):
                         self.assertEqual(step.get("pre_wait_s"), 3.0)
                         continue
                     expected_confirmations = (
-                        3 if step["id"] == "navigate_to"
-                        else 2 if step["id"] in {"brew", "add_milk", "pour_coffee"}
+                        2 if step["id"] in {"brew", "add_milk", "pour_coffee", "navigate_to"}
                         else 1
                     )
                     self.assertEqual(step.get("completion_confirmations", 1), expected_confirmations)
@@ -2261,8 +2260,8 @@ class TestNavigationContract(unittest.TestCase):
             rt.ports.vla.inner.requests.append(req)
             return VlaResult(ok=True, request_id=req.request_id, meta={"task_status": "running"})
 
-        # prepare_cup: 1 次通过；navigate_to 静止确认：先通过 1 次、检测到移动打断清零、再连续 3 次静止通过！
-        nav_verdicts = iter([True, False, True, True, True])
+        # prepare_cup: 1 次通过；navigate_to 静止确认：先通过 1 次、检测到移动打断清零、再连续 2 次静止通过！
+        nav_verdicts = iter([True, False, True, True])
         events: list[tuple[str, str]] = []
 
         def verify(payload):
@@ -2296,7 +2295,7 @@ class TestNavigationContract(unittest.TestCase):
         self.assertEqual([s["step"] for s in summary["steps"]], ["accept_order", "prepare_cup", "navigate_to", "navigate_to"])
         self.assertEqual([r.step for r in rt.ports.vla.inner.requests], ["prepare_cup"])
         self.assertEqual(summary["steps"][2]["station"], "制冰机")
-        self.assertEqual(summary["steps"][2]["completion_polls"], 5)
+        self.assertEqual(summary["steps"][2]["completion_polls"], 4)
         self.assertEqual(summary["steps"][3]["station"], "原点")
         self.assertEqual(summary["steps"][3]["completion_polls"], 0)
         self.assertIn("nav_pre_wait:3s", [t["reason"] for t in summary["transitions"]])
@@ -2304,7 +2303,6 @@ class TestNavigationContract(unittest.TestCase):
             ("verify", "prepare_cup"),
             ("stillness", "navigate_to:True"),
             ("stillness", "navigate_to:False"),
-            ("stillness", "navigate_to:True"),
             ("stillness", "navigate_to:True"),
             ("stillness", "navigate_to:True"),
             ("go_to", "navigate_to:制冰机"),

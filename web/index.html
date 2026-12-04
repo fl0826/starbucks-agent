@@ -1452,6 +1452,7 @@
       renderQueue(queueSnap);
       syncControls();
     }
+    if (path === '/api/queue/clear_history') refreshRunState();
     return data;
   }
 

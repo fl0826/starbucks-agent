@@ -736,6 +736,19 @@ class Handler(BaseHTTPRequestHandler):
                     status_filter=str(status_filter) if status_filter else None,
                     clear_all=clear_all,
                 )
+                # 清理历史若移除了当前点单页缓存的最近结束结果，同步清空 run_id/result 让点单页回到「等待订单」。
+                if deleted > 0 or clear_all:
+                    cls = type(self)
+                    with cls.control_lock:
+                        cur_run_id = cls.run_id if cls.active_stop_event is None else None
+                    if cur_run_id:
+                        run_order_id = str(cur_run_id).split(":", 1)[0]
+                        if clear_all or qm.store.get_order(run_order_id) is None:
+                            with cls.control_lock:
+                                if cls.active_stop_event is None and cls.run_id == cur_run_id:
+                                    cls.run_id = None
+                                    cls.progress = None
+                                    cls.result = None
                 self._json(200, {"ok": True, "deleted": deleted, "queue": snap})
                 return
             if path == "/api/queue/pause":

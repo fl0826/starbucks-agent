@@ -3039,6 +3039,14 @@ class TestOrderQueue(unittest.TestCase):
                     self.assertEqual(len(snap["pending"]), 1)
                     self.assertEqual(snap["history"][0]["status"], "failed")
                     self.assertEqual(snap["history"][0]["abort_reason"], "manual_stop")
+
+                    # 清空待制作并清空历史后，/api/status 的 run_id/result 也同步清空，让点单页回到等待订单态。
+                    req("/api/queue/cancel", method="POST", body={"clear_all": True})
+                    req("/api/queue/clear_history", method="POST", body={"clear_all": True})
+                    cleared_status = req("/api/status")[1]
+                    self.assertIsNone(cleared_status["run_id"])
+                    self.assertIsNone(cleared_status["result"])
+                    self.assertFalse(cleared_status["queue"]["paused"])
             finally:
                 StopQueueHandler.shutdown_queue_manager()
                 server.shutdown()

@@ -1,5 +1,5 @@
-# 每类异常的候选动作、默认动作和最多重试次数。现场遥操默认关闭恢复。
-# allow_accept 仅适用于模拟 VLA。真实 VLA 由视觉验收确认完成。
+# 每类异常的检测防抖规则、候选动作、默认动作和最多重试次数。
+# allow_accept 仅适用于模拟 VLA。真实 VLA 由通道 1 视觉验收确认完成，由通道 2 异常巡检确认严重失误。
 cases:
   default_failure:
     description: "步骤明确失败，但现场状态仍可能可以重新执行"
@@ -53,16 +53,46 @@ cases:
     max_retries: 0
   grasp_failed:
     description: "疑似抓空、抓偏或末端没有形成有效抓取"
+    severity: recoverable
+    detect_hint: "机械臂反复伸向目标尝试抓取但连续抓空或抓偏，目标物体仍在原位未被拿起"
+    min_elapsed_s: 20.0
+    confirm_mode: window
+    window_hits: 4
+    window_size: 6
+    confirm_interval_s: 1.0
     actions: [reobserve, retry, manual, abort]
     default_action: reobserve
     max_retries: 1
+    human_hint: "连续抓空未形成有效抓取，请检查杯位或物料摆放后继续"
   object_dropped:
-    description: "移动或操作过程中疑似掉杯/掉料"
-    actions: [reobserve, manual, abort]
-    default_action: manual
-    max_retries: 0
-  cup_spilled:
-    description: "疑似洒漏，继续执行可能污染设备或错误交付"
+    description: "饮用杯掉落地面/掉出桌面，或翻倒/摔倒在桌面上"
+    severity: critical
+    detect_hint: >-
+      符合以下任一情况即判定为 object_dropped：
+      1）桌面上的饮用杯/咖啡杯明显横向翻倒、倒伏、摔倒在桌面上（无论是否伴随液体洒出）；
+      2）历史帧（PAST）中明确可见机械臂曾拿起饮用杯、或桌面上原本正立着饮用杯，但最新画面（NOW）中该饮用杯已手滑摔落出桌面/掉在地上，既不在机械臂手中也不在工作桌面上（或在地面/桌沿可见摔落的杯子）。
+      注意：步骤刚开始尚未去拿杯子、机械臂正常握持杯子移动、手臂短暂遮挡杯子、正常稳握容器倾斜倒液、桌上平放的备用空杯盖均不算掉落，必须填 none。
+    min_elapsed_s: 0.0
+    confirm_mode: consecutive
+    confirm_polls: 3
+    confirm_interval_s: 0.5
+    decision_mode: rule
+    estop_nav: true
     actions: [manual, abort]
     default_action: manual
     max_retries: 0
+    human_hint: "检测到杯子掉落/翻倒，已停止识别并触发急停；请清理并复位杯子后点击「继续制作」"
+  cup_spilled:
+    description: "疑似洒漏，继续执行可能污染设备或错误交付"
+    severity: critical
+    detect_hint: "桌面明显出现咖啡或牛奶等液体大面积洒漏，或装液容器倾倒外溢"
+    min_elapsed_s: 0.0
+    confirm_mode: consecutive
+    confirm_polls: 3
+    confirm_interval_s: 0.5
+    decision_mode: rule
+    estop_nav: true
+    actions: [manual, abort]
+    default_action: manual
+    max_retries: 0
+    human_hint: "检测到液体洒漏，已停止识别并触发急停；请清理桌面并重新备杯后点击「继续制作」"

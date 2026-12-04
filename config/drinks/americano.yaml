@@ -45,6 +45,7 @@ steps:
       cup_placed: "贴标饮用杯已正立放稳在工作区（白色底盒上或桌面操作区），不在手中"
       label_applied: "杯身可见标签贴纸，或历史帧出现过把标签贴到杯身的动作"
       hands_clear: "NOW 画面中双手均已明显松开并离开饮用杯"
+    failure_cases: [object_dropped]
     timeout_s: 30.0
   - id: brew
     # 现场接浓缩通常较快，10 秒后开始视觉验收，未完成就继续轮询。
@@ -95,4 +96,5 @@ steps:
       lid_sealed: "NOW 画面中白色杯盖已盖紧在立体直立的蓝白饮用杯杯口上（木桌上平放的备用空杯盖不算；若左手仍盖在杯盖上方未撤开，填 false）"
       cup_at_final_spot: "NOW 画面中盖好杯盖的饮用杯已经放在中央白色矩形底盒表面左半边（紧邻金属小杯左侧），且白色底盒前方的木桌操作区已经没有饮用杯"
       hands_clear: "NOW 画面中机械臂左手和右手都已完全松开并撤离杯子与杯盖，没有手覆在杯盖上方"
+    failure_cases: [object_dropped]
     timeout_s: 40.0

@@ -375,3 +375,8 @@ class LlmMock:
         """替身永远判"已完成"，让离线流程能一路走到底。"""
         self._sleep()
         return {"completed": True, "reason": "mock completion verifier"}
+
+    def detect_anomaly(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """通道 2 异常检测替身：默认报告正常（无异常）。"""
+        self._sleep()
+        return {"anomaly": "none", "reason": "mock anomaly ok"}

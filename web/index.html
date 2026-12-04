@@ -965,6 +965,24 @@
     if (s.startsWith('station_missing')) return '当前导航步骤未配置目标站点';
     if (s === 'stillness_unconfirmed') return '未通过静止视觉门禁，禁止移动底盘';
     if (s.startsWith('visual_poll_limit_reached')) return '视觉验收达到轮数上限，流程已暂停';
+    const anomalyLabels = {
+      object_dropped: '杯子掉落 / 翻倒',
+      cup_spilled: '液体洒漏',
+      grasp_failed: '连续抓空 / 抓偏',
+    };
+    if (s.startsWith('visual_anomaly:')) {
+      const code = s.slice('visual_anomaly:'.length);
+      return `检测到${anomalyLabels[code] || code}，已触发急停`;
+    }
+    if (s.startsWith('manual_intervention_required:')) {
+      const parts = s.split(':');
+      const caseCode = parts.length >= 3 ? parts[2] : '';
+      if (caseCode) {
+        return `检测到${anomalyLabels[caseCode] || caseCode}，已触发急停暂停，等待人工处理`;
+      }
+      const stName = parts[1] ? stepName(parts[1]) : '';
+      return `${stName ? stName + ' ' : ''}需要人工介入，已暂停`;
+    }
     if (s.startsWith('nav_failed:')) {
       const rest = s.slice('nav_failed:'.length);
       const sep = rest.indexOf(':');
@@ -1175,16 +1193,36 @@
         poseBadge.hidden = true;
       }
 
-      const showApi = p.polls > 0 || p.phase === 'verifying' || p.phase === 'waiting_frame';
+      const showApi = p.polls > 0 || p.anomaly_polls > 0 || p.phase === 'verifying' || p.phase === 'waiting_frame';
       $('apiStrip').hidden = !showApi;
       if (showApi) {
-        const pollTxt = p.polls > 0 ? `第 ${p.polls} 次识别` : '等待首帧';
-        $('apiMain').textContent = (p.phase === 'waiting_frame' ? '读取相机帧 · ' : '视觉 API 识别中 · ') + pollTxt;
-        const tags = [];
-        if (p.confirm_required > 1) tags.push(`连续确认 ${p.confirm_streak || 0} / ${p.confirm_required}`);
-        if (obsText[p.last_poll]) tags.push('上轮：' + obsText[p.last_poll] + (p.last_vision_ms ? ` (${p.last_vision_ms} ms)` : ''));
-        if (p.vision_reason) tags.push(p.vision_reason);
-        $('apiTags').innerHTML = tags.map(t => `<span class="badge warn">${esc(t)}</span>`).join('');
+        if (p.polls > 0 || p.phase === 'verifying' || p.phase === 'waiting_frame') {
+          const pollTxt = p.polls > 0 ? `第 ${p.polls} 次识别` : '等待首帧';
+          $('apiMain').textContent = (p.phase === 'waiting_frame' ? '读取相机帧 · ' : '视觉 API 识别中 · ') + pollTxt;
+        } else {
+          $('apiMain').textContent = `通道 2 异常巡检中 · 第 ${p.anomaly_polls} 次`;
+        }
+        const tagHtml = [];
+        if (p.confirm_required > 1) tagHtml.push(`<span class="badge warn">${esc(`连续确认 ${p.confirm_streak || 0} / ${p.confirm_required}`)}</span>`);
+        if (obsText[p.last_poll]) tagHtml.push(`<span class="badge warn">${esc('上轮：' + obsText[p.last_poll] + (p.last_vision_ms ? ` (${p.last_vision_ms} ms)` : ''))}</span>`);
+        if (p.vision_reason) tagHtml.push(`<span class="badge warn">${esc(p.vision_reason)}</span>`);
+        const anomNames = { object_dropped: '杯子掉落/翻倒', cup_spilled: '液体洒漏', grasp_failed: '连续抓空' };
+        const aLabel = anomNames[p.anomaly_case] || p.anomaly_case || '异常';
+        const aMs = p.anomaly_ms != null ? ` (${p.anomaly_ms} ms)` : '';
+        if (p.anomaly_state === 'suspect') {
+          tagHtml.push(`<span class="badge fail">${esc(`⚠ 疑似${aLabel} · 防抖 ${p.anomaly_streak || 0}/${p.anomaly_required || 3}${aMs}`)}</span>`);
+          if (p.anomaly_reason) tagHtml.push(`<span class="badge fail">${esc(p.anomaly_reason)}</span>`);
+        } else if (p.anomaly_state === 'confirmed') {
+          tagHtml.push(`<span class="badge fail">${esc(`✕ 已确认${aLabel} · 触发急停`)}</span>`);
+          if (p.anomaly_reason) tagHtml.push(`<span class="badge fail">${esc(p.anomaly_reason)}</span>`);
+        } else if (p.anomaly_state === 'shadow_confirmed') {
+          tagHtml.push(`<span class="badge warn">${esc(`影子确认${aLabel}（未中断）`)}</span>`);
+        } else if (p.anomaly_state === 'watching') {
+          tagHtml.push(`<span class="badge ok">${esc(`异常巡检正常${aMs}`)}</span>`);
+        } else if (p.anomaly_state === 'error') {
+          tagHtml.push(`<span class="badge warn">${esc(`通道2异常：${p.anomaly_reason || '接口不可用'}`)}</span>`);
+        }
+        $('apiTags').innerHTML = tagHtml.join('');
       }
 
       $('timelineTitle').textContent = '实时执行步骤';

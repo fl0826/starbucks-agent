@@ -6,6 +6,11 @@ runtime:
   max_visual_polls_per_step: 0  # 0 表示持续识别直到完成；正整数为每步验收轮数上限。
   history_sample_interval_s: 2.5  # 预留等待期内本地抽帧缓存间隔（秒），用于 7 帧动态拼图
   visual_error_backoff_s: 0.8   # 视觉接口异常时的退避间隔（秒）
+  recovery_enabled: true        # 开启 config/recovery.yaml 异常恢复与急停暂停策略
+  failure_detection_mode: active  # off=关闭通道2 | shadow=仅记录不中断 | active=防抖确认后急停暂停
+  anomaly_poll_interval_s: 2.5  # 通道 2 常规异常巡检间隔（秒）；疑似后自动加速至 confirm_interval_s 连续复核
+  anomaly_watch_during_wait: true  # 在每步预留等待期（timeout_s）内同步开启通道 2 掉杯/翻倒巡检
+  default_failure_cases: [object_dropped]  # 未单独配置 failure_cases 的桌面操作步骤默认监控的异常列表
   # vision_archive_dir: runs/vision_archive  # 取消注释可保存每轮送审拼图与判定 JSON，便于现场复盘
   # 每步识图前的等待时间在 drinks/*.yaml 的 steps[].timeout_s 中修改。
 
@@ -13,7 +18,7 @@ runtime:
 scene_file: scene.yaml
 drinks_dir: drinks
 
-# 各端口服务地址：vla、nav、camera、llm。
+# 各端口服务地址：vla、nav、camera、llm、anomaly_llm。
 services:
   # Windows 通过交换机直连工作站 VLA 和 Orin 相机。工作站一键启动时使用本机 VLA。
   vla:
@@ -25,11 +30,25 @@ services:
     # Orin 相机桥接已支持 head 与 torso；改为 [head, torso] 即可启用双视角拼图（缺帧自动回退单 head）。
     views: [head]
   llm:
-    # 更换多模态服务时，只需修改 url、model 和 api_key。
+    # 通道 1（成功验收与订单解析）；更换多模态服务时，只需修改 url、model 和 api_key。
     url: https://api.deepseek.com
     model: deepseek-flash
     api_key: ""
     timeout_s: 15.0  # 公网视觉模型独立超时，避免网络波动误触发超时
+  anomaly_llm:
+    # 通道 2（独立失败/异常识别模型），与通道 1 完全解耦；支持 provider: gemini | anthropic | openai。
+    # 真实密钥仅填写在本地与工作站（git assume-unchanged），切勿提交到仓库。
+    provider: gemini
+    url: https://generativelanguage.googleapis.com
+    model: gemini-3-flash-preview
+    api_key: ""
+    timeout_s: 15.0
+    # 备选 Anthropic Claude 官方 API（余额可用时注释上方 5 行并取消下方注释即可切换）：
+    # provider: anthropic
+    # url: https://api.anthropic.com
+    # model: claude-sonnet-4-6
+    # api_key: ""
+    # timeout_s: 15.0
 
 # 两款饮品共用以下动作指令，顺序和启用条件见 drinks/*.yaml。接单由 Agent 处理。
 instructions:

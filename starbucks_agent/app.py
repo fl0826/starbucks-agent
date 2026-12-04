@@ -219,9 +219,10 @@ def run_orders(payload: dict[str, Any], *, config_path: str | None = None,
             )
         summaries = scheduler.run_pending()
     finally:
-        close = getattr(rt.llm, "close", None)
-        if close:
-            close()
+        for port_obj in (rt.llm, rt.anomaly_llm):
+            close = getattr(port_obj, "close", None)
+            if close:
+                close()
     if output_dir:
         folder = Path(output_dir)
         folder.mkdir(parents=True, exist_ok=True)
@@ -491,6 +492,8 @@ class Handler(BaseHTTPRequestHandler):
                     "step_timeouts": cfg.step_timeouts,
                     "nav_timeouts": cfg.nav_timeouts,
                     "recovery_enabled": cfg.recovery_enabled,
+                    "failure_detection_mode": cfg.failure_detection_mode,
+                    "anomaly_llm_model": cfg.anomaly_llm_model,
                 },
             })
             return
@@ -992,8 +995,8 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
 
     problems = []
     if (any(cfg.impl_for(port) != "remote" for port in ("vla", "camera", "llm")) or
-            "head" not in cfg.camera_views or cfg.recovery_enabled or not cfg.drinks):
-        problems.append("请检查配置：VLA/相机/LLM 应为 remote、相机视图须包含 head、恢复关闭，并有饮品配方。")
+            "head" not in cfg.camera_views or not cfg.drinks):
+        problems.append("请检查配置：VLA/相机/LLM 应为 remote、相机视图须包含 head，并有饮品配方。")
     if cfg.navigation_enabled and cfg.impl_for("nav") == "remote":
         try:
             nav_status = read(cfg.endpoints.nav, "/status")
@@ -1047,6 +1050,20 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
             problems.append(f"视觉模型客户端初始化或关闭失败：{_exception_diagnostic(exc)}")
         else:
             print(f"视觉模型 {cfg.llm_model} 客户端已初始化并关闭（启动检查未调用模型）")
+    if cfg.failure_detection_mode != "off" and cfg.impl_for("llm") == "remote":
+        anom_key = (cfg.anomaly_llm_api_key if cfg.anomaly_llm_url else (cfg.anomaly_llm_api_key or cfg.llm_api_key)).strip()
+        if not anom_key:
+            problems.append("通道 2 异常检测已开启，但缺少 anomaly_llm.api_key（或 COFFEE_ANOMALY_LLM_API_KEY）。")
+        else:
+            try:
+                anom_client = clients.AnomalyLlmRemote.from_config(cfg)
+                anom_provider = anom_client.provider
+                anom_model = anom_client.model
+                anom_client.close()
+            except Exception as exc:
+                problems.append(f"通道 2 异常模型客户端初始化或关闭失败：{_exception_diagnostic(exc)}")
+            else:
+                print(f"通道 2 异常模型 {anom_provider}/{anom_model} 客户端已初始化并关闭（模式：{cfg.failure_detection_mode}）")
     for problem in problems:
         print(problem, file=sys.stderr)
     return not problems

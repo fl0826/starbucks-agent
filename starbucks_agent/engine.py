@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from PIL import Image
 
+from .anomaly import AnomalyDecision, FailureTracker, resolve_step_anomaly_cases
 from .state import (
     MAX_AUXILIARY_FRAMES, Ctx, NavGoal, NavResult, Observation, Runtime,
     StepOutcome, StepRecord, TaskState, Verdict,
@@ -27,6 +28,8 @@ from .plan import SKILLS, Skill, resolve_recipe, render_instruction
 _VISION_LOG = logging.getLogger("starbucks_agent.vision")
 _VISION_RESULTS = {"completed": "完成", "candidate": "候选完成", "incomplete": "未完成",
                    "camera_unavailable": "相机无图", "verifier_error": "识别异常"}
+_ANOMALY_STATES = {"watching": "正常", "suspect": "疑似防抖中", "confirmed": "确认失败",
+                   "shadow_confirmed": "影子确认(未中断)", "error": "检测异常"}
 MAX_HISTORY_BUFFER = 60
 
 
@@ -116,6 +119,20 @@ def select_history_frames(buffer: list[tuple[int, str]], slots: int,
     return [(_label_for_stamp(buffer[idx][0], base_stamp), buffer[idx][1]) for idx in sorted(chosen)]
 
 
+def select_recent_history_frames(
+    buffer: list[tuple[int, str]],
+    base_stamp: int,
+    max_recent: int = 2,
+) -> list[tuple[str, str]]:
+    """为通道 2 异常检测挑选对照帧：保留首帧（起点基线）+ 最近 max_recent 帧。"""
+    if not buffer:
+        return []
+    if len(buffer) <= max_recent + 1:
+        return [(_label_for_stamp(ts, base_stamp), img) for ts, img in buffer]
+    indices = [0, *range(len(buffer) - max_recent, len(buffer))]
+    return [(_label_for_stamp(buffer[idx][0], base_stamp), buffer[idx][1]) for idx in indices]
+
+
 def configure_vision_log(path: Path = Path("runs/services/vision.log")) -> None:
     """每轮验收写一行，保留当前文件及三份轮转日志。"""
     if _VISION_LOG.handlers:
@@ -165,6 +182,21 @@ class Orchestrator:
         ctx.active_request_id = ""
         ctx.active_port = ""
         return self._cancel_request(port, request_id)
+
+    def _trigger_nav_estop(self, ctx: Ctx, *, reason: str = "") -> bool:
+        """通道 2 确认严重异常时触发底盘导航急停（POST /cancel），尽力刹停且绝不抛异常。"""
+        if not self.rt.cfg.navigation_enabled:
+            return False
+        nav_req_id = ctx.active_request_id if ctx.active_port == "nav" else ""
+        try:
+            ok = bool(self.rt.nav.cancel(nav_req_id))
+        except Exception:
+            ok = False
+        _VISION_LOG.warning(
+            "订单=%s 杯=%s 步骤=%s 已触发底盘导航急停 ok=%s 原因=%s",
+            self.run_id, ctx.cup_id, ctx.current_step, ok, reason or "-",
+        )
+        return ok
 
     def _wait_for_call(self, call: Callable[[], Any], timeout_s: float) -> tuple[str, Any]:
         """限时等待一次服务调用；超时线程的迟到结果不再读取。"""
@@ -330,11 +362,12 @@ class Orchestrator:
 
     def _monitor_visual_completion(self, skill: Skill, ctx: Ctx,
                                    outcome: StepOutcome) -> Verdict:
-        """预留时间结束后持续验收，直到完成、用尽轮数或人工停止。"""
+        """预留时间结束后持续验收（通道 1），同时按配置运行独立失败检测（通道 2）。"""
         elapsed = float(outcome.meta.get("elapsed_s", 0.0) or 0.0)
         grace = max(0.0, ctx.step_timeout_s - elapsed)
         started_wait = time.monotonic()
         deadline = started_wait + grace
+        cfg = self.rt.cfg
         ctx.report("waiting")
         _VISION_LOG.info(
             "订单=%s 杯=%s 步骤=%s 预留开始=%.1fs VLA耗时=%.3fs 首次验收将在预留结束后发起",
@@ -346,36 +379,40 @@ class Orchestrator:
         last_stamp = before.timestamp_ms if before else 0
         base_stamp = last_stamp
 
-        if before and before.images.get("head"):
-            _append_history(history_buffer, before.timestamp_ms, before.images["head"])
-        if ctx.visual_history:
-            # 预留时间内在本地按间隔缓存低分辨率历史帧，不提前请求视觉 API。
-            for offset in _wait_sample_offsets(grace, self.rt.cfg.history_sample_interval_s):
-                if self.rt.stop_event.wait(max(0.0, started_wait + offset - time.monotonic())):
-                    return self._stop_step(ctx, outcome)
-                if time.monotonic() >= deadline:
-                    break
-                sample = self._visual_frame(skill, budget_s=max(0.05, deadline - time.monotonic()))
-                sample_head = sample.images.get("head")
-                if sample_head and (not last_stamp or sample.timestamp_ms > last_stamp):
-                    if not base_stamp:
-                        base_stamp = sample.timestamp_ms
-                    _append_history(history_buffer, sample.timestamp_ms, sample_head)
-                    last_stamp = sample.timestamp_ms
-        if self.rt.stop_event.wait(max(0.0, deadline - time.monotonic())):
-            return self._stop_step(ctx, outcome)
+        # 通道 2（独立异常检测 + 防抖器）：仅桌面操作步且启用 shadow/active 模式时激活。
+        anom_mode = cfg.failure_detection_mode if skill.name not in {"accept_order", "navigate_to"} else "off"
+        tracker: FailureTracker | None = None
+        anom_cases_prompt: dict[str, str] = {}
+        if anom_mode in {"shadow", "active"} and self.rt.anomaly_llm is not None:
+            step_spec_cfg = {"failure_cases": ctx.failure_cases} if ctx.failure_cases is not None else {}
+            resolved_cases = resolve_step_anomaly_cases(
+                step_spec_cfg, cfg.recovery, default_cases=cfg.default_failure_cases,
+            )
+            if resolved_cases:
+                tracker = FailureTracker(resolved_cases)
+                anom_cases_prompt = {cid: spec.detect_hint for cid, spec in resolved_cases.items()}
+                _VISION_LOG.info(
+                    "订单=%s 杯=%s 步骤=%s 通道2异常检测已启用 模式=%s 监控项=%s 巡检间隔=%.1fs",
+                    self.run_id, ctx.cup_id, skill.name, anom_mode,
+                    ",".join(resolved_cases), cfg.anomaly_poll_interval_s,
+                )
 
-        _VISION_LOG.info(
-            "订单=%s 杯=%s 步骤=%s 预留结束 缓存历史帧=%d 开始首次验收",
-            self.run_id, ctx.cup_id, skill.name, len(history_buffer),
-        )
         poll_index = 0
-        max_polls = self.rt.cfg.max_visual_polls_per_step
+        max_polls = cfg.max_visual_polls_per_step
         last_poll = None
         completed_streak = 0
         last_completed_stamp = 0
         history_slots = MAX_AUXILIARY_FRAMES - (1 if ctx.success_example else 0)
-        llm_budget = max(self.rt.cfg.effective_llm_timeout_s + 2.0, 5.0)
+        llm_budget = max(cfg.effective_llm_timeout_s + 2.0, 5.0)
+        anom_budget = max(cfg.effective_anomaly_llm_timeout_s + 2.0, 5.0)
+        anom_polls = 0
+        last_anom_check_t = 0.0
+        last_anom_state = ""
+        last_anom_case = ""
+        last_anom_streak = 0
+        last_anom_required = 0
+        last_anom_reason = ""
+        last_anom_ms: float | None = None
 
         def _report(phase: str) -> None:
             lat_list = outcome.meta.get("completion_latency_ms") or []
@@ -385,7 +422,218 @@ class Orchestrator:
                 confirm_required=ctx.completion_confirmations,
                 last_vision_ms=(lat_list[-1] if lat_list else None),
                 vision_reason=str(outcome.meta.get("vision_reason") or ""),
+                anomaly_state=last_anom_state,
+                anomaly_case=last_anom_case,
+                anomaly_streak=last_anom_streak,
+                anomaly_required=last_anom_required,
+                anomaly_reason=last_anom_reason,
+                anomaly_ms=last_anom_ms,
+                anomaly_polls=anom_polls,
             )
+
+        def _build_observation_dict(frame_obj: Observation) -> dict[str, Any]:
+            obs_dict = asdict(frame_obj)
+            if ctx.visual_history:
+                head_img = frame_obj.images.get("head")
+                if head_img:
+                    extra_views = {k: v for k, v in frame_obj.images.items() if k != "head" and v}
+                    obs_dict["images"] = {"head": head_img, **extra_views}
+                else:
+                    obs_dict["images"] = {}
+            return obs_dict
+
+        def _build_anomaly_payload(frame_obj: Observation, next_anom_poll: int) -> dict[str, Any]:
+            return {
+                "run_id": self.run_id,
+                "cup": ctx.cup_id,
+                "step": skill.name,
+                "instruction": ctx.current_instruction or skill.name,
+                "poll_index": next_anom_poll,
+                "elapsed_s": max(0.0, time.monotonic() - started_wait + elapsed),
+                "cases": dict(anom_cases_prompt),
+                "observation": _build_observation_dict(frame_obj),
+                "history": select_recent_history_frames(history_buffer, base_stamp, max_recent=2)
+                if ctx.visual_history else [],
+            }
+
+        def _apply_anomaly_result(
+            frame_obj: Observation,
+            call_kind: str,
+            call_val: Any,
+            elapsed_ms: float,
+            phase_for_report: str,
+        ) -> AnomalyDecision | None:
+            nonlocal last_anom_state, last_anom_case, last_anom_streak, last_anom_required
+            nonlocal last_anom_reason, last_anom_ms
+            if tracker is None:
+                return None
+            if call_kind == "stopped":
+                return None
+            if call_kind == "timeout":
+                raw = {"anomaly": "none", "error": True, "reason": "anomaly_error:TimeoutError"}
+            elif call_kind == "error":
+                raw = {"anomaly": "none", "error": True, "reason": f"anomaly_error:{type(call_val).__name__}"}
+            else:
+                raw = dict(call_val or {})
+
+            is_err = bool(raw.get("error"))
+            raw_anom = str(raw.get("anomaly") or "none").strip()
+            raw_reason = str(raw.get("reason") or "").strip()
+            step_elapsed_s = max(0.0, time.monotonic() - started_wait + elapsed)
+            decision = tracker.observe(
+                raw_anom,
+                reason=raw_reason,
+                timestamp_ms=frame_obj.timestamp_ms,
+                elapsed_s=step_elapsed_s,
+                is_error=is_err,
+            )
+            last_anom_ms = elapsed_ms
+            outcome.meta["anomaly_polls"] = anom_polls
+            outcome.meta.setdefault("anomaly_latency_ms", []).append(round(elapsed_ms, 3))
+            if is_err:
+                last_anom_state = "error"
+                last_anom_reason = raw_reason
+            elif decision.confirmed:
+                last_anom_state = "confirmed" if anom_mode == "active" else "shadow_confirmed"
+                last_anom_case = decision.case_id
+                last_anom_streak = decision.streak
+                last_anom_required = decision.required
+                last_anom_reason = decision.reason
+            elif decision.suspect:
+                last_anom_state = "suspect"
+                last_anom_case = decision.case_id
+                last_anom_streak = decision.streak
+                last_anom_required = decision.required
+                last_anom_reason = decision.reason
+            else:
+                last_anom_state = "watching"
+                last_anom_case = ""
+                last_anom_streak = 0
+                last_anom_required = 0
+                last_anom_reason = decision.reason
+
+            outcome.meta["anomaly_state"] = last_anom_state
+            outcome.meta["anomaly_case"] = last_anom_case
+            outcome.meta["anomaly_streak"] = last_anom_streak
+            outcome.meta["anomaly_required"] = last_anom_required
+            outcome.meta["anomaly_reason"] = last_anom_reason
+
+            _VISION_LOG.info(
+                "订单=%s 杯=%s 步骤=%s 通道2异常检测 轮次=%d 模式=%s 原始=%s 防抖=%d/%d 状态=%s 耗时=%.0fms%s",
+                self.run_id, ctx.cup_id, skill.name, anom_polls, anom_mode,
+                decision.raw_anomaly, decision.streak, decision.required,
+                _ANOMALY_STATES.get(last_anom_state, last_anom_state),
+                elapsed_ms,
+                f" 原因={decision.reason}" if decision.reason else "",
+            )
+            _report(phase_for_report)
+            return decision
+
+        def _check_anomaly_sync(frame_obj: Observation, phase_for_report: str) -> AnomalyDecision | None:
+            nonlocal anom_polls, last_anom_check_t
+            if tracker is None or self.rt.anomaly_llm is None:
+                return None
+            anom_polls += 1
+            last_anom_check_t = time.monotonic()
+            anom_payload = _build_anomaly_payload(frame_obj, anom_polls)
+            t_start = time.perf_counter()
+            call_kind, call_val = self._wait_for_call(
+                lambda p=anom_payload: self.rt.anomaly_llm.detect_anomaly(p), anom_budget,
+            )
+            return _apply_anomaly_result(
+                frame_obj, call_kind, call_val,
+                (time.perf_counter() - t_start) * 1000.0,
+                phase_for_report,
+            )
+
+        def _handle_confirmed_anomaly(decision: AnomalyDecision) -> Verdict:
+            """通道 2 确认严重异常：立刻停止成功验收、取消 VLA 会话、触发导航急停，交由 recovery.yaml 处理。"""
+            if not self._finish_vla_session(ctx, outcome) or self.rt.stop_event.is_set():
+                return self._stop_step(ctx, outcome)
+            spec = tracker.cases.get(decision.case_id) if tracker else None
+            estop_ok = False
+            if spec is None or spec.estop_nav:
+                estop_ok = self._trigger_nav_estop(ctx, reason=f"visual_anomaly:{decision.case_id}")
+            outcome.meta["failure_case"] = decision.case_id
+            outcome.meta["anomaly_confirmed"] = True
+            outcome.meta["anomaly_reason"] = decision.reason
+            outcome.meta["anomaly_human_hint"] = decision.human_hint
+            outcome.meta["anomaly_hits"] = decision.streak
+            outcome.meta["anomaly_required"] = decision.required
+            outcome.meta["estop_triggered"] = estop_ok
+            detail = f"异常确认={decision.case_id}({decision.streak}/{decision.required})"
+            if decision.reason:
+                detail += f" 原因={decision.reason}"
+            outcome.meta["vision_reason"] = detail
+            outcome.error = f"visual_anomaly:{decision.case_id}"
+            _VISION_LOG.warning(
+                "订单=%s 杯=%s 步骤=%s 通道2确认严重异常=%s(%d/%d) 导航急停=%s 停止成功验收并交由recovery处理",
+                self.run_id, ctx.cup_id, skill.name, decision.case_id,
+                decision.streak, decision.required, estop_ok,
+            )
+            return Verdict.FAIL
+
+        if before and before.images.get("head"):
+            _append_history(history_buffer, before.timestamp_ms, before.images["head"])
+        if ctx.visual_history:
+            # 预留时间内在本地按间隔缓存低分辨率历史帧，不提前请求通道 1 成功验收；
+            # 若开启了通道 2 预留期异常巡检，则在抽帧同时低频检测掉杯/翻倒，疑似后加速连续确认。
+            for offset in _wait_sample_offsets(grace, cfg.history_sample_interval_s):
+                if self.rt.stop_event.wait(max(0.0, started_wait + offset - time.monotonic())):
+                    return self._stop_step(ctx, outcome)
+                if time.monotonic() >= deadline:
+                    break
+                sample = self._visual_frame(skill, budget_s=max(0.05, deadline - time.monotonic()))
+                sample_head = sample.images.get("head")
+                if sample_head and (not last_stamp or sample.timestamp_ms > last_stamp):
+                    if not base_stamp:
+                        base_stamp = sample.timestamp_ms
+                    if (
+                        tracker is not None
+                        and cfg.anomaly_watch_during_wait
+                        and (last_anom_check_t == 0.0 or time.monotonic() - last_anom_check_t >= cfg.anomaly_poll_interval_s)
+                    ):
+                        decision = _check_anomaly_sync(sample, "waiting")
+                        if self.rt.stop_event.is_set():
+                            return self._stop_step(ctx, outcome)
+                        _append_history(history_buffer, sample.timestamp_ms, sample_head)
+                        last_stamp = sample.timestamp_ms
+                        if decision and decision.confirmed and anom_mode == "active":
+                            return _handle_confirmed_anomaly(decision)
+                        # 疑似命中（如 1/3）：不干等下一个 2.5s 采样点，立即按 confirm_interval_s 连续复核！
+                        while decision and decision.suspect and not self.rt.stop_event.is_set():
+                            if self.rt.stop_event.wait(decision.confirm_interval_s):
+                                return self._stop_step(ctx, outcome)
+                            if time.monotonic() >= deadline:
+                                break
+                            recheck = self._visual_frame(
+                                skill,
+                                after_ms=last_stamp,
+                                budget_s=max(0.1, min(cfg.timeout_s, max(0.2, deadline - time.monotonic()))),
+                            )
+                            recheck_head = recheck.images.get("head")
+                            if not recheck_head or (last_stamp and recheck.timestamp_ms and recheck.timestamp_ms <= last_stamp):
+                                continue
+                            decision = _check_anomaly_sync(recheck, "waiting")
+                            if self.rt.stop_event.is_set():
+                                return self._stop_step(ctx, outcome)
+                            _append_history(history_buffer, recheck.timestamp_ms, recheck_head)
+                            if recheck.timestamp_ms:
+                                last_stamp = recheck.timestamp_ms
+                            if decision and decision.confirmed and anom_mode == "active":
+                                return _handle_confirmed_anomaly(decision)
+                            if decision and decision.confirmed and anom_mode == "shadow":
+                                break
+                    else:
+                        _append_history(history_buffer, sample.timestamp_ms, sample_head)
+                        last_stamp = sample.timestamp_ms
+        if self.rt.stop_event.wait(max(0.0, deadline - time.monotonic())):
+            return self._stop_step(ctx, outcome)
+
+        _VISION_LOG.info(
+            "订单=%s 杯=%s 步骤=%s 预留结束 缓存历史帧=%d 开始首次验收",
+            self.run_id, ctx.cup_id, skill.name, len(history_buffer),
+        )
 
         while not self.rt.stop_event.is_set():
             cycle_started = time.perf_counter()
@@ -411,14 +659,7 @@ class Orchestrator:
                 outcome.observation = frame
             if self.rt.stop_event.is_set():
                 break
-            observation = asdict(frame)
-            if ctx.visual_history:
-                if head:
-                    # 保留 head 及可选辅视角（如 torso），便于无缝开启双视角拼图。
-                    extra_views = {k: v for k, v in frame.images.items() if k != "head" and v}
-                    observation["images"] = {"head": head, **extra_views}
-                else:
-                    observation["images"] = {}
+            observation = _build_observation_dict(frame)
             payload = {
                 "run_id": self.run_id,
                 "cup": ctx.cup_id,
@@ -432,6 +673,34 @@ class Orchestrator:
                 if ctx.visual_history else [],
                 "success_example": ctx.success_example,
             }
+
+            # 通道 2 与通道 1 并发执行：常规按 anomaly_poll_interval_s 节流，疑似时每帧立即复核。
+            should_run_anom = (
+                tracker is not None
+                and self.rt.anomaly_llm is not None
+                and has_image
+                and (tracker.is_suspect or last_anom_check_t == 0.0
+                     or (time.monotonic() - last_anom_check_t) >= cfg.anomaly_poll_interval_s)
+            )
+            anom_queue: queue.Queue[tuple[str, Any, float]] | None = None
+            anom_thread: threading.Thread | None = None
+            if should_run_anom:
+                anom_polls += 1
+                last_anom_check_t = time.monotonic()
+                anom_payload = _build_anomaly_payload(frame, anom_polls)
+                anom_queue = queue.Queue(maxsize=1)
+
+                def _anom_worker(p=anom_payload, q=anom_queue) -> None:
+                    t0 = time.perf_counter()
+                    try:
+                        val = self.rt.anomaly_llm.detect_anomaly(p)
+                        q.put(("result", val, (time.perf_counter() - t0) * 1000.0))
+                    except BaseException as exc:
+                        q.put(("error", exc, (time.perf_counter() - t0) * 1000.0))
+
+                anom_thread = threading.Thread(target=_anom_worker, daemon=True)
+                anom_thread.start()
+
             verify_started = time.perf_counter()
             if has_image:
                 call_kind, call_val = self._wait_for_call(
@@ -447,6 +716,30 @@ class Orchestrator:
                     result = dict(call_val or {})
             else:
                 result = {"completed": False, "reason": "camera_image_unavailable"}
+
+            # 回收并行通道 2 结果；若通道 2 确认严重异常，立即抢占并停止成功判定！
+            anom_decision: AnomalyDecision | None = None
+            if anom_thread is not None and anom_queue is not None:
+                anom_deadline = last_anom_check_t + anom_budget
+                while anom_thread.is_alive():
+                    if self.rt.stop_event.is_set():
+                        break
+                    rem = anom_deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    anom_thread.join(timeout=min(0.05, rem))
+                if self.rt.stop_event.is_set():
+                    break
+                if not anom_queue.empty():
+                    akind, aval, ams = anom_queue.get_nowait()
+                    anom_decision = _apply_anomaly_result(frame, akind, aval, ams, "verifying")
+                else:
+                    anom_decision = _apply_anomaly_result(
+                        frame, "timeout", None, (time.monotonic() - last_anom_check_t) * 1000.0, "verifying",
+                    )
+                if anom_decision and anom_decision.confirmed and anom_mode == "active":
+                    return _handle_confirmed_anomaly(anom_decision)
+
             outcome.meta.setdefault("completion_latency_ms", []).append(
                 round((time.perf_counter() - verify_started) * 1000.0, 3)
             )
@@ -481,9 +774,16 @@ class Orchestrator:
                 completed_streak = 0
                 last_poll = "verifier_error"
 
+            # 安全互锁：若通道 2 正在疑似异常防抖（如 1/3、2/3），暂缓放行完成，等下一帧复核消疑或确认急停。
+            if last_poll == "completed" and tracker is not None and anom_mode == "active" and tracker.is_suspect:
+                last_poll = "candidate"
+
             detail_parts = []
             if last_poll == "candidate":
-                detail_parts.append(f"连续确认={completed_streak}/{ctx.completion_confirmations}")
+                if tracker is not None and anom_mode == "active" and tracker.is_suspect:
+                    detail_parts.append(f"异常复核中={tracker.last_decision.streak}/{tracker.last_decision.required}")
+                else:
+                    detail_parts.append(f"连续确认={completed_streak}/{ctx.completion_confirmations}")
             if failed_checks:
                 detail_parts.append("未通过项=" + ",".join(failed_checks))
             if reason:
@@ -513,9 +813,11 @@ class Orchestrator:
             if last_poll == "camera_unavailable":
                 self.rt.stop_event.wait(0.1)
             elif last_poll == "verifier_error":
-                backoff = min(self.rt.cfg.visual_error_backoff_s, self.rt.cfg.timeout_s)
+                backoff = min(cfg.visual_error_backoff_s, cfg.timeout_s)
                 if backoff > 0:
                     self.rt.stop_event.wait(backoff)
+            elif tracker is not None and tracker.is_suspect:
+                self.rt.stop_event.wait(tracker.last_decision.confirm_interval_s)
             elif ctx.stillness_interval_s > 0:
                 self.rt.stop_event.wait(ctx.stillness_interval_s)
 
@@ -647,6 +949,8 @@ class Orchestrator:
             ctx.step_timeout_s = max(0.001, step_timeout_s)
             ctx.completion_confirmations = max(1, int(step_cfg.get("completion_confirmations", 1)))
             ctx.stillness_interval_s = max(0.0, float(step_cfg.get("stillness_interval_s", 0.0)))
+            raw_fc = step_cfg.get("failure_cases")
+            ctx.failure_cases = list(raw_fc) if isinstance(raw_fc, list) else None
 
             if name == "navigate_to":
                 self._run_navigation_step(skill, step_cfg, ctx, step_timeout_s, nav_timeout_s)
@@ -687,7 +991,10 @@ class Orchestrator:
             if verdict in {Verdict.FAIL, Verdict.UNKNOWN}:
                 self._cancel_active(ctx)
                 if needs_manual:
-                    self._abort(ctx, f"manual_intervention_required:{name}")
+                    if outcome.meta.get("anomaly_confirmed") and outcome.meta.get("failure_case"):
+                        self._abort(ctx, f"manual_intervention_required:{name}:{outcome.meta['failure_case']}")
+                    else:
+                        self._abort(ctx, f"manual_intervention_required:{name}")
                 else:
                     self._abort(ctx, f"step_{verdict.value}:{name}")
                 break
@@ -714,6 +1021,7 @@ class Orchestrator:
                 "vla": getattr(self.rt.vla, "calls", 0),
                 "nav": getattr(self.rt.nav, "calls", 0),
                 "llm": getattr(self.rt.llm, "calls", 0),
+                **({"anomaly_llm": getattr(self.rt.anomaly_llm, "calls", 0)} if self.rt.anomaly_llm is not None else {}),
             },
         )
         return summary
@@ -758,13 +1066,22 @@ class Orchestrator:
 
         while (verdict is not Verdict.PASS and not ctx.abort and not self.rt.stop_event.is_set()
                and self.rt.cfg.recovery_enabled):
-            # FAIL 和 UNKNOWN 统一交给 GPT；GPT 只能从 recovery.yaml 的候选动作中选择。
-            # 注意这个循环默认不执行：recovery_enabled 默认 false，遥操阶段不需要它。
-            self._refresh_diagnostic_observation(skill, ctx, outcome)
-            diagnosis = self._diagnose(skill, ctx, outcome, verdict)
+            # 优先查 config/recovery.yaml：decision_mode=rule 的明确故障（如掉杯/翻倒）直接按确定规则执行，
+            # 无需再额外调用一次诊断模型；其余模糊异常仍交由 _diagnose() 在白名单内择优。
+            case_id = self._failure_case(outcome, verdict)
+            case = self.rt.cfg.recovery.get(case_id, self.rt.cfg.recovery.get("default_failure", {}))
+            if not isinstance(case, dict):
+                case = {}
+            if str(case.get("decision_mode") or "").strip().lower() == "rule":
+                diagnosis = self._rule_diagnose(skill, case_id, case, outcome)
+                degraded.append(f"recovery:{case_id}:{diagnosis['action']}")
+            else:
+                self._refresh_diagnostic_observation(skill, ctx, outcome)
+                diagnosis = self._diagnose(skill, ctx, outcome, verdict)
             outcome.meta["diagnosis"] = diagnosis
             action = str(diagnosis.get("action", "manual"))
-            case = self.rt.cfg.recovery.get(str(diagnosis.get("case_id", "")), {})
+            if bool(case.get("estop_nav", False)) and not outcome.meta.get("estop_triggered"):
+                outcome.meta["estop_triggered"] = self._trigger_nav_estop(ctx, reason=f"recovery:{case_id}")
             case_retries = int(case.get("max_retries", max_retries)) if isinstance(case, dict) else max_retries
             allowed_retries = max(0, min(max_retries, case_retries))
 
@@ -819,6 +1136,31 @@ class Orchestrator:
         if verdict is Verdict.UNKNOWN:
             return "no_measure" if "measure" not in outcome.meta else "unknown_result"
         return "measure_mismatch" if "measure" in outcome.meta else "default_failure"
+
+    def _rule_diagnose(self, skill: Skill, case_id: str, case: dict[str, Any],
+                       outcome: StepOutcome) -> dict[str, Any]:
+        """确定性规则恢复：直接按 recovery.yaml 白名单与不可逆安全锁生成诊断结果。"""
+        allowed = set(case.get("actions", [])) or {"manual", "abort"}
+        default_action = str(case.get("default_action", "manual"))
+        action = default_action if default_action in allowed else "manual"
+        if skill.irreversible and bool(case.get("respect_irreversible", True)) and action == "retry":
+            action = "manual"
+        reason = str(
+            outcome.meta.get("anomaly_reason")
+            or case.get("description")
+            or outcome.error
+            or case_id
+        )
+        diag: dict[str, Any] = {
+            "case_id": case_id,
+            "action": action,
+            "reason": reason,
+            "source": "recovery_rule",
+        }
+        human_hint = str(outcome.meta.get("anomaly_human_hint") or case.get("human_hint") or "").strip()
+        if human_hint:
+            diag["human_hint"] = human_hint
+        return diag
 
     def _diagnose(self, skill: Skill, ctx: Ctx, outcome, verdict: Verdict) -> dict[str, Any]:
         """FAIL/UNKNOWN 都交给 GPT，从恢复策略目录中选择动作。"""

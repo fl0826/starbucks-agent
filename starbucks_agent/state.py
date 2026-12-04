@@ -235,15 +235,24 @@ class LlmPort(Protocol):
         ...
 
 
+class AnomalyLlmPort(Protocol):
+    """通道 2 独立视觉异常检测接口：只判断是否发生失败/危险异常，不干预成功验收。"""
+
+    def detect_anomaly(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """看最新画面与近期对照帧，返回 {anomaly: 'none'|case_id, reason: '...'}。"""
+        ...
+
+
 @dataclass
 class Ports:
-    """四个端口的实例集合；engine 只通过它访问外部服务。"""
+    """四个基础端口及可选通道 2 异常检测端口；engine 只通过它访问外部服务。"""
 
     vla: VlaPort
     nav: NavPort
     camera: CameraPort
     llm: LlmPort
     plant: MockPlant | None = None   # 只在 mock 模式下存在，用来模拟"咖啡台状态"
+    anomaly_llm: AnomalyLlmPort | None = None  # 通道 2 独立失败识别模型（可选）
 
     def reset(self) -> None:
         """每杯开始时重置 mock 被控对象；真机状态由设备端自己管。"""
@@ -311,6 +320,7 @@ class Ctx:
     step_timeout_s: float = 0.0
     completion_confirmations: int = 1
     stillness_interval_s: float = 0.0
+    failure_cases: list[Any] | None = None
     active_request_id: str = ""
     active_port: str = ""
     step_index: int | None = None
@@ -318,7 +328,11 @@ class Ctx:
 
     def report(self, phase: str, polls: int = 0, last_poll: str | None = None, *,
                confirm_streak: int = 0, confirm_required: int = 1,
-               last_vision_ms: float | None = None, vision_reason: str = "") -> None:
+               last_vision_ms: float | None = None, vision_reason: str = "",
+               anomaly_state: str = "", anomaly_case: str = "",
+               anomaly_streak: int = 0, anomaly_required: int = 0,
+               anomaly_reason: str = "", anomaly_ms: float | None = None,
+               anomaly_polls: int = 0) -> None:
         """给下单页发布当前杯次的轻量快照。"""
         if self.on_progress:
             snap: dict[str, Any] = {
@@ -337,6 +351,19 @@ class Ctx:
                 snap["last_vision_ms"] = round(last_vision_ms)
             if vision_reason:
                 snap["vision_reason"] = vision_reason
+            if anomaly_state:
+                snap["anomaly_state"] = anomaly_state
+            if anomaly_case and anomaly_case != "none":
+                snap["anomaly_case"] = anomaly_case
+            if anomaly_streak > 0 or anomaly_required > 0:
+                snap["anomaly_streak"] = anomaly_streak
+                snap["anomaly_required"] = anomaly_required
+            if anomaly_reason:
+                snap["anomaly_reason"] = anomaly_reason
+            if anomaly_ms is not None:
+                snap["anomaly_ms"] = round(anomaly_ms)
+            if anomaly_polls > 0:
+                snap["anomaly_polls"] = anomaly_polls
             if self.station and self.station != "counter":
                 snap["robot_station"] = self.station
             pose = normalize_pose(self.observation.eef.get("pose"))
@@ -435,8 +462,13 @@ class Runtime:
 
     @property
     def llm(self):
-        """当前生效的多模态模型端口。"""
+        """当前生效的多模态模型端口（通道 1：成功验收 / 订单解析）。"""
         return self.ports.llm
+
+    @property
+    def anomaly_llm(self):
+        """当前生效的通道 2 异常检测模型端口（未启用时为 None）。"""
+        return self.ports.anomaly_llm
 
     def reset_episode(self) -> None:
         """重置 mock 被控对象；真服务状态由设备端自行管理。"""

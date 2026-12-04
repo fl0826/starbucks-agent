@@ -428,12 +428,30 @@ class _LlmHttp:
             response = self.client.post(path, json=payload)
             response.raise_for_status()
             return response.json()
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code if exc.response is not None else 0
+            raise urllib.error.URLError(f"HTTPStatusError:{code}") from exc
         except httpx.HTTPError as exc:
             raise urllib.error.URLError(type(exc).__name__) from exc
 
     def close(self) -> None:
         """关闭连接池；每单结束由 app 调用。"""
         self.client.close()
+
+
+def _parse_json_object(raw: str) -> dict[str, Any]:
+    """从模型文本响应中解析首个 JSON 对象，兼容 markdown 代码块包装。"""
+    text = str(raw or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`").removeprefix("json").strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        if start < 0:
+            raise
+        parsed, _ = json.JSONDecoder().raw_decode(text, start)
+    return parsed if isinstance(parsed, dict) else {}
 
 
 class LlmRemote:
@@ -830,6 +848,353 @@ class LlmRemote:
         return {"completed": False, "reason": "invalid_completion_schema"}
 
 
+class AnomalyLlmRemote:
+    """通道 2 独立视觉异常检测客户端（支持 Gemini / Anthropic Claude / OpenAI 兼容协议）。
+
+    与通道 1（LlmRemote.verify_completion）完全解耦：
+    - 独立端点、独立模型、独立连接池、独立 prompt 与近期对照拼图；
+    - 只输出是否发生配置的严重异常（anomaly: 'none' | case_id），绝不干预成功验收逻辑。
+    """
+
+    def __init__(
+        self,
+        base: str,
+        timeout_s: float,
+        api_key: str = "",
+        model: str = "",
+        provider: str = "",
+        archive_dir: str = "",
+    ) -> None:
+        self.provider = self._detect_provider(provider, base, model)
+        self.model = model
+        self.archive_dir = archive_dir.strip()
+        if self.provider == "anthropic":
+            headers = {
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            }
+            if api_key:
+                headers["x-api-key"] = api_key
+        elif self.provider == "gemini":
+            headers = {"content-type": "application/json"}
+            if api_key:
+                headers["x-goog-api-key"] = api_key
+        else:
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+        self.http = _LlmHttp(base, timeout_s, headers=headers)
+
+    @staticmethod
+    def _detect_provider(provider: str, base: str, model: str) -> str:
+        clean = str(provider or "").strip().lower()
+        if clean in {"anthropic", "claude"}:
+            return "anthropic"
+        if clean in {"gemini", "google"}:
+            return "gemini"
+        if clean in {"openai", "deepseek"}:
+            return "openai"
+        host = (urllib.parse.urlparse(base).hostname or "").lower()
+        model_l = str(model or "").lower()
+        if "anthropic.com" in host or "claude" in model_l:
+            return "anthropic"
+        if "googleapis.com" in host or "gemini" in model_l:
+            return "gemini"
+        return "openai"
+
+    @classmethod
+    def from_config(cls, cfg: Config) -> "AnomalyLlmRemote":
+        """按全局配置构造通道 2 异常检测客户端。"""
+        url = cfg.anomaly_llm_url or cfg.endpoints.llm
+        model = cfg.anomaly_llm_model or cfg.llm_model
+        api_key = cfg.anomaly_llm_api_key if cfg.anomaly_llm_url else (cfg.anomaly_llm_api_key or cfg.llm_api_key)
+        return cls(
+            url,
+            cfg.effective_anomaly_llm_timeout_s,
+            api_key=api_key,
+            model=model,
+            provider=cfg.anomaly_llm_provider,
+            archive_dir=cfg.vision_archive_dir,
+        )
+
+    def close(self) -> None:
+        self.http.close()
+
+    @staticmethod
+    def _extract_b64_image(data_url: str) -> tuple[str, str]:
+        """提取 (media_type, raw_base64)；支持 data URL 或裸 base64。"""
+        if data_url.startswith("data:") and "," in data_url:
+            header, raw_b64 = data_url.split(",", 1)
+            mime = header[5:].split(";", 1)[0] or "image/jpeg"
+            return mime, raw_b64
+        return "image/jpeg", data_url
+
+    @classmethod
+    def _anomaly_evidence_view(cls, payload: dict[str, Any]) -> dict[str, Any]:
+        """构造通道 2 专用的 1+3 拼图：顶部高清 NOW（支持 head+torso），下方为起点与最近 2 帧对照。"""
+        observation = payload.get("observation") or {}
+        images = observation.get("images") or {}
+        history = list(payload.get("history") or [])
+        torso = LlmRemote._unwrap_image(images.get("torso"))
+        if not history and not torso:
+            return observation
+        current = LlmRemote._unwrap_image(images.get("head"))
+        if not current:
+            raise ValueError("head_frame_missing")
+
+        tiles = history[:3]
+        now_bar, tile_bar = 34, 28
+        tile_w, tile_h = 400, 225
+        cols = max(1, min(3, len(tiles))) if tiles else 1
+        now_font = LlmRemote._font(20)
+        tile_font = LlmRemote._font(16)
+
+        head_img = LlmRemote._decode_image(current)
+        torso_img = None
+        if torso:
+            try:
+                torso_img = LlmRemote._decode_image(torso)
+            except (OSError, ValueError):
+                torso_img = None
+
+        if torso_img is not None:
+            for side in ("head", "torso"):
+                img = head_img if side == "head" else torso_img
+                if img.width >= 320 and img.width != 600:
+                    img = img.resize((600, max(1, round(img.height * 600 / img.width))), Image.Resampling.LANCZOS)
+                if side == "head":
+                    head_img = img
+                else:
+                    torso_img = img
+            top_w = head_img.width + torso_img.width
+            top_h = max(head_img.height, torso_img.height)
+        else:
+            target_w = cols * tile_w if tiles else 1200
+            if head_img.width > 1200:
+                head_img = head_img.resize((1200, max(1, round(head_img.height * 1200 / head_img.width))), Image.Resampling.LANCZOS)
+            elif tiles and 320 <= head_img.width < target_w:
+                head_img = head_img.resize((target_w, max(1, round(head_img.height * target_w / head_img.width))), Image.Resampling.LANCZOS)
+            top_w, top_h = head_img.width, head_img.height
+
+        now_section_h = now_bar + top_h
+        rows = 1 if tiles else 0
+        grid_w = len(tiles) * tile_w if tiles else 0
+        sheet_w = max(top_w, grid_w)
+        cell_h = tile_bar + tile_h
+        sheet_h = now_section_h + rows * cell_h
+
+        sheet = Image.new("RGB", (sheet_w, sheet_h), "white")
+        draw = ImageDraw.Draw(sheet)
+
+        if torso_img is not None:
+            split_x = head_img.width
+            draw.rectangle((0, 0, split_x - 1, now_bar - 1), fill="#7c2d12")
+            draw.text((8, 6), "NOW - HEAD (SAFETY CHECK)", fill="white", font=now_font)
+            sheet.paste(head_img, (0, now_bar))
+            draw.rectangle((split_x, 0, sheet_w - 1, now_bar - 1), fill="#1d4b5a")
+            draw.text((split_x + 8, 6), "NOW - TORSO (FRONT VIEW)", fill="white", font=now_font)
+            sheet.paste(torso_img, (split_x, now_bar))
+            draw.line((split_x, 0, split_x, now_section_h - 1), fill="white", width=2)
+        else:
+            draw.rectangle((0, 0, sheet_w - 1, now_bar - 1), fill="#7c2d12")
+            draw.text((8, 6), "NOW - LATEST FRAME (SAFETY CHECK)", fill="white", font=now_font)
+            sheet.paste(head_img, (0, now_bar))
+
+        for i, (label, data) in enumerate(tiles):
+            x = i * tile_w
+            y = now_section_h
+            draw.rectangle((x, y, x + tile_w - 1, y + tile_bar - 1), fill="#2f3b36")
+            draw.text((x + 8, y + 5), f"#{i + 1} {label}", fill="white", font=tile_font)
+            tile_img = LlmRemote._decode_image(data)
+            tile_img.thumbnail((tile_w, tile_h))
+            sheet.paste(tile_img, (x, y + tile_bar))
+            draw.rectangle((x, y, x + tile_w - 1, y + cell_h - 1), outline="#d0d5d2", width=1)
+
+        buf = io.BytesIO()
+        sheet.save(buf, format="JPEG", quality=80)
+        encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+        return {"images": {"head": "data:image/jpeg;base64," + encoded}}
+
+    def _chat_json(self, *, system: str, text: str, observation: dict[str, Any], max_tokens: int = 256) -> dict[str, Any]:
+        image_urls = [
+            item["image_url"]["url"]
+            for item in LlmRemote._image_content(observation)
+            if isinstance(item.get("image_url"), dict) and item["image_url"].get("url")
+        ]
+        if self.provider == "anthropic":
+            content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+            for url in image_urls:
+                mime, raw_b64 = self._extract_b64_image(url)
+                content.append({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": mime, "data": raw_b64},
+                })
+            body = self.http.post("/v1/messages", {
+                "model": self.model,
+                "max_tokens": max_tokens,
+                "temperature": 0,
+                "system": system,
+                "messages": [{"role": "user", "content": content}],
+            })
+            if not isinstance(body, dict):
+                raise ValueError("anthropic_response_non_dict")
+            blocks = body.get("content") or []
+            raw = "".join(
+                str(part.get("text", ""))
+                for part in blocks
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+            return _parse_json_object(raw)
+
+        if self.provider == "gemini":
+            parts: list[dict[str, Any]] = [{"text": text}]
+            for url in image_urls:
+                mime, raw_b64 = self._extract_b64_image(url)
+                parts.append({"inlineData": {"mimeType": mime, "data": raw_b64}})
+            gen_cfg: dict[str, Any] = {
+                "temperature": 0,
+                "maxOutputTokens": max_tokens,
+                "responseMimeType": "application/json",
+            }
+            model_l = self.model.lower()
+            if "gemini-3-flash" in model_l or "gemini-3.1-pro" in model_l or "gemini-3-pro" in model_l:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+            elif ("gemini-2.5-flash" in model_l and "lite" not in model_l) or model_l == "gemini-flash-latest":
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            path = f"/v1beta/models/{urllib.parse.quote(self.model, safe='')}:generateContent"
+            body = self.http.post(path, {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": gen_cfg,
+            })
+            if not isinstance(body, dict):
+                raise ValueError("gemini_response_non_dict")
+            candidates = body.get("candidates") or []
+            first = candidates[0] if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict) else {}
+            content_obj = first.get("content") if isinstance(first.get("content"), dict) else {}
+            out_parts = content_obj.get("parts") if isinstance(content_obj.get("parts"), list) else []
+            raw = "".join(
+                str(part.get("text", ""))
+                for part in out_parts
+                if isinstance(part, dict) and not part.get("thought")
+            )
+            return _parse_json_object(raw)
+
+        content_oa: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        content_oa.extend(LlmRemote._image_content(observation))
+        body = self.http.post("/chat/completions", {
+            "model": self.model,
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": content_oa},
+            ],
+        })
+        if not isinstance(body, dict):
+            raise ValueError("llm_response_non_dict")
+        choices = body.get("choices")
+        first_c = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = first_c.get("message")
+        raw = message.get("content", "") if isinstance(message, dict) else ""
+        if isinstance(raw, list):
+            raw = "".join(str(part.get("text", "")) for part in raw if isinstance(part, dict))
+        return _parse_json_object(str(raw))
+
+    def _archive_anomaly(self, payload: dict[str, Any], evidence: dict[str, Any], result: dict[str, Any]) -> None:
+        """按需保存通道 2 异常送审拼图与判定 JSON，便于现场调优。"""
+        if not self.archive_dir:
+            return
+        try:
+            folder = Path(self.archive_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            run_id = str(payload.get("run_id") or "run")[:12]
+            cup = str(payload.get("cup") or "cup")
+            step = str(payload.get("step") or "step")
+            poll = int(payload.get("poll_index") or 0)
+            stem = f"{run_id}_{cup}_{step}_anom_p{poll:03d}"
+            head_url = LlmRemote._unwrap_image(((evidence or {}).get("images") or {}).get("head"))
+            if head_url and "," in head_url:
+                (folder / f"{stem}.jpg").write_bytes(base64.b64decode(head_url.split(",", 1)[1]))
+            meta = {
+                "channel": "anomaly",
+                "provider": self.provider,
+                "model": self.model,
+                "step": step,
+                "poll_index": poll,
+                "instruction": payload.get("instruction", ""),
+                "cases": payload.get("cases", {}),
+                "result": result,
+            }
+            (folder / f"{stem}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _normalize_anomaly(result: Any, allowed_cases: dict[str, str]) -> dict[str, Any]:
+        """严格校验通道 2 输出：仅允许 'none' 或当前步白名单中的 case_id。"""
+        if not isinstance(result, dict):
+            return {"anomaly": "none", "error": True, "reason": "invalid_anomaly_schema"}
+        raw_anom = result.get("anomaly")
+        if not isinstance(raw_anom, str):
+            return {"anomaly": "none", "error": True, "reason": "invalid_anomaly_schema"}
+        clean = raw_anom.strip()
+        reason = str(result.get("reason") or "").strip()
+        if clean.lower() in {"", "none", "ok", "normal"}:
+            return {"anomaly": "none", "reason": reason}
+        if clean not in allowed_cases:
+            return {"anomaly": "none", "error": True, "reason": f"unknown_anomaly_case:{clean}"}
+        return {"anomaly": clean, "reason": reason}
+
+    def detect_anomaly(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """通道 2 异常巡检：仅判断画面是否出现明确严重失败，绝不干预成功验收。"""
+        if not LlmRemote._image_content(payload.get("observation", {})):
+            return {"anomaly": "none", "error": True, "reason": "camera_image_unavailable"}
+        raw_cases = payload.get("cases")
+        cases = (
+            {str(k): str(v) for k, v in raw_cases.items() if str(k).strip()}
+            if isinstance(raw_cases, dict) and raw_cases
+            else {}
+        )
+        if not cases:
+            return {"anomaly": "none", "reason": "no_cases_configured"}
+        try:
+            evidence = self._anomaly_evidence_view(payload)
+            system = (
+                "你是机器人咖啡制作的安全异常检测器（通道2）。你只负责检测是否发生了明确、严重的物理失误，"
+                "不要判断当前步骤是否已完成。"
+                "上方标题大图 NOW 是本轮拍到的最新画面（若并排出现 HEAD 与 TORSO，则分别是同一时刻的俯视与腰部平视）。"
+                "下方 #1~#3 PAST 是在 NOW 之前拍摄的对照帧（#1 为本步起始画面，后续为最近几秒的画面），用于对比物体是否突然摔倒或掉落消失。"
+                "请采取严格保守原则（宁可漏报也不误报）："
+                "1）动作刚开始尚未拿到杯子、动作正常进行中、机械臂或手部短暂遮挡杯子、正常稳握容器倾斜倒液、桌上平放的备用空杯盖，均属于正常，必须输出 \"anomaly\":\"none\"；"
+                "2）只有画面中存在非常清晰的视觉证据符合 cases 中某项定义时，才输出对应的 case_id；"
+                "3）严禁臆测，anomaly 字段只能是 \"none\" 或 cases 中的某个键名。"
+                "只输出 JSON 对象：{\"anomaly\":\"none或case_id\",\"reason\":\"不超过25字中文依据\"}。"
+            )
+            user_payload = {
+                "step": payload.get("step", ""),
+                "instruction": payload.get("instruction", ""),
+                "elapsed_s": round(float(payload.get("elapsed_s", 0.0) or 0.0), 1),
+                "cases": cases,
+            }
+            raw_result = self._chat_json(
+                system=system,
+                text=json.dumps(user_payload, ensure_ascii=False),
+                observation=evidence,
+                max_tokens=256,
+            )
+            parsed = self._normalize_anomaly(raw_result, cases)
+            self._archive_anomaly(payload, evidence, parsed)
+            return parsed
+        except ValueError as exc:
+            if str(exc) == "head_frame_missing":
+                return {"anomaly": "none", "error": True, "reason": "camera_image_unavailable"}
+            return {"anomaly": "none", "error": True, "reason": f"anomaly_llm_error:{type(exc).__name__}"}
+        except urllib.error.URLError as exc:
+            detail = str(getattr(exc, "reason", "") or type(exc).__name__)
+            return {"anomaly": "none", "error": True, "reason": f"anomaly_llm_unavailable:{detail}"}
+        except (OSError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            return {"anomaly": "none", "error": True, "reason": f"anomaly_llm_error:{type(exc).__name__}"}
+
+
 class _Counting:
     """给端口套一层调用计数，用于账本里的 calls 统计。
 
@@ -879,7 +1244,13 @@ def build_ports(cfg: Config, plant: MockPlant | None = None,
               else CameraRemote(cfg.endpoints.camera, cfg.timeout_s, cfg.camera_views))
     llm = (LlmMock(lat, cfg.recipes, cfg.drinks) if cfg.impl_for("llm") == "mock"
            else LlmRemote.from_config(cfg))
+    anomaly_llm: Any = None
+    if cfg.failure_detection_mode != "off":
+        if cfg.impl_for("llm") == "mock":
+            anomaly_llm = _Counting(LlmMock(lat, cfg.recipes, cfg.drinks))
+        elif cfg.anomaly_llm_url or cfg.anomaly_llm_api_key:
+            anomaly_llm = _Counting(AnomalyLlmRemote.from_config(cfg))
     return Ports(
         vla=_Counting(vla), nav=_Counting(nav), camera=_Counting(camera),
-        llm=_Counting(llm), plant=plant,
+        llm=_Counting(llm), plant=plant, anomaly_llm=anomaly_llm,
     )

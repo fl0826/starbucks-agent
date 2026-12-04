@@ -1198,7 +1198,8 @@ class TestPortContract(unittest.TestCase):
 
     def test_external_config_loads_scene_drinks_and_llm(self) -> None:
         cfg = Config.from_env()
-        self.assertFalse(cfg.recovery_enabled)
+        self.assertTrue(cfg.recovery_enabled)
+        self.assertEqual(cfg.failure_detection_mode, "active")
         self.assertEqual(cfg.recipes, {})
         self.assertIsNone(cfg.scene["stations"]["coffee_table"]["pose"])
         self.assertEqual(cfg.scene["scene"]["waypoints_file"], "../data/quick_maps/waypoints.json")
@@ -1207,9 +1208,14 @@ class TestPortContract(unittest.TestCase):
             self.assertEqual(cfg.impl_for(port), "remote")
         self.assertTrue(cfg.llm_model.strip())
         self.assertEqual(set(cfg.drinks), {"americano", "latte"})
-        self.assertEqual(cfg.recovery, {})
-        with patch.dict("os.environ", {"COFFEE_RECOVERY_ENABLED": "true"}):
-            self.assertIn("grasp_failed", Config.from_env().recovery)
+        self.assertIn("object_dropped", cfg.recovery)
+        self.assertEqual(cfg.recovery["object_dropped"]["confirm_polls"], 3)
+        self.assertEqual(cfg.recovery["object_dropped"]["default_action"], "manual")
+        with patch.dict("os.environ", {"COFFEE_RECOVERY_ENABLED": "false", "COFFEE_FAILURE_DETECTION_MODE": "off"}):
+            off_cfg = Config.from_env()
+            self.assertFalse(off_cfg.recovery_enabled)
+            self.assertEqual(off_cfg.failure_detection_mode, "off")
+            self.assertEqual(off_cfg.recovery, {})
         # 验证网页地图 waypoints.json 作为唯一点位源：新增、更新、删除实时同步到 cfg.stations。
         with scratch_directory() as folder:
             wp_file = folder / "waypoints.json"
@@ -3315,6 +3321,324 @@ class TestOrderQueue(unittest.TestCase):
                 server.server_close()
                 if srv_thread.is_alive():
                     srv_thread.join(timeout=1)
+
+
+class TestAnomalyChannelAndRecovery(unittest.TestCase):
+    """通道 2 独立失败检测、防抖器、多厂商客户端与 recovery.yaml 急停暂停闭环测试。"""
+
+    def test_failure_tracker_consecutive_debounce_frozen_frame_and_window_mode(self) -> None:
+        from starbucks_agent.anomaly import FailureTracker, resolve_step_anomaly_cases
+
+        recovery_cfg = {
+            "object_dropped": {
+                "description": "掉杯/翻倒",
+                "detect_hint": "杯子掉地上或倒桌上",
+                "confirm_mode": "consecutive",
+                "confirm_polls": 3,
+                "confirm_interval_s": 0.5,
+                "min_elapsed_s": 0.0,
+                "human_hint": "请复位杯子",
+            },
+            "grasp_failed": {
+                "description": "抓空",
+                "detect_hint": "反复抓空",
+                "confirm_mode": "window",
+                "window_hits": 3,
+                "window_size": 4,
+                "min_elapsed_s": 20.0,
+            },
+        }
+        cases = resolve_step_anomaly_cases(
+            {"failure_cases": ["object_dropped", "grasp_failed"]},
+            recovery_cfg,
+        )
+        tracker = FailureTracker(cases)
+
+        # 第 1 帧命中 -> 疑似 1/3
+        d1 = tracker.observe("object_dropped", reason="疑似翻倒", timestamp_ms=1000, elapsed_s=5.0)
+        self.assertTrue(d1.suspect)
+        self.assertFalse(d1.confirmed)
+        self.assertEqual((d1.streak, d1.required), (1, 3))
+
+        # 冻结帧（同 timestamp_ms）绝不重复计次
+        d_dup = tracker.observe("object_dropped", reason="同帧", timestamp_ms=1000, elapsed_s=5.2)
+        self.assertEqual(d_dup.skipped_reason, "duplicate_frame")
+        self.assertEqual(d_dup.streak, 1)
+
+        # 接口异常不误加也不清零已有疑似状态
+        d_err = tracker.observe("none", reason="timeout", timestamp_ms=1100, elapsed_s=5.5, is_error=True)
+        self.assertEqual(d_err.skipped_reason, "detector_error")
+        self.assertTrue(d_err.suspect)
+        self.assertEqual(d_err.streak, 1)
+
+        # 新帧恢复正常 -> 连续计数清零（过滤单帧误判）
+        d_ok = tracker.observe("none", reason="杯子正立", timestamp_ms=1200, elapsed_s=6.0)
+        self.assertFalse(d_ok.suspect)
+        self.assertFalse(d_ok.confirmed)
+        self.assertEqual(d_ok.streak, 0)
+
+        # 连续 3 帧不同时间戳命中 -> 1/3 -> 2/3 -> 3/3 确认
+        self.assertFalse(tracker.observe("object_dropped", reason="倒了", timestamp_ms=1300, elapsed_s=7.0).confirmed)
+        self.assertFalse(tracker.observe("object_dropped", reason="倒了", timestamp_ms=1400, elapsed_s=7.5).confirmed)
+        d_conf = tracker.observe("object_dropped", reason="确认倒桌", timestamp_ms=1500, elapsed_s=8.0)
+        self.assertTrue(d_conf.confirmed)
+        self.assertEqual((d_conf.case_id, d_conf.streak, d_conf.required), ("object_dropped", 3, 3))
+        self.assertEqual(d_conf.human_hint, "请复位杯子")
+
+        # 窗口模式 + 豁免期验证（前 20 秒不计入抓空，之后 4 帧命中 3 帧触发）
+        tracker2 = FailureTracker({"grasp_failed": cases["grasp_failed"]})
+        self.assertEqual(
+            tracker2.observe("grasp_failed", timestamp_ms=100, elapsed_s=10.0).skipped_reason,
+            "grace_period",
+        )
+        self.assertFalse(tracker2.observe("grasp_failed", timestamp_ms=200, elapsed_s=21.0).confirmed)
+        self.assertFalse(tracker2.observe("none", timestamp_ms=300, elapsed_s=22.0).confirmed)
+        self.assertFalse(tracker2.observe("grasp_failed", timestamp_ms=400, elapsed_s=23.0).confirmed)
+        d_win = tracker2.observe("grasp_failed", timestamp_ms=500, elapsed_s=24.0)
+        self.assertTrue(d_win.confirmed)
+        self.assertEqual((d_win.streak, d_win.required), (3, 3))
+
+    def test_anomaly_llm_remote_supports_gemini_and_anthropic_and_whitelists_cases(self) -> None:
+        from PIL import Image
+        from starbucks_agent.clients import AnomalyLlmRemote
+
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (160, 110, 70)).save(buf, format="JPEG", quality=80)
+        tiny = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        payload = {
+            "step": "prepare_cup",
+            "instruction": "取杯贴标",
+            "elapsed_s": 12.3,
+            "cases": {"object_dropped": "杯子掉落或翻倒"},
+            "observation": {"images": {"head": tiny}},
+            "history": [],
+        }
+
+        # 1. Gemini 原生协议
+        gem = AnomalyLlmRemote(
+            "https://generativelanguage.googleapis.com", 10.0,
+            api_key="test-gem-key", model="gemini-3-flash-preview", provider="gemini",
+        )
+        try:
+            self.assertEqual(gem.provider, "gemini")
+            captured: list[tuple[str, dict]] = []
+
+            def fake_gem_post(path, body):
+                captured.append((path, body))
+                return {
+                    "candidates": [{
+                        "content": {
+                            "parts": [{"text": '{"anomaly":"object_dropped","reason":"杯子倒在桌上"}'}]
+                        }
+                    }]
+                }
+
+            gem.http.post = fake_gem_post
+            res = gem.detect_anomaly(payload)
+            self.assertEqual(res, {"anomaly": "object_dropped", "reason": "杯子倒在桌上"})
+            self.assertEqual(captured[0][0], "/v1beta/models/gemini-3-flash-preview:generateContent")
+            self.assertEqual(captured[0][1]["generationConfig"]["responseMimeType"], "application/json")
+            self.assertEqual(captured[0][1]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "MINIMAL"})
+            self.assertEqual(captured[0][1]["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/jpeg")
+        finally:
+            gem.close()
+
+        # 2. Anthropic Claude 原生协议 + 非白名单异常拦截
+        ant = AnomalyLlmRemote(
+            "https://api.anthropic.com", 10.0,
+            api_key="test-claude-key", model="claude-sonnet-4-6", provider="anthropic",
+        )
+        try:
+            self.assertEqual(ant.provider, "anthropic")
+            ant_calls: list[tuple[str, dict]] = []
+
+            def fake_ant_post(path, body):
+                ant_calls.append((path, body))
+                return {
+                    "content": [{"type": "text", "text": '{"anomaly":"invented_fault","reason":"臆造异常"}'}]
+                }
+
+            ant.http.post = fake_ant_post
+            res_bad = ant.detect_anomaly(payload)
+            self.assertEqual(ant_calls[0][0], "/v1/messages")
+            self.assertEqual(ant_calls[0][1]["messages"][0]["content"][1]["type"], "image")
+            self.assertEqual(res_bad["anomaly"], "none")
+            self.assertTrue(res_bad.get("error"))
+        finally:
+            ant.close()
+
+    def test_channel2_confirmed_drop_stops_channel1_triggers_nav_estop_and_pauses_queue(self) -> None:
+        from starbucks_agent.clients import _Counting
+
+        rt = make_visual_runtime()
+        recovery_cases = {
+            "object_dropped": {
+                "description": "杯子掉落或翻倒",
+                "detect_hint": "杯子倒桌上或掉地上",
+                "confirm_mode": "consecutive",
+                "confirm_polls": 3,
+                "confirm_interval_s": 0.001,
+                "decision_mode": "rule",
+                "estop_nav": True,
+                "actions": ["manual", "abort"],
+                "default_action": "manual",
+                "max_retries": 0,
+                "human_hint": "请清理并复位杯子",
+            }
+        }
+        rt.cfg = replace(
+            rt.cfg,
+            navigation_enabled=True,
+            recovery_enabled=True,
+            recovery=recovery_cases,
+            failure_detection_mode="active",
+            anomaly_poll_interval_s=0.0,
+            anomaly_watch_during_wait=False,
+            default_failure_cases=("object_dropped",),
+        )
+        # 即使通道 1 在第 1~3 轮都返回 completed=True，通道 2 的安全互锁也应暂缓放行并在第 3 帧确认后急停！
+        ch1_calls = []
+        rt.ports.llm.inner.verify_completion = lambda p: (ch1_calls.append(p["poll_index"]), {"completed": True})[1]
+
+        class FakeAnomalyLlm:
+            def __init__(self) -> None:
+                self.calls_seen: list[dict] = []
+
+            def detect_anomaly(self, payload: dict) -> dict:
+                self.calls_seen.append(payload)
+                return {"anomaly": "object_dropped", "reason": "杯子横倒在桌面"}
+
+        anom_inner = FakeAnomalyLlm()
+        rt.ports.anomaly_llm = _Counting(anom_inner)
+        nav_cancels: list[str] = []
+        orig_nav_cancel = rt.ports.nav.inner.cancel
+        rt.ports.nav.inner.cancel = lambda rid="", tok="": (nav_cancels.append(rid), orig_nav_cancel(rid, tok))[1]
+        progress_snaps: list[dict] = []
+
+        scheduler = OrderScheduler(Orchestrator(rt, on_progress=progress_snaps.append), rt.cfg)
+        scheduler.submit("拿铁", "drop-cup-1")
+        scheduler.submit("拿铁", "drop-cup-2")
+        summaries = scheduler.run_pending()
+
+        self.assertEqual(len(summaries), 1)
+        summary = summaries[0]
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "manual_intervention_required:prepare_cup:object_dropped")
+        self.assertTrue(scheduler.paused)
+        self.assertEqual(scheduler.status("drop-cup-2")["status"], "queued")
+        self.assertEqual(len(anom_inner.calls_seen), 3)
+        self.assertEqual(len(ch1_calls), 3)  # 第 3 轮通道 2 确认后立刻停，绝不进入下一步
+        self.assertEqual(len(nav_cancels), 1)  # 触发了底盘导航急停
+        self.assertEqual(rt.ports.llm.inner.diagnoses, [])  # decision_mode=rule 不额外调用诊断模型
+        self.assertEqual([r.step for r in rt.ports.vla.inner.requests], ["prepare_cup"])
+        self.assertIn(rt.ports.vla.inner.requests[0].request_id, rt.ports.vla.inner._cancelled)
+        step = summary["steps"][-1]
+        self.assertEqual(step["verdict"], "fail")
+        self.assertEqual(step["error"], "visual_anomaly:object_dropped")
+        self.assertEqual(step["diagnosis"]["case_id"], "object_dropped")
+        self.assertEqual(step["diagnosis"]["action"], "manual")
+        self.assertEqual(step["diagnosis"]["human_hint"], "请清理并复位杯子")
+        self.assertIn("recovery:object_dropped:manual", step["degraded"])
+        self.assertEqual(summary["calls"]["anomaly_llm"], 3)
+        self.assertTrue(any(p.get("anomaly_state") == "suspect" for p in progress_snaps))
+        self.assertTrue(any(p.get("anomaly_state") == "confirmed" for p in progress_snaps))
+
+    def test_channel2_detects_drop_during_prewait_before_channel1_starts(self) -> None:
+        from starbucks_agent.clients import _Counting
+
+        rt = make_visual_runtime()
+        # 给较长预留时间，验证通道 2 在预留等待期内即可快判掉杯并急停，通道 1 一次都不会被调用。
+        for st in rt.cfg.drinks["latte"]["steps"]:
+            if st["id"] == "prepare_cup":
+                st["timeout_s"] = 1.5
+        rt.cfg = replace(
+            rt.cfg,
+            navigation_enabled=True,
+            recovery_enabled=True,
+            recovery={
+                "object_dropped": {
+                    "description": "掉杯",
+                    "detect_hint": "掉杯",
+                    "confirm_mode": "consecutive",
+                    "confirm_polls": 2,
+                    "confirm_interval_s": 0.01,
+                    "decision_mode": "rule",
+                    "estop_nav": True,
+                    "actions": ["manual", "abort"],
+                    "default_action": "manual",
+                    "max_retries": 0,
+                }
+            },
+            failure_detection_mode="active",
+            history_sample_interval_s=0.05,
+            anomaly_poll_interval_s=0.01,
+            anomaly_watch_during_wait=True,
+            default_failure_cases=("object_dropped",),
+        )
+        ch1_called = []
+        rt.ports.llm.inner.verify_completion = lambda p: (ch1_called.append(p), {"completed": True})[1]
+
+        class DropImmediately:
+            def detect_anomaly(self, payload: dict) -> dict:
+                return {"anomaly": "object_dropped", "reason": "杯子从桌面消失"}
+
+        rt.ports.anomaly_llm = _Counting(DropImmediately())
+        nav_cancels: list[str] = []
+        rt.ports.nav.inner.cancel = lambda rid="", tok="": (nav_cancels.append(rid), True)[1]
+
+        summary = Orchestrator(rt).run_cup("拿铁", "wait-drop")
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "manual_intervention_required:prepare_cup:object_dropped")
+        self.assertEqual(ch1_called, [])  # 通道 1 根本没启动就已经完成急停
+        self.assertEqual(len(nav_cancels), 1)
+        self.assertEqual(summary["calls"]["anomaly_llm"], 2)
+
+    def test_channel2_shadow_mode_logs_without_aborting_or_stopping_nav(self) -> None:
+        from starbucks_agent.clients import _Counting
+
+        rt = make_visual_runtime()
+        rt.cfg = replace(
+            rt.cfg,
+            navigation_enabled=True,
+            recovery_enabled=True,
+            recovery={
+                "object_dropped": {
+                    "description": "掉杯",
+                    "detect_hint": "掉杯",
+                    "confirm_mode": "consecutive",
+                    "confirm_polls": 2,
+                    "confirm_interval_s": 0.001,
+                    "decision_mode": "rule",
+                    "estop_nav": True,
+                    "actions": ["manual", "abort"],
+                    "default_action": "manual",
+                    "max_retries": 0,
+                }
+            },
+            failure_detection_mode="shadow",
+            anomaly_poll_interval_s=0.0,
+            anomaly_watch_during_wait=False,
+            default_failure_cases=("object_dropped",),
+        )
+        polls = [0]
+        rt.ports.llm.inner.verify_completion = lambda p: (
+            polls.__setitem__(0, polls[0] + 1),
+            {"completed": polls[0] >= 2},
+        )[1]
+
+        class AlwaysDrop:
+            def detect_anomaly(self, payload: dict) -> dict:
+                return {"anomaly": "object_dropped", "reason": "影子测试"}
+
+        rt.ports.anomaly_llm = _Counting(AlwaysDrop())
+        nav_cancels: list[str] = []
+        rt.ports.nav.inner.cancel = lambda rid="", tok="": (nav_cancels.append(rid), True)[1]
+        snaps: list[dict] = []
+
+        summary = Orchestrator(rt, on_progress=snaps.append).run_cup("拿铁", "shadow-cup")
+        self.assertTrue(summary["ok"], summary["abort_reason"])
+        self.assertEqual(nav_cancels, [])
+        self.assertTrue(any(p.get("anomaly_state") == "shadow_confirmed" for p in snaps))
 
 
 if __name__ == "__main__":

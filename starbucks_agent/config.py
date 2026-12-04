@@ -89,6 +89,20 @@ def load_drinks(directory: str | Path) -> dict[str, dict[str, Any]]:
 
 
 VALID_IMPLS = frozenset({"mock", "remote"})
+VALID_FAILURE_DETECTION_MODES = frozenset({"off", "shadow", "active"})
+
+
+def _parse_case_list(raw: Any, default: tuple[str, ...] = ("object_dropped",)) -> tuple[str, ...]:
+    """把配置里的默认异常列表规范为去重字符串元组。"""
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(part).strip() for part in raw if str(part).strip()]
+    else:
+        return default
+    return tuple(dict.fromkeys(items))
 
 
 @dataclass(frozen=True)
@@ -138,7 +152,11 @@ class Config:
     history_sample_interval_s: float = 2.5   # 预留等待期内本地抽帧缓存间隔（秒）
     visual_error_backoff_s: float = 0.8      # 视觉识别异常时的退避间隔（秒）
     vision_archive_dir: str = ""             # 非空时保存每轮送审拼图和返回 JSON，便于现场复盘
-    recovery_enabled: bool = False         # 恢复目录和自动诊断暂不启用
+    recovery_enabled: bool = False           # 是否启用 config/recovery.yaml 恢复与急停暂停策略
+    failure_detection_mode: str = "off"      # off | shadow | active（通道 2 异常检测开关）
+    anomaly_poll_interval_s: float = 2.5     # 通道 2 常规巡检间隔（秒）
+    anomaly_watch_during_wait: bool = True   # 预留等待期（timeout_s）内是否同步开启通道 2 巡检
+    default_failure_cases: tuple[str, ...] = ("object_dropped",)  # 桌面操作步默认监控的异常类型
     order_retries: int = 0                   # 整单失败后的自动重排队次数
     pause_on_order_failure: bool = True      # 失败订单暂停队列
 
@@ -153,6 +171,11 @@ class Config:
     camera_views: tuple[str, ...] = ("head",)
     llm_model: str = "gpt-6-astra"
     llm_api_key: str = ""
+    anomaly_llm_provider: str = ""           # gemini | anthropic | openai（空串按 url/model 自动识别）
+    anomaly_llm_url: str = ""
+    anomaly_llm_model: str = ""
+    anomaly_llm_api_key: str = ""
+    anomaly_llm_timeout_s: float = 0.0       # 0 表示回落到 effective_llm_timeout_s
     instructions: dict[str, str] = field(default_factory=dict)
     max_visual_polls_per_step: int = 0
 
@@ -166,6 +189,10 @@ class Config:
         bad = [value for value in invalid if value not in VALID_IMPLS]
         if bad:
             raise ValueError(f"invalid implementation {bad[0]!r}; expected mock or remote")
+        if self.failure_detection_mode not in VALID_FAILURE_DETECTION_MODES:
+            raise ValueError(
+                f"invalid failure_detection_mode {self.failure_detection_mode!r}; expected off, shadow, or active"
+            )
         for int_field in ("max_visual_polls_per_step", "order_retries", "degrade_retries"):
             val = getattr(self, int_field)
             if type(val) is not int or val < 0:
@@ -173,7 +200,8 @@ class Config:
         if isinstance(self.timeout_s, bool) or not math.isfinite(self.timeout_s) or self.timeout_s <= 0:
             raise ValueError("timeout_s must be positive and finite")
         for field_name in (
-            "llm_timeout_s", "step_timeout_s", "nav_timeout_s",
+            "llm_timeout_s", "anomaly_llm_timeout_s", "anomaly_poll_interval_s",
+            "step_timeout_s", "nav_timeout_s",
             "history_sample_interval_s", "visual_error_backoff_s", "mock_latency_ms",
         ):
             val = getattr(self, field_name)
@@ -184,6 +212,11 @@ class Config:
     def effective_llm_timeout_s(self) -> float:
         """视觉模型实际生效超时：显式配置优先，否则回落到全局 timeout_s。"""
         return self.llm_timeout_s if self.llm_timeout_s > 0 else self.timeout_s
+
+    @property
+    def effective_anomaly_llm_timeout_s(self) -> float:
+        """通道 2 异常模型生效超时：显式配置优先，否则回落到 effective_llm_timeout_s。"""
+        return self.anomaly_llm_timeout_s if self.anomaly_llm_timeout_s > 0 else self.effective_llm_timeout_s
 
     @classmethod
     def from_env(cls, config_path: str | None = None) -> "Config":
@@ -197,6 +230,9 @@ class Config:
         services = settings.get("services") or {}
         camera = services.get("camera") or {}
         llm = services.get("llm") or {}
+        anomaly_llm = services.get("anomaly_llm") or {}
+        if not isinstance(anomaly_llm, dict):
+            anomaly_llm = {}
         impl_overrides = runtime.get("impl_overrides") or {}
         def config_file(key: str, default: str) -> Path:
             """解析子配置文件路径；相对路径以主配置文件所在目录为基准。"""
@@ -239,11 +275,31 @@ class Config:
         recovery_enabled = _parse_bool(os.environ.get(
             "COFFEE_RECOVERY_ENABLED", runtime.get("recovery_enabled", False),
         ))
-        recovery_settings = load_settings(config_file("recovery_file", "recovery.yaml")) if recovery_enabled else {}
+        failure_detection_mode = str(os.environ.get(
+            "COFFEE_FAILURE_DETECTION_MODE", runtime.get("failure_detection_mode", "off"),
+        ) or "off").strip().lower()
+        need_recovery_file = recovery_enabled or failure_detection_mode != "off"
+        recovery_settings = load_settings(config_file("recovery_file", "recovery.yaml")) if need_recovery_file else {}
         api_key_env = os.environ.get("COFFEE_LLM_API_KEY_ENV", llm.get("api_key_env", "OPENAI_API_KEY"))
         api_key = os.environ.get("COFFEE_LLM_API_KEY")
         if api_key is None:
             api_key = llm.get("api_key") or os.environ.get(api_key_env, "")
+        anom_key_env = os.environ.get("COFFEE_ANOMALY_LLM_API_KEY_ENV", anomaly_llm.get("api_key_env", ""))
+        anom_api_key = os.environ.get("COFFEE_ANOMALY_LLM_API_KEY")
+        if anom_api_key is None:
+            anom_api_key = anomaly_llm.get("api_key") or (os.environ.get(anom_key_env, "") if anom_key_env else "")
+        anom_provider = str(os.environ.get(
+            "COFFEE_ANOMALY_LLM_PROVIDER", anomaly_llm.get("provider", ""),
+        ) or "").strip().lower()
+        anom_url = str(os.environ.get(
+            "COFFEE_ANOMALY_LLM_URL", anomaly_llm.get("url", ""),
+        ) or "").strip()
+        anom_model = str(os.environ.get(
+            "COFFEE_ANOMALY_LLM_MODEL", anomaly_llm.get("model", ""),
+        ) or "").strip()
+        anom_timeout = float(os.environ.get(
+            "COFFEE_ANOMALY_LLM_TIMEOUT_S", anomaly_llm.get("timeout_s", 0.0) or 0.0,
+        ))
         return cls(
             impl=os.environ.get("COFFEE_IMPL", runtime.get("impl", "mock")),
             impl_overrides=dict(impl_overrides),
@@ -268,6 +324,18 @@ class Config:
                 "COFFEE_VISION_ARCHIVE_DIR", runtime.get("vision_archive_dir", "")
             ) or "").strip(),
             recovery_enabled=recovery_enabled,
+            failure_detection_mode=failure_detection_mode,
+            anomaly_poll_interval_s=float(os.environ.get(
+                "COFFEE_ANOMALY_POLL_INTERVAL_S", runtime.get("anomaly_poll_interval_s", 2.5)
+            )),
+            anomaly_watch_during_wait=_parse_bool(os.environ.get(
+                "COFFEE_ANOMALY_WATCH_DURING_WAIT", runtime.get("anomaly_watch_during_wait", True)
+            )),
+            default_failure_cases=_parse_case_list(
+                os.environ.get("COFFEE_DEFAULT_FAILURE_CASES")
+                if "COFFEE_DEFAULT_FAILURE_CASES" in os.environ
+                else runtime.get("default_failure_cases")
+            ),
             order_retries=int(os.environ.get("COFFEE_ORDER_RETRIES", runtime.get("order_retries", 0))),
             pause_on_order_failure=_parse_bool(os.environ.get(
                 "COFFEE_PAUSE_ON_ORDER_FAILURE", runtime.get("pause_on_order_failure", True)
@@ -285,6 +353,11 @@ class Config:
             ),
             llm_model=os.environ.get("COFFEE_LLM_MODEL", llm.get("model", "gpt-6-astra")),
             llm_api_key=api_key,
+            anomaly_llm_provider=anom_provider,
+            anomaly_llm_url=anom_url,
+            anomaly_llm_model=anom_model,
+            anomaly_llm_api_key=str(anom_api_key or ""),
+            anomaly_llm_timeout_s=anom_timeout,
             instructions=dict(settings.get("instructions") or {}),
         )
 

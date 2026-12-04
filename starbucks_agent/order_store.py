@@ -53,7 +53,7 @@ class OrderStore(Protocol):
 
     def move_to_top(self, order_id: str) -> dict[str, Any]: ...
 
-    def requeue_order_to_top(self, order_id: str) -> tuple[dict[str, Any], dict[str, Any]]: ...
+    def requeue_order_to_top(self, order_id: str, *, to_top: bool = True) -> tuple[dict[str, Any], dict[str, Any]]: ...
 
     def restore_failed_to_top(
         self,
@@ -319,7 +319,8 @@ class SQLiteOrderStore:
             if to_top:
                 self._normalize_pending_positions_locked()
             self._conn.commit()
-            return [self.get_order(oid) for oid in created_ids if self.get_order(oid) is not None]  # type: ignore[misc]
+            orders = [self.get_order(oid) for oid in created_ids]
+            return [order for order in orders if order is not None]
 
     def get_order(self, order_id: str, *, include_summary: bool = True) -> dict[str, Any] | None:
         clean = str(order_id or "").strip()
@@ -495,8 +496,8 @@ class SQLiteOrderStore:
             self._conn.commit()
             return self.snapshot()
 
-    def requeue_order_to_top(self, order_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        """复制指定订单（通常为失败单）按原规格生成新单并插队到待制作最前。"""
+    def requeue_order_to_top(self, order_id: str, *, to_top: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
+        """复制指定订单按原规格生成新单；to_top=True 插队到最前（重做），False 加入队尾（再来一单）。"""
         with self._lock:
             orig = self.get_order(order_id, include_summary=False)
             if orig is None:
@@ -504,18 +505,19 @@ class SQLiteOrderStore:
             meta = dict(orig.get("meta") or {})
             meta["requeue_of"] = orig["order_id"]
             meta["requeue_from_seq"] = orig["seq_no"]
+            src = "requeue" if to_top else "admin"
             created = self.enqueue_many(
                 [{
                     "order": orig["order"],
                     "drink_id": orig["drink_id"],
                     "cups": orig["cups"],
                     "est_duration_s": orig["est_duration_s"],
-                    "source": "requeue",
+                    "source": src,
                     "meta": meta,
                 }],
                 device_id=orig["device_id"],
-                source="requeue",
-                to_top=True,
+                source=src,
+                to_top=to_top,
             )
             return created[0], self.snapshot()
 
@@ -552,16 +554,23 @@ class SQLiteOrderStore:
                 meta["resume_step_index"] = step_idx
                 meta["resume_prior_steps"] = list(prior_steps or [])
                 meta["resume_mode"] = "continue"
+                # 断点续作保留原 summary_json 至 mark_finished 覆写，避免续作途中服务重启丢失已通过步骤账本。
+                self._conn.execute(
+                    "UPDATE orders SET status = 'pending', queue_pos = ?, started_at = NULL, "
+                    "finished_at = NULL, abort_reason = '', failed_step = '', failed_station = '', "
+                    "meta_json = ? WHERE order_id = ?",
+                    (base_pos - 1000.0, json.dumps(meta, ensure_ascii=False), clean),
+                )
             else:
                 meta.pop("resume_step_index", None)
                 meta.pop("resume_prior_steps", None)
                 meta["resume_mode"] = "retry"
-            self._conn.execute(
-                "UPDATE orders SET status = 'pending', queue_pos = ?, started_at = NULL, "
-                "finished_at = NULL, abort_reason = '', failed_step = '', failed_station = '', "
-                "meta_json = ?, summary_json = '' WHERE order_id = ?",
-                (base_pos - 1000.0, json.dumps(meta, ensure_ascii=False), clean),
-            )
+                self._conn.execute(
+                    "UPDATE orders SET status = 'pending', queue_pos = ?, started_at = NULL, "
+                    "finished_at = NULL, abort_reason = '', failed_step = '', failed_station = '', "
+                    "meta_json = ?, summary_json = '' WHERE order_id = ?",
+                    (base_pos - 1000.0, json.dumps(meta, ensure_ascii=False), clean),
+                )
             self._normalize_pending_positions_locked()
             self._conn.commit()
             restored = self.get_order(clean, include_summary=False)

@@ -2994,9 +2994,23 @@ class TestOrderQueue(unittest.TestCase):
                 with patch("starbucks_agent.app.run_orders", side_effect=slow_runner):
                     StopQueueHandler.init_queue_manager(db_path=db_path)
                     srv_thread.start()
+
+                    # 空闲无单时按空格急停（如底盘导航测试中），不应把空队列锁进暂停态。
+                    idle_code, idle_body = req("/api/stop", method="POST", body={})
+                    self.assertEqual(idle_code, 200)
+                    self.assertFalse(idle_body["running"])
+                    self.assertFalse(idle_body["paused"])
+                    self.assertFalse(req("/api/queue")[1]["paused"])
+
+                    # 随后正常下单仍应立刻自动启动制作。
                     code, _ = req("/api/queue/enqueue", method="POST", body={"order": "中杯热美式", "cups": 2})
                     self.assertEqual(code, 202)
                     self.assertTrue(entered.wait(2.0))
+
+                    # 制作中调用 continue/retry 应被安全拒绝（HTTP 400）。
+                    with self.assertRaises(urllib.error.HTTPError) as resume_busy:
+                        req("/api/queue/resume", method="POST", body={"mode": "retry"})
+                    self.assertEqual(resume_busy.exception.code, 400)
 
                     stop_code, stop_body = req("/api/stop", method="POST", body={})
                     self.assertEqual(stop_code, 200)
@@ -3162,6 +3176,9 @@ class TestOrderQueue(unittest.TestCase):
                         return s if s["paused"] and not s["active"] and s["history"] else None
 
                     wait_until(_wait_ord1_paused)
+                    failed_status_1 = req("/api/status")[1]
+                    failed_run_id_1 = failed_status_1["run_id"]
+                    self.assertTrue(str(failed_run_id_1).startswith(ord1_id + ":"))
                     self.assertEqual(vla_calls, ["prepare_cup"])
                     self.assertEqual(nav_calls, [])
 
@@ -3185,6 +3202,10 @@ class TestOrderQueue(unittest.TestCase):
                         return s if not s["active"] and not s["pending"] and not s["paused"] and s["counts"]["completed"] == 1 else None
 
                     done1 = wait_until(_wait_ord1_done)
+                    # 原地续作每次执行分配全新 run_id，保证网页轮询带旧 known_result 时必能刷新到新结果。
+                    after_cont_status = req(f"/api/status?known_result={failed_run_id_1}")[1]
+                    self.assertNotEqual(after_cont_status["run_id"], failed_run_id_1)
+                    self.assertTrue(after_cont_status["result"]["ok"])
                     self.assertEqual(vla_calls, [])  # 未重复执行 prepare_cup
                     self.assertEqual(nav_calls, [("navigate_to", "制冰机"), ("navigate_to", "原点")])
                     self.assertEqual(done1["history"][0]["order_id"], ord1_id)
@@ -3202,6 +3223,7 @@ class TestOrderQueue(unittest.TestCase):
                         return s if s["paused"] and not s["active"] and s["counts"]["failed"] == 1 else None
 
                     wait_until(_wait_ord2_failed)
+                    failed_run_id_2 = req("/api/status")[1]["run_id"]
                     _, prev2 = req("/api/queue/resume_preview")
                     self.assertEqual(prev2["mode"], "retry")
                     self.assertEqual(prev2["available_modes"], ["retry"])
@@ -3217,11 +3239,23 @@ class TestOrderQueue(unittest.TestCase):
                         return s if not s["active"] and not s["pending"] and not s["paused"] and s["counts"]["completed"] == 2 else None
 
                     done2 = wait_until(_wait_ord2_done)
+                    after_retry_status = req(f"/api/status?known_result={failed_run_id_2}")[1]
+                    self.assertNotEqual(after_retry_status["run_id"], failed_run_id_2)
+                    self.assertTrue(after_retry_status["result"]["ok"])
                     self.assertEqual(vla_calls, ["prepare_cup"])
                     self.assertEqual(done2["counts"]["failed"], 0)  # 原地恢复，未残留失败单，也未创建 #3
                     self.assertEqual(len(done2["history"]), 2)
                     self.assertEqual(done2["history"][0]["order_id"], ord2_id)
                     self.assertEqual(done2["history"][0]["seq_no"], 2)
+
+                    # 场景 3：「再来一单」(to_top=False) 应追加到队尾而非插到第 1 位。
+                    req("/api/queue/pause", method="POST", body={"reason": "manual_pause"})
+                    _, enq3 = req("/api/queue/enqueue", method="POST", body={"order": "大杯热拿铁", "cups": 1})
+                    ord3_id = enq3["created"][0]["order_id"]
+                    _, again_res = req("/api/queue/requeue", method="POST", body={"order_id": ord1_id, "to_top": False})
+                    again_id = again_res["created"]["order_id"]
+                    self.assertEqual([p["order_id"] for p in again_res["queue"]["pending"]], [ord3_id, again_id])
+                    self.assertEqual(again_res["created"]["source"], "admin")
             finally:
                 ResumeModeHandler.shutdown_queue_manager()
                 server.shutdown()

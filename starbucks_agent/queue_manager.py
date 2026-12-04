@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -196,8 +197,8 @@ class OrderQueueManager:
     def move_to_top(self, order_id: str) -> dict[str, Any]:
         return self.store.move_to_top(order_id)
 
-    def requeue_to_top(self, order_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        created, snap = self.store.requeue_order_to_top(order_id)
+    def requeue_to_top(self, order_id: str, *, to_top: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
+        created, snap = self.store.requeue_order_to_top(order_id, to_top=to_top)
         if not snap["paused"]:
             self._wake()
         return created, snap
@@ -430,8 +431,11 @@ class OrderQueueManager:
                 "warnings": ["当前没有待制作订单；点击下方按钮将解除暂停等待新单。"],
             }
 
-        recipe = resolve_recipe(target["order"], None, cfg.recipes, cfg.drinks) or {}
-        plan_steps = [dict(s) for s in (recipe.get("plan_steps") or [])]
+        if target is failed_order and failed_plan:
+            plan_steps = failed_plan
+        else:
+            recipe = resolve_recipe(target["order"], None, cfg.recipes, cfg.drinks) or {}
+            plan_steps = [dict(s) for s in (recipe.get("plan_steps") or [])]
         remaining_steps = plan_steps[start_step_index:]
         first_station = ""
         for step in remaining_steps:
@@ -508,9 +512,12 @@ class OrderQueueManager:
         if clean_mode not in {"continue", "retry", "next", "unpause"}:
             raise ValueError(f"不支持的恢复模式: {mode}")
 
+        snap = self.store.snapshot()
+        if clean_mode != "unpause" and snap.get("active") is not None:
+            raise ValueError("当前订单正在制作中，请等待本单完成或暂停/急停后再执行继续/重做")
+
         if clean_mode in {"continue", "retry"}:
             cfg = self._config_loader()
-            snap = self.store.snapshot()
             failed_order = self._find_interrupted_failed_order(snap, explicit_order_id=clean_oid)
             if failed_order is None:
                 raise KeyError("未找到可重做或续作的失败订单")
@@ -565,8 +572,9 @@ class OrderQueueManager:
                     continue
 
                 order_id = claimed["order_id"]
+                run_id = f"{order_id}:{uuid.uuid4().hex[:6]}"
                 with self._control_lock:
-                    self._on_run_start(order_id, stop_event)
+                    self._on_run_start(run_id, stop_event)
 
                 def _forward_progress(progress: dict[str, Any], item: dict[str, Any] = claimed) -> None:
                     enriched = {
@@ -590,7 +598,7 @@ class OrderQueueManager:
                         run_payload,
                         stop_event=stop_event,
                         on_progress=_forward_progress,
-                        run_id=order_id,
+                        run_id=run_id,
                     )
                 except Exception as exc:
                     print(
@@ -621,7 +629,7 @@ class OrderQueueManager:
                     pause_reason = abort_reason or ("manual_stop" if stop_event.is_set() else "order_failed")
                     self.store.set_paused(True, reason=pause_reason)
                 with self._control_lock:
-                    self._on_run_finish(order_id, result)
+                    self._on_run_finish(run_id, result)
             finally:
                 self._run_lock.release()
                 # 给短暂停顿防极端空转，但正常连续单几乎无感（10ms）。

@@ -707,7 +707,8 @@ class Handler(BaseHTTPRequestHandler):
                 oid = str(body.get("order_id") or "").strip()
                 if not oid:
                     raise ValueError("缺少 order_id")
-                created, snap = qm.requeue_to_top(oid)
+                to_top = bool(body.get("to_top", True))
+                created, snap = qm.requeue_to_top(oid, to_top=to_top)
                 self._json(200, {"ok": True, "created": created, "queue": snap})
                 return
             if path == "/api/queue/cancel":
@@ -764,8 +765,12 @@ class Handler(BaseHTTPRequestHandler):
                 status = {"ok": True, "running": event is not None,
                           "stopping": event is not None}
             if qm is not None:
-                qm.pause("manual_stop")
-                status["paused"] = True
+                snap_now = qm.snapshot(history_limit=1)
+                if event is not None or int(snap_now.get("total_active", 0)) > 0:
+                    qm.pause("manual_stop")
+                    status["paused"] = True
+                else:
+                    status["paused"] = bool(snap_now.get("paused", False))
             self._json(200, status)
             return
         if path.startswith("/api/queue/"):

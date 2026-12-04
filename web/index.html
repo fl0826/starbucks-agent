@@ -504,7 +504,7 @@
   <!-- ==================== 页面 2：订单队列（v3 极简居中专注视图） ==================== -->
   <main class="wrap" id="queuePage" hidden>
     <div class="q-wrap">
-      <!-- 顶部单行控制栏：左侧 排队中/历史 切换，右侧 +加单 / 暂停或继续 / 急停 -->
+      <!-- 顶部单行控制栏：左侧 排队中/历史 切换，右侧 +加单 / 继续制作 / 暂停急停 -->
       <div class="q-head">
         <div class="q-seg" role="tablist" aria-label="队列视图切换">
           <button type="button" id="qViewTabLive" aria-pressed="true">排队中 <span class="q-cnt num" id="qLiveCnt">0</span></button>
@@ -512,9 +512,8 @@
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <button type="button" class="q-pill-btn" id="qBtnQuickAdd">+ 加单</button>
-          <button type="button" class="q-pill-btn" id="qBtnPause" hidden>暂停</button>
           <button type="button" class="q-pill-btn primary" id="qBtnResume" hidden>▶ 继续制作</button>
-          <button type="button" class="q-pill-btn estop" id="qBtnEstop">■ 急停</button>
+          <button type="button" class="q-pill-btn estop" id="qBtnEstop" title="立即刹停底盘、中止当前订单并暂停队列（快捷键：空格 Space）">■ 暂停 / 急停</button>
         </div>
       </div>
 
@@ -535,7 +534,6 @@
             <span class="num" id="qHeroPct" hidden></span>
             <div class="row" style="gap:8px;flex-wrap:wrap" id="qHeroActions">
               <button type="button" class="q-ghost-link" id="qGoOrderTab" hidden>看相机 →</button>
-              <button type="button" class="btn sm soft-blue" id="qHeroRedoBtn" hidden>↻ 重做失败单并插队</button>
               <button type="button" class="btn sm primary" id="qHeroResumeBtn" hidden>▶ 继续制作</button>
             </div>
           </div>
@@ -958,11 +956,11 @@
   let drinks = [], stationsMap = {}, selectedDrink = null, selectedOpts = {size:'', serving:'', sweetness:''}, custom = false;
   let menuReady = false, menuLoading = false, connected = false, serverRunning = false, stopping = false, liveStatus = false;
   let requestPending = false, statusPolling = false, statusRetry = false, generation = 0;
-  let lastRunId = null, knownResult = null, runBeforeSubmit = null, lastProgress = '';
+  let lastRunId = null, knownResult = null, lastProgress = '';
   let activeMainTab = 'order';
   let queueSnap = null, latestProgressObj = null;
   let qSubView = 'live', qPendingBatch = false, qHistoryBatch = false;
-  let qHistoryFilter = 'all', qDraggingId = null, qDragOverId = null, qDragInsertAfter = false;
+  let qHistoryFilter = 'all', qDraggingId = null, qDragInsertAfter = false;
   const qSelectedPending = new Set(), qSelectedHistory = new Set(), qExpandedHistory = new Set();
   let resumeSelectedId = null, resumeSelectedMode = null, qFeedbackTimer = null;
   let qaDrink = null, qaOpts = {size:'', serving:'', sweetness:''};
@@ -988,7 +986,7 @@
     }
     if (s === 'navigation_timeout' || s === 'nav_timeout') return '底盘导航超时，已触发刹停';
     if (s === 'navigation_busy') return '底盘正在执行其他移动指令';
-    if (s === 'manual_stop') return '已人工急停';
+    if (s === 'manual_stop') return '已人工暂停 / 急停';
     if (s === 'cancelled') return '指令已取消';
     if (s.startsWith('navigation_disabled')) return '当前未启用自动底盘导航（scene.yaml navigation_enabled=false）';
     if (s.startsWith('station_missing')) return '当前导航步骤未配置目标站点';
@@ -1283,7 +1281,7 @@
       $('status').textContent = stopping
         ? '正在停止，等待当前步骤收尾…'
         : (pendingN > 0 ? `正在制作当前订单（另有 ${pendingN} 单排队中，可继续加单）` : '订单正在制作中，可继续点单加入队列…');
-    } else if (requestPending && lastRunId === runBeforeSubmit) {
+    } else if (requestPending) {
       return;
     } else if (data.result && knownResult !== lastRunId) {
       $('robotPoseBadge').hidden = true;
@@ -1369,7 +1367,8 @@
       showNavAlert(warn);
     } else {
       clearGlobalAlert();
-      $('status').textContent = hadOrder ? '已刹停底盘并请求中止当前订单' : '底盘急停指令已确认送达（/cancel）';
+      $('status').textContent = hadOrder ? '已刹停底盘并中止当前订单（队列已暂停）' : '底盘急停指令已确认送达（/cancel）';
+      setQueueFeedback(hadOrder ? '已暂停制作并刹停底盘' : '已下发底盘急停（/cancel）');
     }
   }
   $('stop').onclick = triggerGlobalEstop;
@@ -1543,7 +1542,6 @@
       row.ondragstart = e => {
         if (e.target.closest('button,input')) { e.preventDefault(); return; }
         qDraggingId = row.dataset.oid;
-        qDragOverId = null;
         row.classList.add('dragging');
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', qDraggingId);
@@ -1554,7 +1552,6 @@
         e.dataTransfer.dropEffect = 'move';
         const rect = row.getBoundingClientRect();
         const after = (e.clientY - rect.top) > rect.height / 2;
-        qDragOverId = row.dataset.oid;
         qDragInsertAfter = after;
         box.querySelectorAll('.q-item').forEach(r => r.classList.remove('drag-over-top', 'drag-over-bottom'));
         row.classList.add(after ? 'drag-over-bottom' : 'drag-over-top');
@@ -1568,7 +1565,6 @@
         const dstId = row.dataset.oid;
         const insertAfter = qDragInsertAfter;
         qDraggingId = null;
-        qDragOverId = null;
         box.querySelectorAll('.q-item').forEach(r => r.classList.remove('dragging', 'drag-over-top', 'drag-over-bottom'));
         if (!srcId || !dstId || srcId === dstId) return;
         const curIds = (queueSnap?.pending || []).map(p => p.order_id);
@@ -1587,7 +1583,6 @@
       };
       row.ondragend = () => {
         qDraggingId = null;
-        qDragOverId = null;
         box.querySelectorAll('.q-item').forEach(r => r.classList.remove('dragging', 'drag-over-top', 'drag-over-bottom'));
         if (queueSnap) renderPendingList(queueSnap);
       };
@@ -1635,9 +1630,9 @@
       const detailHtml = (expanded && steps.length)
         ? `<div class="q-hist-detail"><div class="table-wrap" style="margin-top:0"><table><thead><tr><th>步骤</th><th>判定</th><th>工位</th><th>识别</th><th>耗时</th><th>说明</th></tr></thead><tbody>${steps.map(s => `<tr><td>${esc(stepName(s.step, s.station))}</td><td>${esc(verdicts[s.verdict] || s.verdict)}</td><td>${esc(s.station || '—')}</td><td class="num">${s.completion_polls || 0}次</td><td class="num">${Number(s.elapsed_s || 0).toFixed(1)}s</td><td>${esc([formatError(s.error), s.vision_reason].filter(Boolean).join(' · ') || '—')}</td></tr>`).join('')}</tbody></table></div></div>`
         : '';
-      const redoBtn = (item.status === 'failed' || item.status === 'cancelled')
-        ? `<button type="button" class="btn sm primary" data-hredo="${esc(item.order_id)}">↻ 重做</button>`
-        : `<button type="button" class="btn sm" data-hredo="${esc(item.order_id)}">再来一单</button>`;
+      const redoBtn = item.status === 'failed'
+        ? `<button type="button" class="btn sm primary" data-hretry="${esc(item.order_id)}">↻ 重做</button>`
+        : `<button type="button" class="btn sm" data-hagain="${esc(item.order_id)}">再来一单</button>`;
       const detailBtn = steps.length
         ? `<button type="button" class="btn sm" data-hdetail="${esc(item.order_id)}">${expanded ? '收起' : '明细 ▾'}</button>`
         : '';
@@ -1671,12 +1666,19 @@
       if (qExpandedHistory.has(id)) qExpandedHistory.delete(id); else qExpandedHistory.add(id);
       renderHistoryList(queueSnap || q);
     });
-    box.querySelectorAll('[data-hredo]').forEach(btn => btn.onclick = async () => {
+    box.querySelectorAll('[data-hretry]').forEach(btn => btn.onclick = () => {
+      if (queueSnap?.active) {
+        setQueueFeedback('当前有订单制作中，请等待本单结束或暂停后再原单重做');
+        return;
+      }
+      openResumeModal({mode: 'retry', orderId: btn.dataset.hretry});
+    });
+    box.querySelectorAll('[data-hagain]').forEach(btn => btn.onclick = async () => {
       try {
-        const res = await queuePost('/api/queue/requeue', {order_id: btn.dataset.hredo}, '重做失败');
+        const res = await queuePost('/api/queue/requeue', {order_id: btn.dataset.hagain, to_top: false}, '下单失败');
         setQueueSubView('live');
-        setQueueFeedback(`已补单 ${res.created?.display_no || ''} 并插到第 1 位`);
-      } catch (e) { setQueueFeedback('补单失败：' + e.message); }
+        setQueueFeedback(`已新增 ${res.created?.display_no || ''} 加入队尾`);
+      } catch (e) { setQueueFeedback('加单失败：' + e.message); }
     });
     box.querySelectorAll('[data-hdel]').forEach(btn => btn.onclick = async () => {
       try {
@@ -1697,9 +1699,8 @@
     $('qLiveCnt').textContent = String(totalActive);
     $('qHistCnt').textContent = String(histTotal);
     $('qHistFailDot').hidden = !(q.counts?.failed > 0);
-    $('qBtnResume').hidden = !q.paused;
+    $('qBtnResume').hidden = !q.paused || Boolean(q.active && stopping);
     $('qBtnResume').textContent = (q.paused && q.active) ? '▶ 恢复排队' : '▶ 继续制作';
-    $('qBtnPause').hidden = q.paused || totalActive === 0;
 
     renderOrderQueueStrip(q);
 
@@ -1708,8 +1709,10 @@
     const latestHist = q.history?.[0] || null;
     if (q.active) {
       hero.className = 'q-hero';
-      $('qHeroDot').className = 'dot pulse';
-      $('qHeroTagTxt').textContent = q.paused ? '制作中 · 本单完成后暂停' : '制作中';
+      $('qHeroDot').className = stopping ? 'dot fail' : 'dot pulse';
+      $('qHeroTagTxt').textContent = stopping
+        ? '正在刹停并中止…'
+        : (q.paused ? '制作中 · 本单完成后暂停' : '制作中');
       $('qHeroTitle').textContent = `${q.active.display_no}  ${q.active.order}`;
       $('qHeroTimer').textContent = fmtElapsed(q.active.elapsed_s);
       $('qHeroTimer').hidden = false;
@@ -1735,7 +1738,6 @@
         $('qHeroLoc').hidden = true;
       }
       $('qGoOrderTab').hidden = false;
-      $('qHeroRedoBtn').hidden = true;
       $('qHeroResumeBtn').hidden = true;
     } else if (q.paused) {
       hero.className = 'q-hero paused';
@@ -1748,16 +1750,12 @@
       $('qHeroPct').hidden = true;
       $('qGoOrderTab').hidden = true;
       $('qHeroResumeBtn').hidden = false;
-      $('qHeroResumeBtn').textContent = '▶ 继续 / 重做本单';
+      $('qHeroResumeBtn').textContent = '▶ 继续制作';
       if (latestHist && latestHist.status === 'failed' && q.pause_reason !== 'manual_pause') {
-        $('qHeroStepTxt').textContent = `中断订单：${latestHist.display_no} ${latestHist.order}（${stepName(latestHist.failed_step, latestHist.failed_station) || '中断'}）`;
-        $('qHeroRedoBtn').hidden = false;
-        $('qHeroRedoBtn').dataset.redoId = latestHist.order_id;
-        $('qHeroRedoBtn').textContent = `↻ 重做 ${latestHist.display_no}`;
+        $('qHeroStepTxt').textContent = `中断订单：${latestHist.display_no} ${latestHist.order}（${stepName(latestHist.failed_step, latestHist.failed_station) || '已停止'}）`;
       } else {
         const pLen = (q.pending || []).length;
         $('qHeroStepTxt').textContent = pLen ? `尚有 ${pLen} 单待制作，点继续制作由 Agent 核查定位后执行` : '暂无待制作订单';
-        $('qHeroRedoBtn').hidden = true;
       }
     } else {
       hero.className = 'q-hero idle';
@@ -1770,7 +1768,6 @@
       $('qHeroPct').hidden = true;
       $('qHeroStepTxt').textContent = '点右上角「+ 加单」或前往「点单制作」提交新单';
       $('qGoOrderTab').hidden = true;
-      $('qHeroRedoBtn').hidden = true;
       $('qHeroResumeBtn').hidden = true;
     }
 
@@ -1782,16 +1779,6 @@
   $('btnStripGoQueue').onclick = () => switchMainTab('queue');
   $('qGoOrderTab').onclick = () => switchMainTab('order');
   $('qBtnEstop').onclick = triggerGlobalEstop;
-  $('qBtnPause').onclick = async () => {
-    try {
-      await queuePost('/api/queue/pause', {reason: 'manual_pause'}, '暂停失败');
-      setQueueFeedback('已暂停后续排队');
-    } catch (e) { setQueueFeedback('暂停失败：' + e.message); }
-  };
-  $('qHeroRedoBtn').onclick = () => {
-    const id = $('qHeroRedoBtn').dataset.redoId;
-    openResumeModal({mode: 'retry', orderId: id || null});
-  };
   $('qTogglePendingBatch').onclick = () => {
     qPendingBatch = !qPendingBatch;
     if (!qPendingBatch) qSelectedPending.clear();

@@ -1019,10 +1019,15 @@ class AnomalyLlmRemote:
                 "responseMimeType": "application/json",
             }
             model_l = self.model.lower()
-            if "gemini-3-flash" in model_l or "gemini-3.1-pro" in model_l or "gemini-3-pro" in model_l:
-                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
-            elif ("gemini-2.5-flash" in model_l and "lite" not in model_l) or model_l == "gemini-flash-latest":
+            if (
+                "robotics-er" in model_l
+                or any(tag in model_l for tag in ("gemini-3.8-", "gemini-3.7-", "gemini-3.6-"))
+                or ("gemini-2.5-flash" in model_l and "lite" not in model_l)
+                or model_l == "gemini-flash-latest"
+            ):
                 gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            elif "gemini-3-flash" in model_l or "gemini-3.1-pro" in model_l or "gemini-3-pro" in model_l:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
             path = f"/v1beta/models/{urllib.parse.quote(self.model, safe='')}:generateContent"
             body = self.http.post(path, {
                 "systemInstruction": {"parts": [{"text": system}]},

@@ -3414,46 +3414,52 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
             "history": [],
         }
 
-        # Gemini 原生协议 + 白名单异常校验
-        gem = AnomalyLlmRemote(
-            "https://generativelanguage.googleapis.com", 10.0,
-            api_key="test-gem-key", model="gemini-3-flash-preview", provider="gemini",
-        )
-        try:
-            self.assertEqual(gem.provider, "gemini")
-            captured: list[tuple[str, dict]] = []
+        # Gemini 原生协议：覆盖 robotics-er / 3.8-flash（thinkingBudget=0）、3-flash（MINIMAL）、3.5-lite（无 thinkingConfig）与白名单校验
+        for model_name, expected_tcfg in (
+            ("gemini-robotics-er-2-preview", {"thinkingBudget": 0}),
+            ("gemini-3.8-flash", {"thinkingBudget": 0}),
+            ("gemini-3-flash-preview", {"thinkingLevel": "MINIMAL"}),
+            ("gemini-3.5-flash-lite", None),
+        ):
+            gem = AnomalyLlmRemote(
+                "https://generativelanguage.googleapis.com", 10.0,
+                api_key="test-gem-key", model=model_name, provider="gemini",
+            )
+            try:
+                self.assertEqual(gem.provider, "gemini")
+                captured: list[tuple[str, dict]] = []
 
-            def fake_gem_post(path, body):
-                captured.append((path, body))
-                return {
+                def fake_gem_post(path, body, _cap=captured):
+                    _cap.append((path, body))
+                    return {
+                        "candidates": [{
+                            "content": {
+                                "parts": [{"text": '{"anomaly":"object_dropped","reason":"杯子倒在桌上"}'}]
+                            }
+                        }]
+                    }
+
+                gem.http.post = fake_gem_post
+                res = gem.detect_anomaly(payload)
+                self.assertEqual(res, {"anomaly": "object_dropped", "reason": "杯子倒在桌上"})
+                self.assertEqual(captured[0][0], f"/v1beta/models/{model_name}:generateContent")
+                self.assertEqual(captured[0][1]["generationConfig"]["responseMimeType"], "application/json")
+                self.assertEqual(captured[0][1]["generationConfig"].get("thinkingConfig"), expected_tcfg)
+                self.assertEqual(captured[0][1]["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/jpeg")
+
+                # 非白名单异常应被拦截并标记 error
+                gem.http.post = lambda path, body: {
                     "candidates": [{
                         "content": {
-                            "parts": [{"text": '{"anomaly":"object_dropped","reason":"杯子倒在桌上"}'}]
+                            "parts": [{"text": '{"anomaly":"invented_fault","reason":"臆造异常"}'}]
                         }
                     }]
                 }
-
-            gem.http.post = fake_gem_post
-            res = gem.detect_anomaly(payload)
-            self.assertEqual(res, {"anomaly": "object_dropped", "reason": "杯子倒在桌上"})
-            self.assertEqual(captured[0][0], "/v1beta/models/gemini-3-flash-preview:generateContent")
-            self.assertEqual(captured[0][1]["generationConfig"]["responseMimeType"], "application/json")
-            self.assertEqual(captured[0][1]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "MINIMAL"})
-            self.assertEqual(captured[0][1]["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/jpeg")
-
-            # 非白名单异常应被拦截并标记 error
-            gem.http.post = lambda path, body: {
-                "candidates": [{
-                    "content": {
-                        "parts": [{"text": '{"anomaly":"invented_fault","reason":"臆造异常"}'}]
-                    }
-                }]
-            }
-            res_bad = gem.detect_anomaly(payload)
-            self.assertEqual(res_bad["anomaly"], "none")
-            self.assertTrue(res_bad.get("error"))
-        finally:
-            gem.close()
+                res_bad = gem.detect_anomaly(payload)
+                self.assertEqual(res_bad["anomaly"], "none")
+                self.assertTrue(res_bad.get("error"))
+            finally:
+                gem.close()
 
     def test_channel2_confirmed_drop_stops_channel1_triggers_nav_estop_and_pauses_queue(self) -> None:
         from starbucks_agent.clients import _Counting

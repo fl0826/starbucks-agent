@@ -40,7 +40,13 @@ services:
     # 真实密钥仅填写在本地与工作站（git assume-unchanged），切勿提交到仓库。
     provider: gemini
     url: https://generativelanguage.googleapis.com
-    model: gemini-3-flash-preview
+    # 默认首选：Google 具身机器人专用多模态模型（实测 ~1.2s 全家最快，最懂空间与物理摔倒）
+    model: gemini-robotics-er-2-preview
+    # 备选模型（想测哪款直接注释上方 model、取消下面对应行注释即可，已自动适配关思考参数）：
+    # model: gemini-3.5-flash-lite    # ~1.5s，极稳正式版，响应波动最小，性价比高
+    # model: gemini-3-flash-preview   # ~1.5-2.9s，3.0 通用多模态 Flash
+    # model: gemini-3.8-flash         # ~2.3-2.9s，3.x 最新一代强推理 Flash
+    # model: gemini-4-hydrogen        # ~2.9-3.6s，Gemini 4 轻量档（推理最强但稍慢）
     api_key: ""
     timeout_s: 15.0
 

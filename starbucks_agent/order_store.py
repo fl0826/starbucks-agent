@@ -623,6 +623,18 @@ class SQLiteOrderStore:
                     "DELETE FROM orders WHERE status IN ('completed', 'failed', 'cancelled')"
                 )
                 deleted = cur.rowcount
+                # 队列完全空闲（无制作中、无待制作单）时自动归零当日单号并解除空队列暂停态，下次下单从 #1 开始。
+                active_cnt = int(
+                    self._conn.execute(
+                        "SELECT COUNT(*) FROM orders WHERE status IN ('making', 'pending')"
+                    ).fetchone()[0]
+                )
+                if active_cnt == 0:
+                    self._conn.execute(
+                        "UPDATE queue_state SET last_day_key = '', last_seq_no = 0, "
+                        "paused = 0, pause_reason = '', updated_at = ? WHERE id = 1",
+                        (time.time(),),
+                    )
             elif status_filter:
                 clean_st = str(status_filter).strip().lower()
                 if clean_st not in TERMINAL_STATUSES:

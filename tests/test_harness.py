@@ -2726,13 +2726,26 @@ class TestOrderQueue(unittest.TestCase):
                 self.assertEqual(len(snap4["pending"]), 2)
                 self.assertTrue(all(h["status"] == "cancelled" for h in snap4["history"]))
 
-                # 勾选单条删除 + 一键清空剩余历史。
+                # 勾选单条删除 + 一键清空剩余历史（尚有 pending，不重置单号）。
                 del_one, _ = store.clear_history([ids[1]])
                 self.assertEqual(del_one, 1)
                 del_rest, snap5 = store.clear_history(clear_all=True)
                 self.assertEqual(del_rest, 2)
                 self.assertEqual(snap5["history"], [])
                 self.assertEqual(len(snap5["pending"]), 2)
+                keep_seq = store.enqueue_many([{"order": "中杯热美式-续号", "drink_id": "americano"}])[0]
+                self.assertGreater(keep_seq["seq_no"], 6)
+
+                # 清空全部排队单并模拟暂停后，在完全空闲态点「清空全部历史」→ 单号自动归零从 #1 开始并解除空暂停。
+                store.cancel_pending(clear_all=True)
+                store.set_paused(True, reason="order_failed")
+                del_idle, snap6 = store.clear_history(clear_all=True)
+                self.assertEqual(del_idle, 3)
+                self.assertFalse(snap6["paused"])
+                self.assertEqual(snap6["history"], [])
+                fresh_first = store.enqueue_many([{"order": "中杯热美式-新第一单", "drink_id": "americano"}])[0]
+                self.assertEqual(fresh_first["seq_no"], 1)
+                self.assertEqual(fresh_first["display_no"], "#1")
             finally:
                 store.close()
 

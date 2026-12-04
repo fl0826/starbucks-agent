@@ -1843,12 +1843,17 @@
     } catch (e) { setQueueFeedback('清空失败：' + e.message); }
   };
   $('qClearAllHistory').onclick = async () => {
-    if (!confirm('确定清空全部历史记录？')) return;
+    const idleNow = Number(queueSnap?.total_active || 0) === 0;
+    const msg = idleNow
+      ? '确定清空全部历史记录？（当前队列空闲，将同时把订单号重置回 #1）'
+      : '确定清空全部历史记录？（当前仍有排队/制作中订单，单号保持继续递增）';
+    if (!confirm(msg)) return;
     try {
       const data = await queuePost('/api/queue/clear_history', {clear_all: true}, '清空失败');
       qSelectedHistory.clear();
       qHistoryBatch = false;
-      setQueueFeedback(`已清空 ${data.deleted} 条历史`);
+      const resetNote = Number(data.queue?.total_active || 0) === 0 ? '，单号已重置从 #1 开始' : '';
+      setQueueFeedback(`已清空 ${data.deleted} 条历史${resetNote}`);
     } catch (e) { setQueueFeedback('清空失败：' + e.message); }
   };
 

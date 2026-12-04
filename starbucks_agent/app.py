@@ -439,8 +439,12 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(url.query)
             order_id = qs.get("order_id", [None])[0]
             mode = qs.get("mode", [None])[0]
+            raw_step = qs.get("start_step_index", [None])[0]
             try:
-                preview = self.get_queue_manager().resume_preview(order_id=order_id, mode=mode)
+                step_idx = int(raw_step) if raw_step not in (None, "") else None
+                preview = self.get_queue_manager().resume_preview(
+                    order_id=order_id, mode=mode, start_step_index=step_idx,
+                )
             except KeyError as exc:
                 self._json(404, {"ok": False, "error": str(exc.args[0] if exc.args else exc)})
                 return
@@ -741,7 +745,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/queue/resume":
                 oid = str(body.get("order_id") or "").strip() or None
                 mode = str(body.get("mode") or "").strip() or None
-                snap = qm.resume(order_id=oid, mode=mode)
+                raw_step = body.get("start_step_index")
+                step_idx = int(raw_step) if raw_step not in (None, "") else None
+                snap = qm.resume(order_id=oid, mode=mode, start_step_index=step_idx)
                 self._json(200, {"ok": True, "queue": snap})
                 return
             self._json(404, {"ok": False, "error": "not_found"})

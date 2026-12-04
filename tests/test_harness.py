@@ -3243,9 +3243,26 @@ class TestOrderQueue(unittest.TestCase):
                     self.assertFalse(prev2["failed_order"]["can_continue"])
                     self.assertEqual(prev2["target_order"]["order_id"], ord2_id)
 
+                    # 人工点击弹窗里的指定步骤芯片（如机器人在制冰机，直接跳过前 3 步，从第 4 步「导航至原点」开始）也能精确预览并执行。
+                    robot_state["station"] = "制冰机"
+                    robot_state["pose"] = [0.0, -0.3, 0.0]
+                    _, prev2_jump = req(
+                        f"/api/queue/resume_preview?order_id={ord2_id}&mode=continue&start_step_index=3"
+                    )
+                    self.assertEqual(prev2_jump["mode"], "continue")
+                    self.assertEqual(prev2_jump["start_step_index"], 3)
+                    self.assertEqual(prev2_jump["first_station"], "原点")
+                    self.assertTrue(prev2_jump["needs_return_nav"])
+                    self.assertEqual([s["already_passed"] for s in prev2_jump["plan_steps"]], [True, True, True, False])
+
                     scenario["phase"] = "normal"
                     vla_calls.clear()
-                    _, _ = req("/api/queue/resume", method="POST", body={"mode": "retry", "order_id": ord2_id})
+                    nav_calls.clear()
+                    _, _ = req(
+                        "/api/queue/resume",
+                        method="POST",
+                        body={"mode": "continue", "order_id": ord2_id, "start_step_index": 3},
+                    )
 
                     def _wait_ord2_done():
                         s = req("/api/status")[1]["queue"]
@@ -3255,11 +3272,13 @@ class TestOrderQueue(unittest.TestCase):
                     after_retry_status = req(f"/api/status?known_result={failed_run_id_2}")[1]
                     self.assertNotEqual(after_retry_status["run_id"], failed_run_id_2)
                     self.assertTrue(after_retry_status["result"]["ok"])
-                    self.assertEqual(vla_calls, ["prepare_cup"])
+                    self.assertEqual(vla_calls, [])  # 人工跳过 prepare_cup，未发 VLA
+                    self.assertEqual(nav_calls, [("navigate_to", "原点")])
                     self.assertEqual(done2["counts"]["failed"], 0)  # 原地恢复，未残留失败单，也未创建 #3
                     self.assertEqual(len(done2["history"]), 2)
                     self.assertEqual(done2["history"][0]["order_id"], ord2_id)
                     self.assertEqual(done2["history"][0]["seq_no"], 2)
+                    self.assertEqual(done2["history"][0]["summary"]["resumed_from_step"], 3)
 
                     # 场景 3：「再来一单」(to_top=False) 应追加到队尾而非插到第 1 位。
                     req("/api/queue/pause", method="POST", body={"reason": "manual_pause"})

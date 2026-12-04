@@ -337,15 +337,26 @@
     .q-hist-sub{font-size:12px;color:var(--muted);margin-top:3px}
     .q-hist-detail{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
     select.q-select{width:100%;min-height:40px;padding:8px 12px;border-radius:10px;border:1px solid var(--line2);background:var(--surface);color:var(--ink);font:inherit;font-weight:650}
-    .rm-modes{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-    .rm-mode-btn{flex:1;min-width:130px;padding:9px 12px;border-radius:11px;border:1.5px solid var(--line2);background:var(--surface);color:var(--ink2);font-size:12.5px;font-weight:750;text-align:center;transition:.14s}
-    .rm-mode-btn:hover{border-color:var(--brand);color:var(--brand)}
-    .rm-mode-btn[aria-pressed=true]{background:var(--brand-soft);border-color:var(--brand);color:var(--brand);box-shadow:0 3px 10px rgba(11,122,92,.14)}
-    .rm-fixed-order{padding:9px 12px;border-radius:10px;background:var(--soft);border:1px solid var(--line);font-size:13.5px;font-weight:750;color:var(--ink)}
-    .rm-steps{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0 12px}
-    .rm-step-pill{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:8px;background:var(--soft);border:1px solid var(--line);font-size:11.5px;font-weight:700;color:var(--ink2)}
-    .rm-step-pill.passed{background:var(--ok-soft);border-color:var(--brand-line);color:var(--ok)}
-    .rm-step-pill.current{background:var(--blue-soft);border-color:var(--blue-line);color:var(--blue2)}
+    .rm-loc-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;border:1px solid var(--line2);background:var(--soft);color:var(--ink2);font-size:12px;font-weight:700;transition:.14s;white-space:nowrap}
+    .rm-loc-pill:hover{border-color:var(--blue);color:var(--blue)}
+    .rm-loc-pill.ok{background:var(--ok-soft);border-color:var(--brand-line);color:var(--ok)}
+    .rm-loc-pill.warn{background:var(--amber-soft);border-color:var(--amber-line);color:var(--warn-ink)}
+    .rm-loc-pill.fail{background:var(--red-soft);border-color:var(--red-line);color:var(--red2)}
+    .rm-seg{display:inline-flex;width:100%;padding:3px;border-radius:12px;background:var(--soft);border:1px solid var(--line);gap:3px;margin-top:14px}
+    .rm-seg button{flex:1;border:0;border-radius:9px;background:transparent;color:var(--muted);padding:7px 12px;font-size:13px;font-weight:750;transition:.14s}
+    .rm-seg button:hover{color:var(--ink)}
+    .rm-seg button[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 2px 8px rgba(15,23,42,.12)}
+    .rm-order-head{display:flex;align-items:center;gap:10px;margin-top:14px}
+    .rm-ord-no{display:inline-flex;align-items:center;justify-content:center;padding:3px 9px;border-radius:8px;background:var(--brand-soft);border:1px solid var(--brand-line);color:var(--brand);font-size:13px;font-weight:800;flex:none}
+    .rm-ord-name{font-size:16px;font-weight:800;color:var(--ink);line-height:1.35}
+    .rm-steps-lbl{font-size:12px;font-weight:700;color:var(--muted);margin-top:16px}
+    .rm-steps{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .rm-step-btn{display:inline-flex;align-items:center;gap:5px;padding:7px 12px;border-radius:10px;border:1.5px solid var(--line2);background:var(--surface);color:var(--ink2);font-size:12.5px;font-weight:700;transition:.14s}
+    .rm-step-btn:hover{border-color:var(--brand);color:var(--brand);transform:translateY(-1px)}
+    .rm-step-btn.is-skipped{background:var(--soft);border-color:var(--line);color:var(--muted);opacity:.78}
+    .rm-step-btn.is-skipped:hover{opacity:1;border-color:var(--brand);color:var(--brand)}
+    .rm-step-btn.is-start{background:var(--brand-soft);border-color:var(--brand);color:var(--brand);box-shadow:0 3px 10px rgba(11,122,92,.18)}
+    .rm-alert{margin-top:14px;padding:9px 12px;border-radius:10px;background:var(--amber-soft);border:1px solid var(--amber-line);color:var(--warn-ink);font-size:12.5px;font-weight:650;line-height:1.45}
 
     @media(max-width:1060px){.order-grid,.nav-grid{grid-template-columns:1fr}.canvas-stage{height:420px}}
     @media(max-width:680px){.canvas-hint{display:none}}
@@ -845,37 +856,29 @@
     </div>
   </div>
 
-  <!-- Agent 继续制作前定位与首步点位核查弹窗 -->
+  <!-- 极简继续制作弹窗（每项控件均可交互，无冗余信息） -->
   <div class="modal-mask" id="resumeModalMask" hidden role="dialog" aria-modal="true" aria-labelledby="rmTitle">
-    <div class="modal-box" style="width:min(540px,100%)">
-      <div class="row-between">
-        <h3 id="rmTitle">Agent 续作前定位与订单核查</h3>
-        <button type="button" class="btn sm soft-blue" id="rmRefresh">刷新实时定位</button>
+    <div class="modal-box" style="width:min(460px,100%)">
+      <div class="row-between" style="gap:10px">
+        <h3 id="rmTitle" style="margin:0;font-size:17px">继续制作</h3>
+        <button type="button" class="rm-loc-pill num" id="rmRefresh" hidden title="点击刷新机器人实时定位">📍 读取中…</button>
       </div>
-      <div id="rmLoading" class="muted" style="margin:12px 0">正在向 Agent 读取机器人实时坐标与待制作队列…</div>
+      <div id="rmLoading" class="muted" style="margin:16px 0 6px">正在读取状态…</div>
       <div id="rmBody" hidden>
         <div id="rmModeWrap" hidden>
-          <div class="muted" style="margin-top:8px;font-weight:700">选择恢复方式（均由 Agent 先查实时定位再执行）</div>
-          <div class="rm-modes" id="rmModeSeg" role="group" aria-label="恢复方式"></div>
+          <div class="rm-seg" id="rmModeSeg" role="tablist" aria-label="恢复对象"></div>
         </div>
-        <div style="margin-top:10px">
-          <div class="muted" id="rmOrderLbl" style="margin-bottom:5px;font-weight:700">1. 目标订单</div>
-          <div class="rm-fixed-order" id="rmFixedOrder" hidden></div>
-          <select id="rmOrderSelect" class="q-select"></select>
-        </div>
-        <div class="modal-meta" style="margin-top:12px">
-          <div class="modal-stat"><small>2. 机器人当前实测位置（8002）</small><strong class="num" id="rmRobotPose">—</strong></div>
-          <div class="modal-stat"><small>3. 目标工位与回位判断</small><strong class="num" id="rmTargetStation">—</strong></div>
-        </div>
-        <div>
-          <div class="muted" style="font-weight:700">4. 将严格执行的 YAML 制作步骤</div>
+        <div class="rm-order-head" id="rmOrderHead"></div>
+        <select id="rmOrderSelect" class="q-select" hidden style="margin-top:14px" aria-label="选择待制作订单"></select>
+        <div id="rmStepsWrap" hidden>
+          <div class="rm-steps-lbl">从哪步开始</div>
           <div class="rm-steps" id="rmSteps"></div>
         </div>
-        <div class="warn-mini" id="rmWarnings" style="margin-top:0"></div>
+        <div class="rm-alert" id="rmWarnings" hidden></div>
       </div>
-      <div class="row" style="margin-top:16px;justify-content:flex-end;gap:10px">
+      <div class="row" style="margin-top:20px;justify-content:flex-end;gap:10px">
         <button type="button" class="btn" id="rmCancel">取消</button>
-        <button type="button" class="btn primary" id="rmConfirm" disabled>确认并由 Agent 继续制作 →</button>
+        <button type="button" class="btn primary" id="rmConfirm" disabled>开始制作 →</button>
       </div>
     </div>
   </div>
@@ -962,7 +965,7 @@
   let qSubView = 'live', qPendingBatch = false, qHistoryBatch = false;
   let qHistoryFilter = 'all', qDraggingId = null, qDragInsertAfter = false;
   const qSelectedPending = new Set(), qSelectedHistory = new Set(), qExpandedHistory = new Set();
-  let resumeSelectedId = null, resumeSelectedMode = null, qFeedbackTimer = null;
+  let resumeSelectedId = null, resumeSelectedMode = null, resumeStartStepIdx = null, qFeedbackTimer = null;
   let qaDrink = null, qaOpts = {size:'', serving:'', sweetness:''};
 
   function formatError(raw) {
@@ -1927,138 +1930,162 @@
     } finally { $('qaSubmit').disabled = false; }
   };
 
-  // Agent 续作前定位核查弹窗（支持：继续本单 / 重做本单 / 跳过做下一单）
+  // 极简继续制作弹窗（可点定位刷新 / 可点起始步 / 按需显隐切换）
   function closeResumeModal() {
     $('resumeModalMask').hidden = true;
     resumeSelectedId = null;
     resumeSelectedMode = null;
+    resumeStartStepIdx = null;
   }
-  async function loadResumePreview(orderId=null, mode=null) {
+  function paintResumePosePill(data) {
+    const btn = $('rmRefresh');
+    const robot = data?.robot;
+    if (!robot || !robot.navigation_enabled) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    const poseHint = Array.isArray(robot.pose) && robot.pose.length >= 3
+      ? `X ${Number(robot.pose[0]).toFixed(2)}, Y ${Number(robot.pose[1]).toFixed(2)}, ${(Number(robot.pose[2]) * 180 / Math.PI).toFixed(0)}°（点击刷新）`
+      : '点击刷新定位';
+    btn.title = poseHint;
+    if (!robot.nav_online) {
+      btn.className = 'rm-loc-pill fail num';
+      btn.textContent = '⚠ 导航离线 ↻';
+    } else if (data.needs_return_nav && data.first_station) {
+      btn.className = 'rm-loc-pill warn num';
+      btn.textContent = `📍 ${robot.station || '未落点'} → 回${data.first_station} ↻`;
+    } else {
+      btn.className = 'rm-loc-pill ok num';
+      btn.textContent = `📍 ${robot.station || '已就绪'} ↻`;
+    }
+  }
+  async function loadResumePreview(orderId=null, mode=null, startStepIndex=null) {
     $('rmLoading').hidden = false;
-    $('rmLoading').textContent = '正在由 Agent 读取机器人实时定位与 YAML 步骤…';
+    $('rmLoading').textContent = '正在读取状态…';
     $('rmBody').hidden = true;
     $('rmConfirm').disabled = true;
     try {
       const params = new URLSearchParams();
       if (orderId) params.set('order_id', orderId);
       if (mode) params.set('mode', mode);
+      if (startStepIndex !== null && startStepIndex !== undefined) params.set('start_step_index', String(startStepIndex));
       const q = params.toString() ? '?' + params.toString() : '';
-      const {res, data, error} = await fetchJson('/api/queue/resume_preview' + q, {cache:'no-store', signal:AbortSignal.timeout(5000)}, '读取续作核查信息失败');
+      const {res, data, error} = await fetchJson('/api/queue/resume_preview' + q, {cache:'no-store', signal:AbortSignal.timeout(5000)}, '读取状态失败');
       if (!res.ok) throw new Error(error);
       $('rmLoading').hidden = true;
       $('rmBody').hidden = false;
 
-      const modes = data.available_modes || [];
-      resumeSelectedMode = data.mode || 'next';
+      paintResumePosePill(data);
       const fInfo = data.failed_order;
-      const modeLabels = {
-        continue: fInfo ? `▶ 继续本单（从第 ${fInfo.resume_step_index + 1} 步）` : '▶ 继续本单',
-        retry: fInfo ? `↻ 重做本单（${fInfo.display_no} 重来）` : '↻ 重做本单',
-        next: '⏭ 跳过，做下一单',
-      };
-      if (modes.length > 0) {
+      const cands = data.candidates || [];
+      resumeSelectedMode = data.mode || 'next';
+      resumeStartStepIdx = (resumeSelectedMode === 'continue' || resumeSelectedMode === 'retry')
+        ? Number(data.start_step_index || 0)
+        : null;
+
+      // 仅在既有中断单又有待制作单时显示 2 栏切换；单选项不渲染无意义按钮。
+      const isFailedTab = resumeSelectedMode === 'continue' || resumeSelectedMode === 'retry';
+      if (fInfo && cands.length > 0) {
         $('rmModeWrap').hidden = false;
-        $('rmModeSeg').innerHTML = modes.map(m =>
-          `<button type="button" class="rm-mode-btn" data-rmmode="${esc(m)}" aria-pressed="${String(m === resumeSelectedMode)}">${esc(modeLabels[m] || m)}</button>`
-        ).join('');
-        $('rmModeSeg').querySelectorAll('[data-rmmode]').forEach(btn => btn.onclick = () => {
-          const nextMode = btn.dataset.rmmode;
-          const nextOid = (nextMode === 'continue' || nextMode === 'retry') ? (fInfo?.order_id || null) : null;
-          loadResumePreview(nextOid, nextMode);
+        $('rmModeSeg').innerHTML =
+          `<button type="button" data-rmtab="failed" aria-pressed="${String(isFailedTab)}">本单 ${esc(fInfo.display_no)}</button>` +
+          `<button type="button" data-rmtab="next" aria-pressed="${String(!isFailedTab)}">跳过，做下一单</button>`;
+        $('rmModeSeg').querySelectorAll('[data-rmtab]').forEach(btn => btn.onclick = () => {
+          if (btn.dataset.rmtab === 'failed') {
+            loadResumePreview(fInfo.order_id, fInfo.can_continue ? 'continue' : 'retry', null);
+          } else {
+            loadResumePreview(cands[0]?.order_id || null, 'next', null);
+          }
         });
       } else {
         $('rmModeWrap').hidden = true;
       }
 
-      const cands = data.candidates || [];
       if (!data.has_target) {
-        $('rmOrderLbl').textContent = '1. 目标订单';
-        $('rmFixedOrder').hidden = true;
-        $('rmOrderSelect').hidden = false;
-        $('rmOrderSelect').innerHTML = '<option value="">当前没有待制作订单</option>';
-        $('rmOrderSelect').disabled = true;
         resumeSelectedId = null;
         resumeSelectedMode = 'unpause';
-        $('rmRobotPose').textContent = formatRobotSummary(data.robot);
-        $('rmTargetStation').textContent = '无待制作订单';
-        $('rmSteps').innerHTML = '<span class="muted">当前队列为空，解除暂停后新下单将自动开始制作。</span>';
-        $('rmWarnings').textContent = (data.warnings || []).join('；') || '点击下方按钮仅解除暂停等待新单。';
-        $('rmConfirm').textContent = '仅解除暂停（等待新单）';
+        resumeStartStepIdx = null;
+        $('rmOrderHead').hidden = false;
+        $('rmOrderHead').innerHTML = '<span class="muted">当前没有待制作订单</span>';
+        $('rmOrderSelect').hidden = true;
+        $('rmStepsWrap').hidden = true;
+        $('rmWarnings').hidden = true;
+        $('rmConfirm').textContent = '解除暂停';
         $('rmConfirm').disabled = false;
         return;
       }
 
-      resumeSelectedId = data.target_order.order_id;
-      if (resumeSelectedMode === 'continue' || resumeSelectedMode === 'retry') {
-        $('rmOrderLbl').textContent = resumeSelectedMode === 'continue'
-          ? '1. 续作原订单（保留已通过步骤，沿用原单号）'
-          : '1. 重做原订单（从第 1 步重来，沿用原单号不新增重复单）';
-        $('rmFixedOrder').textContent = `${data.target_order.display_no} · ${data.target_order.order}`;
-        $('rmFixedOrder').hidden = false;
-        $('rmOrderSelect').hidden = true;
-      } else {
-        $('rmOrderLbl').textContent = '1. 选择接下来要执行的待制作订单';
-        $('rmFixedOrder').hidden = true;
+      const ord = data.target_order;
+      resumeSelectedId = ord.order_id;
+      if (!isFailedTab && cands.length > 1) {
+        $('rmOrderHead').hidden = true;
         $('rmOrderSelect').hidden = false;
-        $('rmOrderSelect').disabled = false;
         $('rmOrderSelect').innerHTML = cands.map(c =>
           `<option value="${esc(c.order_id)}"${c.order_id === resumeSelectedId ? ' selected' : ''}>${esc(c.display_no)} · ${esc(c.order)}</option>`
         ).join('');
-      }
-
-      $('rmRobotPose').textContent = formatRobotSummary(data.robot);
-      if (!data.robot?.navigation_enabled) {
-        $('rmTargetStation').textContent = '单桌模式（无需底盘移动）';
-      } else if (!data.first_station) {
-        $('rmTargetStation').textContent = '原地执行（未绑定导航点位）';
-      } else if (data.needs_return_nav) {
-        const dist = data.distance_m != null ? ` · 偏离 ${Number(data.distance_m).toFixed(2)}m` : '';
-        $('rmTargetStation').textContent = `${data.first_station}（需先导航前往${dist}）`;
       } else {
-        $('rmTargetStation').textContent = `${data.first_station}（已在点位，直接执行）`;
+        $('rmOrderSelect').hidden = true;
+        $('rmOrderHead').hidden = false;
+        $('rmOrderHead').innerHTML = `<span class="rm-ord-no num">${esc(ord.display_no)}</span><span class="rm-ord-name">${esc(ord.order)}</span>`;
       }
 
-      const startIdx = Number(data.start_step_index || 0);
-      $('rmSteps').innerHTML = (data.plan_steps || []).map((s, idx) => {
-        const cls = s.already_passed ? ' passed' : (idx === startIdx ? ' current' : '');
-        const prefix = s.already_passed ? '✓ ' : `${idx + 1}. `;
-        const stTag = s.station && s.id !== 'navigate_to' ? ` (${s.station})` : '';
-        return (idx ? '<span style="color:var(--muted)">→</span>' : '') +
-          `<span class="rm-step-pill${cls}">${esc(prefix + stepName(s.id, s.station) + stTag)}</span>`;
-      }).join('');
+      const physicalSteps = (data.plan_steps || []).filter(s => s.id !== 'accept_order');
+      let chosenStepLabel = '';
+      if (isFailedTab && physicalSteps.length > 0) {
+        $('rmStepsWrap').hidden = false;
+        const firstPhysIdx = Number(physicalSteps[0].index ?? 0);
+        const startIdx = Number(data.start_step_index || 0);
+        const activeChipIdx = startIdx <= firstPhysIdx ? firstPhysIdx : startIdx;
+        $('rmSteps').innerHTML = physicalSteps.map(s => {
+          const idx = Number(s.index ?? 0);
+          const isSkipped = idx < activeChipIdx;
+          const isStart = idx === activeChipIdx;
+          const stTag = (s.navigable_station && s.station && s.id !== 'navigate_to') ? ` · ${s.station}` : '';
+          const label = stepName(s.id, s.station) + stTag;
+          if (isStart) chosenStepLabel = label;
+          const cls = isStart ? ' is-start' : (isSkipped ? ' is-skipped' : '');
+          const prefix = isStart ? '▶ ' : (isSkipped ? '✓ ' : '');
+          return `<button type="button" class="rm-step-btn${cls}" data-stepidx="${idx}" aria-pressed="${String(isStart)}">${esc(prefix + label)}</button>`;
+        }).join('');
+        $('rmSteps').querySelectorAll('[data-stepidx]').forEach(btn => btn.onclick = () => {
+          const clickedIdx = Number(btn.dataset.stepidx);
+          const targetIdx = clickedIdx <= firstPhysIdx ? 0 : clickedIdx;
+          const nextMode = targetIdx === 0 ? 'retry' : 'continue';
+          loadResumePreview(ord.order_id, nextMode, targetIdx);
+        });
+      } else {
+        $('rmStepsWrap').hidden = true;
+      }
 
-      const warns = [...(data.warnings || []), '请确认桌面与机械臂状态安全、底盘沿途净空；启动后按空格可随时急停。'];
-      $('rmWarnings').textContent = warns.join(' ');
-      if (resumeSelectedMode === 'continue') {
-        $('rmConfirm').textContent = `确认从第 ${startIdx + 1} 步继续 ${data.target_order.display_no} →`;
+      const warns = data.warnings || [];
+      if (warns.length > 0) {
+        $('rmWarnings').hidden = false;
+        $('rmWarnings').textContent = '⚠ ' + warns.join('；');
+      } else {
+        $('rmWarnings').hidden = true;
+      }
+
+      if (resumeSelectedMode === 'continue' && chosenStepLabel) {
+        $('rmConfirm').textContent = `从「${chosenStepLabel}」继续 ${ord.display_no} →`;
       } else if (resumeSelectedMode === 'retry') {
         $('rmConfirm').textContent = data.needs_return_nav
-          ? `确认回「${data.first_station}」重做 ${data.target_order.display_no} →`
-          : `确认从头重做 ${data.target_order.display_no} →`;
+          ? `回「${data.first_station}」重做 ${ord.display_no} →`
+          : `从头重做 ${ord.display_no} →`;
       } else {
         $('rmConfirm').textContent = data.needs_return_nav
-          ? `确认回「${data.first_station}」并制作 ${data.target_order.display_no} →`
-          : `确认制作 ${data.target_order.display_no} →`;
+          ? `回「${data.first_station}」制作 ${ord.display_no} →`
+          : `开始制作 ${ord.display_no} →`;
       }
       $('rmConfirm').disabled = false;
     } catch (e) {
       $('rmLoading').hidden = false;
-      $('rmLoading').textContent = '核查失败：' + e.message;
+      $('rmLoading').textContent = '读取失败：' + e.message;
       $('rmBody').hidden = true;
       $('rmConfirm').disabled = true;
     }
   }
-  function formatRobotSummary(robot) {
-    if (!robot) return '未知';
-    if (!robot.navigation_enabled) return '单桌模式（导航未启用）';
-    if (!robot.nav_online) return `8002 离线（${robot.error || '不可达'}）`;
-    const p = Array.isArray(robot.pose) && robot.pose.length >= 3
-      ? `X ${Number(robot.pose[0]).toFixed(2)}, Y ${Number(robot.pose[1]).toFixed(2)}, ${(Number(robot.pose[2]) * 180 / Math.PI).toFixed(0)}°`
-      : '暂无坐标';
-    return `${robot.station || '未落点'} · ${p}`;
-  }
   async function handleResumeAction(opts={}) {
-    // 若误触了软「暂停」但当前杯仍在制作中，直接一键解除暂停，不弹中断核查窗。
     if (!opts.mode && queueSnap?.active && queueSnap?.paused) {
       try {
         await queuePost('/api/queue/resume', {mode: 'unpause'}, '恢复排队失败');
@@ -2071,30 +2098,34 @@
   }
   function openResumeModal(opts={}) {
     $('resumeModalMask').hidden = false;
-    loadResumePreview(opts.orderId || null, opts.mode || null);
+    loadResumePreview(opts.orderId || null, opts.mode || null, opts.startStepIndex ?? null);
   }
   $('btnStripResume').onclick = $('qBtnResume').onclick = $('qHeroResumeBtn').onclick = () => handleResumeAction();
   $('rmCancel').onclick = closeResumeModal;
   $('resumeModalMask').onclick = e => { if (e.target === $('resumeModalMask')) closeResumeModal(); };
-  $('rmRefresh').onclick = () => loadResumePreview(resumeSelectedId, resumeSelectedMode);
-  $('rmOrderSelect').onchange = () => loadResumePreview($('rmOrderSelect').value || null, 'next');
+  $('rmRefresh').onclick = () => loadResumePreview(resumeSelectedId, resumeSelectedMode, resumeStartStepIdx);
+  $('rmOrderSelect').onchange = () => loadResumePreview($('rmOrderSelect').value || null, 'next', null);
   $('rmConfirm').onclick = async () => {
     $('rmConfirm').disabled = true;
     try {
       const payload = {mode: resumeSelectedMode || 'next'};
       if (resumeSelectedId && payload.mode !== 'unpause') payload.order_id = resumeSelectedId;
+      if ((payload.mode === 'continue' || payload.mode === 'retry') && resumeStartStepIdx !== null) {
+        payload.start_step_index = resumeStartStepIdx;
+      }
       await queuePost('/api/queue/resume', payload, '恢复制作失败');
       closeResumeModal();
       setQueueSubView('live');
       const doneMsg = payload.mode === 'continue'
-        ? '已由 Agent 从中断步继续制作本单'
+        ? '已从指定步骤继续本单'
         : payload.mode === 'retry'
-          ? '已由 Agent 原单从头重做'
-          : '已由 Agent 接管继续制作';
+          ? '已沿用原单号从头重做'
+          : '已恢复继续制作';
       setQueueFeedback(doneMsg);
       await refreshRunState();
     } catch (e) {
-      $('rmWarnings').textContent = '恢复失败：' + e.message;
+      $('rmWarnings').hidden = false;
+      $('rmWarnings').textContent = '⚠ 恢复失败：' + e.message;
       $('rmConfirm').disabled = false;
     }
   };

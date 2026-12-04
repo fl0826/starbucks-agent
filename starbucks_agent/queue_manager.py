@@ -317,8 +317,9 @@ class OrderQueueManager:
         order_id: str | None = None,
         *,
         mode: str | None = None,
+        start_step_index: int | None = None,
     ) -> dict[str, Any]:
-        """继续制作前的 Agent 介入核查：支持「继续本单 / 重做本单 / 跳过做下一单」三模式预览。"""
+        """继续制作前的 Agent 介入核查：支持「继续本单 / 重做本单 / 跳过做下一单」与自定义起始步预览。"""
         cfg = self._config_loader()
         snap = self.store.snapshot()
         pending = snap["pending"]
@@ -381,10 +382,16 @@ class OrderQueueManager:
         else:
             selected_mode = "unpause"
 
-        if selected_mode == "continue" and not failed_can_continue:
-            selected_mode = "retry" if failed_info is not None else ("next" if pending else "unpause")
-        if selected_mode == "retry" and failed_info is None:
+        explicit_step: int | None = None
+        if start_step_index is not None:
+            explicit_step = int(start_step_index)
+            if explicit_step < 0:
+                raise ValueError("起始步骤索引不能为负数")
+
+        if selected_mode in {"continue", "retry"} and failed_info is None:
             selected_mode = "next" if pending else "unpause"
+        elif selected_mode == "continue" and explicit_step is None and not failed_can_continue:
+            selected_mode = "retry"
 
         candidates = [
             {
@@ -397,10 +404,16 @@ class OrderQueueManager:
         ]
 
         target: dict[str, Any] | None = None
-        start_step_index = 0
+        chosen_start_index = 0
         if selected_mode in {"continue", "retry"}:
             target = failed_order
-            start_step_index = failed_passed_count if selected_mode == "continue" else 0
+            if explicit_step is not None:
+                if failed_plan and explicit_step >= len(failed_plan):
+                    raise ValueError(f"起始步骤索引超出范围: {explicit_step}")
+                chosen_start_index = explicit_step
+                selected_mode = "continue" if chosen_start_index > 0 else "retry"
+            else:
+                chosen_start_index = failed_passed_count if selected_mode == "continue" else 0
         elif selected_mode == "next":
             if clean_oid and any(item["order_id"] == clean_oid for item in pending):
                 target = next(item for item in pending if item["order_id"] == clean_oid)
@@ -428,7 +441,7 @@ class OrderQueueManager:
                 "needs_return_nav": False,
                 "distance_m": None,
                 "yaw_diff_deg": None,
-                "warnings": ["当前没有待制作订单；点击下方按钮将解除暂停等待新单。"],
+                "warnings": [],
             }
 
         if target is failed_order and failed_plan:
@@ -436,7 +449,7 @@ class OrderQueueManager:
         else:
             recipe = resolve_recipe(target["order"], None, cfg.recipes, cfg.drinks) or {}
             plan_steps = [dict(s) for s in (recipe.get("plan_steps") or [])]
-        remaining_steps = plan_steps[start_step_index:]
+        remaining_steps = plan_steps[chosen_start_index:]
         first_station = ""
         for step in remaining_steps:
             st = str(step.get("station") or "").strip()
@@ -462,20 +475,16 @@ class OrderQueueManager:
                 needs_return_nav = True
 
         warnings: list[str] = []
-        if selected_mode == "continue" and start_step_index > 0:
-            warnings.append(f"将沿用原单号 {target['display_no']}，跳过已完成的第 1–{start_step_index} 步，从第 {start_step_index + 1} 步继续执行。")
-        elif selected_mode == "retry":
-            warnings.append(f"将沿用原单号 {target['display_no']} 从第 1 步完整重做（不产生重复新单号）。")
         if cfg.navigation_enabled and first_station:
             if not robot["nav_online"]:
-                warnings.append(f"导航服务 8002 当前离线或异常（{robot['error'] or 'unreachable'}），启动后回位会失败。")
+                warnings.append(f"导航服务离线（{robot['error'] or 'unreachable'}）")
             elif robot["nav_state"] not in {"idle", "ready"}:
-                warnings.append(f"导航服务当前状态为 {robot['nav_state']}，请确认底盘已完全停止。")
+                warnings.append(f"底盘当前状态为 {robot['nav_state']}，请确认已停稳")
             if cfg.impl_for("nav") == "remote" and not robot["origin_calibrated"]:
-                warnings.append("当前未标定软原点（使用底盘默认硬件原点），请确认现场坐标基准一致。")
+                warnings.append("未标定软原点，将使用底盘默认原点")
             if needs_return_nav:
-                dist_hint = f"（当前偏离约 {distance_m:.2f}m）" if distance_m is not None else ""
-                warnings.append(f"机器人当前不在「{first_station}」{dist_hint}，确认后 Agent 将先经安全门禁导航前往「{first_station}」，再严格按 YAML 执行。")
+                dist_hint = f"（偏离 {distance_m:.2f}m）" if distance_m is not None else ""
+                warnings.append(f"当前不在「{first_station}」{dist_hint}，确认后将先导航回位")
 
         return {
             "ok": True,
@@ -488,12 +497,14 @@ class OrderQueueManager:
             "target_order": target,
             "candidates": candidates,
             "robot": robot,
-            "start_step_index": start_step_index,
+            "start_step_index": chosen_start_index,
             "plan_steps": [
                 {
+                    "index": idx,
                     "id": str(s.get("id", "")),
                     "station": str(s.get("station", "")),
-                    "already_passed": idx < start_step_index,
+                    "navigable_station": _station_is_navigable(cfg, str(s.get("station") or "").strip()),
+                    "already_passed": idx < chosen_start_index,
                 }
                 for idx, s in enumerate(plan_steps)
             ],
@@ -505,8 +516,14 @@ class OrderQueueManager:
             "warnings": warnings,
         }
 
-    def resume(self, order_id: str | None = None, *, mode: str | None = None) -> dict[str, Any]:
-        """解除暂停并按选定模式恢复：continue（断点继续本单）/ retry（原单重做）/ next（做下一单）/ unpause（仅取消软暂停）。"""
+    def resume(
+        self,
+        order_id: str | None = None,
+        *,
+        mode: str | None = None,
+        start_step_index: int | None = None,
+    ) -> dict[str, Any]:
+        """解除暂停并按选定模式恢复：continue（断点/指定步续作）/ retry（原单重做）/ next（做下一单）/ unpause。"""
         clean_mode = str(mode or "next").strip().lower()
         clean_oid = str(order_id or "").strip() or None
         if clean_mode not in {"continue", "retry", "next", "unpause"}:
@@ -521,7 +538,26 @@ class OrderQueueManager:
             failed_order = self._find_interrupted_failed_order(snap, explicit_order_id=clean_oid)
             if failed_order is None:
                 raise KeyError("未找到可重做或续作的失败订单")
-            if clean_mode == "continue":
+            if start_step_index is not None:
+                idx = int(start_step_index)
+                recipe = resolve_recipe(failed_order["order"], None, cfg.recipes, cfg.drinks) or {}
+                plan_steps = [dict(s) for s in (recipe.get("plan_steps") or [])]
+                if idx < 0 or (plan_steps and idx >= len(plan_steps)):
+                    raise ValueError(f"起始步骤索引超出范围: {idx}")
+                if idx == 0:
+                    self.store.restore_failed_to_top(failed_order["order_id"], resume_step_index=0)
+                else:
+                    _, auto_prior, _ = self._extract_resumable_progress(failed_order, plan_steps)
+                    prior_steps: list[dict[str, Any]] = [
+                        dict(auto_prior[i]) if i < len(auto_prior) else {"vision_reason": "人工指定跳过"}
+                        for i in range(idx)
+                    ]
+                    self.store.restore_failed_to_top(
+                        failed_order["order_id"],
+                        resume_step_index=idx,
+                        prior_steps=prior_steps,
+                    )
+            elif clean_mode == "continue":
                 recipe = resolve_recipe(failed_order["order"], None, cfg.recipes, cfg.drinks) or {}
                 plan_steps = [dict(s) for s in (recipe.get("plan_steps") or [])]
                 passed_count, prior_steps, can_continue = self._extract_resumable_progress(failed_order, plan_steps)

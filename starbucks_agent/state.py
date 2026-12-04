@@ -337,6 +337,11 @@ class Ctx:
                 snap["last_vision_ms"] = round(last_vision_ms)
             if vision_reason:
                 snap["vision_reason"] = vision_reason
+            if self.station and self.station != "counter":
+                snap["robot_station"] = self.station
+            pose = normalize_pose(self.observation.eef.get("pose"))
+            if len(pose) >= 3:
+                snap["robot_pose"] = [round(pose[0], 3), round(pose[1], 3), round(pose[2], 3)]
             self.on_progress(snap)
 
     def record(self, rec: StepRecord) -> None:

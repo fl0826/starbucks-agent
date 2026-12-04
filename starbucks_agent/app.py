@@ -31,6 +31,7 @@ from .config import Config, Endpoints, load_settings, parse_camera_views
 from .engine import Orchestrator, configure_vision_log
 from .mock import FaultPlan
 from .plan import SKILLS
+from .queue_manager import OrderQueueManager
 from .state import Memory, NavRelativeMove, Runtime
 
 
@@ -242,13 +243,82 @@ class Handler(BaseHTTPRequestHandler):
 
     config_path: str | None = None
     default_impl: str | None = None
+    orders_db_path: str | Path | None = None
     run_lock = threading.Lock()
     control_lock = threading.Lock()
     active_stop_event: threading.Event | None = None
     run_id: str | None = None
     progress: dict | None = None
     result: dict | None = None
+    queue_manager: OrderQueueManager | None = None
     _camera_cfg_cache: tuple[tuple[Any, ...], float, str, float] | None = None
+
+    @classmethod
+    def _run_queued_order(cls, payload: dict[str, Any], *, stop_event: threading.Event,
+                          on_progress: Callable[[dict], None], run_id: str) -> dict[str, Any]:
+        return run_orders(
+            payload,
+            config_path=cls.config_path,
+            default_impl=cls.default_impl,
+            stop_event=stop_event,
+            on_progress=on_progress,
+            run_id=run_id,
+        )
+
+    @classmethod
+    def _on_queue_run_start(cls, run_id: str, stop_event: threading.Event) -> None:
+        cls.active_stop_event = stop_event
+        cls.run_id = run_id
+        cls.progress = None
+        cls.result = None
+
+    @classmethod
+    def _on_queue_run_finish(cls, run_id: str, response: dict[str, Any]) -> None:
+        if cls.run_id == run_id:
+            cls.result = response
+            cls.active_stop_event = None
+
+    @classmethod
+    def init_queue_manager(
+        cls,
+        *,
+        db_path: str | Path | None = None,
+        auto_start: bool = True,
+    ) -> OrderQueueManager:
+        with cls.control_lock:
+            existing = cls.__dict__.get("queue_manager")
+            if existing is not None:
+                return existing
+            target_db = db_path if db_path is not None else cls.orders_db_path
+            qm = OrderQueueManager(
+                db_path=target_db,
+                config_loader=cls.config,
+                order_runner=cls._run_queued_order,
+                run_lock=cls.run_lock,
+                control_lock=cls.control_lock,
+                on_run_start=cls._on_queue_run_start,
+                on_progress=cls.publish,
+                on_run_finish=cls._on_queue_run_finish,
+                auto_start=auto_start,
+            )
+            cls.queue_manager = qm
+            return qm
+
+    @classmethod
+    def get_queue_manager(cls) -> OrderQueueManager:
+        existing = cls.__dict__.get("queue_manager")
+        if existing is not None:
+            return existing
+        return cls.init_queue_manager()
+
+    @classmethod
+    def shutdown_queue_manager(cls) -> None:
+        with cls.control_lock:
+            qm = cls.__dict__.get("queue_manager")
+            if qm is not None:
+                cls.queue_manager = None
+        if qm is not None:
+            qm.shutdown()
 
     @classmethod
     def run_status(cls, known_result: str | None = None) -> dict:
@@ -262,7 +332,10 @@ class Handler(BaseHTTPRequestHandler):
                         "run_id": cls.run_id, "progress": cls.progress}
             if not known_result or known_result != cls.run_id:
                 snapshot["result"] = cls.result
-            return snapshot
+            qm = cls.__dict__.get("queue_manager")
+        if qm is not None:
+            snapshot["queue"] = qm.snapshot()
+        return snapshot
 
     @classmethod
     def publish(cls, snapshot: dict) -> None:
@@ -329,6 +402,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             known = parse_qs(url.query).get("known_result", [None])[0]
             self._json(200, {"ok": True, **self.run_status(known)})
+            return
+        if path == "/api/queue":
+            self._json(200, {"ok": True, **self.get_queue_manager().snapshot()})
+            return
+        if path == "/api/queue/resume_preview":
+            order_id = parse_qs(url.query).get("order_id", [None])[0]
+            try:
+                preview = self.get_queue_manager().resume_preview(order_id=order_id)
+            except KeyError as exc:
+                self._json(404, {"ok": False, "error": str(exc.args[0] if exc.args else exc)})
+                return
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            self._json(200, preview)
             return
         if path == "/api/meta":
             cfg = self.config()
@@ -552,6 +640,83 @@ class Handler(BaseHTTPRequestHandler):
             code, data = self._nav_proxy("POST", target, {} if empty_payload else body, timeout_s=timeout_s)
             self._json(code, data)
 
+    def _handle_queue_post(self, path: str) -> None:
+        """统一处理后台订单队列管理接口（入队、插队重排、补单置顶、清理、暂停与恢复）。"""
+        qm = self.get_queue_manager()
+        strict = path not in {"/api/queue/pause", "/api/queue/resume"}
+        try:
+            body = self._read_json(strict=strict)
+        except ValueError as exc:
+            self._json(400, {"ok": False, "error": str(exc)})
+            return
+        try:
+            if path == "/api/queue/enqueue":
+                est_raw = body.get("est_duration_s")
+                est_s = int(est_raw) if est_raw is not None and not isinstance(est_raw, bool) else None
+                created, snap = qm.enqueue(
+                    order=str(body.get("order") or ""),
+                    cups=body.get("cups", 1),
+                    device_id=str(body.get("device_id") or ""),
+                    source=str(body.get("source") or "admin"),
+                    to_top=bool(body.get("to_top", False)),
+                    split_cups=bool(body.get("split_cups", True)),
+                    est_duration_s=est_s,
+                    meta=body.get("meta") if isinstance(body.get("meta"), dict) else None,
+                )
+                self._json(202, {"ok": True, "created": created, "queue": snap})
+                return
+            if path == "/api/queue/reorder":
+                if body.get("move_to_top"):
+                    snap = qm.move_to_top(str(body["move_to_top"]))
+                else:
+                    snap = qm.reorder_pending(body.get("order_ids"))
+                self._json(200, {"ok": True, "queue": snap})
+                return
+            if path == "/api/queue/requeue":
+                oid = str(body.get("order_id") or "").strip()
+                if not oid:
+                    raise ValueError("缺少 order_id")
+                created, snap = qm.requeue_to_top(oid)
+                self._json(200, {"ok": True, "created": created, "queue": snap})
+                return
+            if path == "/api/queue/cancel":
+                clear_all = bool(body.get("clear_all", False))
+                raw_ids = body.get("order_ids")
+                if raw_ids is None and body.get("order_id"):
+                    raw_ids = [body["order_id"]]
+                if not clear_all and not isinstance(raw_ids, list):
+                    raise ValueError("请指定要取消的 order_id / order_ids 或设置 clear_all=true")
+                cancelled, snap = qm.cancel_pending(raw_ids if isinstance(raw_ids, list) else None, clear_all=clear_all)
+                self._json(200, {"ok": True, "cancelled": cancelled, "queue": snap})
+                return
+            if path == "/api/queue/clear_history":
+                clear_all = bool(body.get("clear_all", False))
+                status_filter = body.get("status")
+                raw_ids = body.get("order_ids")
+                if raw_ids is None and body.get("order_id"):
+                    raw_ids = [body["order_id"]]
+                deleted, snap = qm.clear_history(
+                    raw_ids if isinstance(raw_ids, list) else None,
+                    status_filter=str(status_filter) if status_filter else None,
+                    clear_all=clear_all,
+                )
+                self._json(200, {"ok": True, "deleted": deleted, "queue": snap})
+                return
+            if path == "/api/queue/pause":
+                snap = qm.pause(str(body.get("reason") or "manual_pause"))
+                self._json(200, {"ok": True, "queue": snap})
+                return
+            if path == "/api/queue/resume":
+                oid = str(body.get("order_id") or "").strip() or None
+                snap = qm.resume(order_id=oid)
+                self._json(200, {"ok": True, "queue": snap})
+                return
+            self._json(404, {"ok": False, "error": "not_found"})
+        except KeyError as exc:
+            self._json(404, {"ok": False, "error": str(exc.args[0] if exc.args else exc)})
+        except (ValueError, TypeError) as exc:
+            self._json(400, {"ok": False, "error": str(exc)})
+
     def do_POST(self) -> None:  # noqa: N802
         """/api/stop 请求停止，/api/nav/* 代理底盘控制与急停，/api/run 开始做单。"""
         cls = type(self)
@@ -563,9 +728,16 @@ class Handler(BaseHTTPRequestHandler):
                 event = cls.active_stop_event
                 if event is not None:
                     event.set()
+                qm = cls.__dict__.get("queue_manager")
                 status = {"ok": True, "running": event is not None,
                           "stopping": event is not None}
+            if qm is not None:
+                qm.pause("manual_stop")
+                status["paused"] = True
             self._json(200, status)
+            return
+        if path.startswith("/api/queue/"):
+            self._handle_queue_post(path)
             return
         if path == "/api/nav/cancel":
             # 急停通道永不等待 run_lock，也不受无关配置损坏影响，确保任何时刻第一时间刹停。
@@ -846,6 +1018,7 @@ def main() -> None:
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.daemon_threads = True
     configure_vision_log()
+    Handler.init_queue_manager()
     if hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, _exit_if_idle)
     print(f"Agent UI: http://{args.host}:{args.port}")
@@ -854,6 +1027,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        Handler.shutdown_queue_manager()
         server.server_close()
 
 

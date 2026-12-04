@@ -41,6 +41,7 @@ ice_cubes: {none: 0, less: 3, standard: 5, extra: 7}
 steps:
   - id: accept_order  # 线上接单，直接进入制作流程。
   - id: prepare_cup
+    station: 原点  # 启用导航时自动核对当前位姿：已在原点直接原地执行，若上单半路失败偏离原点则先导航回原点再开始。
     # 视频约 34 秒完成，30 秒后开始视觉验收。
     completion_check: "目标饮用杯已正立放稳在工作区（白色底盒左侧）。杯身可见贴纸，或先前有把标签贴向杯身的动作，且双手已离开杯子，即可确认，无需读清文字。"
     completion_criteria:

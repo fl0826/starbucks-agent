@@ -2274,6 +2274,7 @@ class TestNavigationContract(unittest.TestCase):
             return {"completed": ok}
 
         orig_go_to = rt.ports.nav.inner.go_to
+        from starbucks_agent.state import NavResult
 
         def track_go_to(goal):
             events.append(("go_to", f"{goal.step}:{goal.station}"))
@@ -2286,9 +2287,21 @@ class TestNavigationContract(unittest.TestCase):
                 self.assertEqual(goal.metadata.get("pose"), [0.0, 0.0, 0.0])
             return orig_go_to(goal)
 
+        cur_station = {"name": "原点"}
+
+        def track_loc(timeout_s=None):
+            return NavResult(ok=True, station=cur_station["name"], pose=[0.0, 0.0, 0.0])
+
+        def track_go_to_and_update(goal):
+            res = track_go_to(goal)
+            if res.ok:
+                cur_station["name"] = res.station
+            return res
+
         rt.ports.vla.inner.infer = running_infer
         rt.ports.llm.inner.verify_completion = verify
-        rt.ports.nav.inner.go_to = track_go_to
+        rt.ports.nav.inner.current_location = track_loc
+        rt.ports.nav.inner.go_to = track_go_to_and_update
 
         summary = Orchestrator(rt).run_cup("拿铁", "latte-nav-gate")
         self.assertTrue(summary["ok"], summary.get("abort_reason"))
@@ -2310,10 +2323,11 @@ class TestNavigationContract(unittest.TestCase):
         ])
 
     def test_manual_stop_during_stillness_check_never_moves_chassis(self) -> None:
-        from starbucks_agent.state import VlaResult
+        from starbucks_agent.state import NavResult, VlaResult
 
         rt = make_dynamic_runtime(step_timeout_s=0.001)
         rt.cfg = replace(rt.cfg, request_impl_overrides={"vla": "remote"})
+        rt.ports.nav.inner.current_location = lambda timeout_s=None: NavResult(ok=True, station="原点", pose=[0.0, 0.0, 0.0])
         rt.ports.vla.inner.infer = lambda req: VlaResult(ok=True, request_id=req.request_id, meta={"task_status": "running"})
 
         def stop_on_stillness(payload):
@@ -2600,6 +2614,410 @@ class TestNavigationContract(unittest.TestCase):
         self.assertFalse(step_out.ok)
         self.assertEqual(step_out.error, "manual_stop")
         self.assertEqual(len(vla_cancels), 1)
+
+
+class TestOrderQueue(unittest.TestCase):
+    def test_sqlite_persistence_eta_reorder_and_restart_recovery(self) -> None:
+        from starbucks_agent.order_store import SQLiteOrderStore
+
+        with scratch_directory() as folder:
+            db_path = folder / "orders.db"
+            store = SQLiteOrderStore(db_path)
+            try:
+                created = store.enqueue_many(
+                    [{"order": f"中杯热拿铁-{i}", "drink_id": "latte", "est_duration_s": 120} for i in range(1, 6)],
+                    device_id="phone-A",
+                    source="admin",
+                )
+                self.assertEqual([c["seq_no"] for c in created], [1, 2, 3, 4, 5])
+                ids = [c["order_id"] for c in created]
+
+                # 第 1 单制作中，其余 4 单预计开始时间为 2 / 4 / 6 / 8 分钟。
+                store.mark_making(ids[0])
+                snap = store.snapshot()
+                self.assertEqual(snap["total_active"], 5)
+                self.assertEqual(snap["total_est_min"], 10)
+                self.assertEqual(snap["active"]["order_id"], ids[0])
+                self.assertEqual(
+                    [(p["seq_no"], p["eta_start_min"]) for p in snap["pending"]],
+                    [(2, 2), (3, 4), (4, 6), (5, 8)],
+                )
+
+                # 鼠标拖拽：将 #5 拖到 #2 前面，预计时间实时更新。
+                snap2 = store.reorder_pending([ids[4], ids[1], ids[2], ids[3]])
+                self.assertEqual(
+                    [(p["seq_no"], p["eta_start_min"]) for p in snap2["pending"]],
+                    [(5, 2), (2, 4), (3, 6), (4, 8)],
+                )
+
+                # #1 完成后，#5 进入制作中，#2/#3/#4 立即递减为 2 / 4 / 6 分钟。
+                store.mark_finished(ids[0], ok=True, summary={"ok": True, "steps": []})
+                store.mark_making(ids[4])
+                snap3 = store.snapshot()
+                self.assertEqual(snap3["active"]["seq_no"], 5)
+                self.assertEqual(
+                    [(p["seq_no"], p["eta_start_min"]) for p in snap3["pending"]],
+                    [(2, 2), (3, 4), (4, 6)],
+                )
+                dev = store.list_by_device("phone-A")
+                self.assertEqual(dev["total_active"], 4)
+                self.assertEqual(len(dev["orders"]), 5)
+            finally:
+                store.close()
+
+            # 模拟服务重启：原 DB 重开并执行重启自检。
+            reopened = SQLiteOrderStore(db_path)
+            try:
+                recovered = reopened.recover_after_restart()
+                self.assertTrue(recovered["paused"])
+                self.assertEqual(recovered["pause_reason"], "service_restarted_interrupted")
+                self.assertEqual(recovered["recovered_interrupted"], [ids[4]])
+                self.assertIsNone(recovered["active"])
+                self.assertEqual([p["seq_no"] for p in recovered["pending"]], [2, 3, 4])
+                hist_by_seq = {h["seq_no"]: h for h in recovered["history"]}
+                self.assertEqual(hist_by_seq[1]["status"], "completed")
+                self.assertEqual(hist_by_seq[5]["status"], "failed")
+                self.assertEqual(hist_by_seq[5]["abort_reason"], "service_restarted")
+            finally:
+                reopened.close()
+
+    def test_partial_cancel_clear_all_requeue_and_history_cleanup(self) -> None:
+        from starbucks_agent.order_store import SQLiteOrderStore
+
+        with scratch_directory() as folder:
+            store = SQLiteOrderStore(folder / "orders.db")
+            try:
+                created = store.enqueue_many(
+                    [{"order": f"中杯热美式-{i}", "drink_id": "americano"} for i in range(1, 5)]
+                )
+                ids = [c["order_id"] for c in created]
+                store.mark_making(ids[0])
+
+                # 勾选部分取消 #2 和 #3，不影响制作中的 #1 和剩余待制作的 #4。
+                cancelled, snap = store.cancel_pending([ids[1], ids[2]])
+                self.assertEqual(cancelled, 2)
+                self.assertEqual(snap["active"]["order_id"], ids[0])
+                self.assertEqual([p["order_id"] for p in snap["pending"]], [ids[3]])
+                self.assertEqual(snap["pending"][0]["eta_start_min"], 2)
+
+                # 一键清空待制作，依然不影响制作中的 #1。
+                cleared, snap2 = store.cancel_pending(clear_all=True)
+                self.assertEqual(cleared, 1)
+                self.assertEqual(snap2["pending"], [])
+                self.assertEqual(snap2["active"]["order_id"], ids[0])
+
+                # #1 失败后，支持一键补单置顶。
+                store.mark_finished(
+                    ids[0], ok=False, abort_reason="nav_failed:制冰机:timeout",
+                    failed_step="navigate_to", failed_station="制冰机",
+                )
+                extra = store.enqueue_many([{"order": "大杯热美式", "drink_id": "americano"}])[0]
+                requeued, snap3 = store.requeue_order_to_top(ids[0])
+                self.assertEqual(requeued["order"], "中杯热美式-1")
+                self.assertEqual(requeued["source"], "requeue")
+                self.assertEqual(
+                    [p["order_id"] for p in snap3["pending"]],
+                    [requeued["order_id"], extra["order_id"]],
+                )
+
+                # 按状态清理历史记录（仅清 failed），保留 cancelled 记录，且不动 pending。
+                deleted_fail, snap4 = store.clear_history(status_filter="failed")
+                self.assertEqual(deleted_fail, 1)
+                self.assertEqual(len(snap4["pending"]), 2)
+                self.assertTrue(all(h["status"] == "cancelled" for h in snap4["history"]))
+
+                # 勾选单条删除 + 一键清空剩余历史。
+                del_one, _ = store.clear_history([ids[1]])
+                self.assertEqual(del_one, 1)
+                del_rest, snap5 = store.clear_history(clear_all=True)
+                self.assertEqual(del_rest, 2)
+                self.assertEqual(snap5["history"], [])
+                self.assertEqual(len(snap5["pending"]), 2)
+            finally:
+                store.close()
+
+    def test_http_queue_serial_failure_pause_agent_resume_and_return_to_origin(self) -> None:
+        from starbucks_agent import clients
+        from starbucks_agent.queue_manager import OrderQueueManager
+        from starbucks_agent.state import NavResult, RobotStatus, VlaResult
+
+        with scratch_directory() as folder:
+            db_path = folder / "orders.db"
+            wp_file = folder / "waypoints.json"
+            wp_file.write_text(json.dumps({
+                "原点": {"x": 0.0, "y": 0.0, "yaw_rad": 0.0},
+                "制冰机": {"x": 0.0, "y": -0.3, "yaw_rad": 0.0},
+            }, ensure_ascii=False), encoding="utf-8")
+
+            with patch.dict("os.environ", {"COFFEE_WAYPOINTS_FILE": str(wp_file)}):
+                base_cfg = Config.from_env()
+            fast_drinks = deepcopy(base_cfg.drinks)
+            for drink in fast_drinks.values():
+                for step in drink.get("steps", []):
+                    step["timeout_s"] = 0.001
+                    step["stillness_interval_s"] = 0.0
+                    if "pre_wait_s" in step:
+                        step["pre_wait_s"] = 0.0
+            cfg = replace(
+                base_cfg,
+                impl="mock",
+                navigation_enabled=True,
+                mock_latency_ms=1.0,
+                step_timeout_s=0.001,
+                nav_timeout_s=5.0,
+                recovery_enabled=False,
+                drinks=fast_drinks,
+                request_impl_overrides={"vla": "remote"},
+            )
+
+            first_entered = threading.Event()
+            release_first = threading.Event()
+            robot_state = {"station": "原点", "pose": [0.0, 0.0, 0.0]}
+            nav_moves: list[tuple[str, str]] = []
+            run_counter = {"n": 0}
+
+            orig_build_ports = clients.build_ports
+
+            def build_mock_ports(_cfg, faults=None):
+                ports = orig_build_ports(replace(_cfg, impl="mock", request_impl_overrides={}), faults=faults)
+                ports.plant.station = robot_state["station"]
+                ports.plant.pose = list(robot_state["pose"])
+                run_counter["n"] += 1
+                this_run = run_counter["n"]
+
+                def fake_infer(req):
+                    return VlaResult(ok=True, request_id=req.request_id, meta={"task_status": "running"})
+
+                def fake_verify(payload):
+                    if this_run == 1 and payload["step"] == "prepare_cup":
+                        first_entered.set()
+                        release_first.wait(3.0)
+                    return {"completed": True}
+
+                def fake_location(timeout_s=None):
+                    return NavResult(ok=True, station=robot_state["station"], pose=list(robot_state["pose"]))
+
+                def fake_go_to(goal):
+                    nav_moves.append((goal.step, goal.station))
+                    # 第 1 单到达制冰机后在返回原点前人为制造一次失败，让机器人停在制冰机。
+                    if this_run == 1 and goal.step == "navigate_to" and goal.station == "原点":
+                        return NavResult(
+                            ok=False, request_id=goal.request_id, station="",
+                            pose=list(robot_state["pose"]), error="simulated_return_fail",
+                        )
+                    target_pose = list(_cfg.stations.get(goal.station, {}).get("pose") or [0.0, 0.0, 0.0])
+                    robot_state["station"] = goal.station
+                    robot_state["pose"] = target_pose
+                    ports.plant.station = goal.station
+                    ports.plant.pose = list(target_pose)
+                    return NavResult(ok=True, request_id=goal.request_id, station=goal.station, pose=list(target_pose))
+
+                ports.vla.inner.infer = fake_infer
+                ports.vla.inner.cancel = lambda _rid, _tok="": True
+                ports.llm.inner.verify_completion = fake_verify
+                ports.nav.inner.status = lambda timeout_s=None: RobotStatus(
+                    state="ready", location=robot_state["station"], meta={"pose": list(robot_state["pose"])}
+                )
+                ports.nav.inner.current_location = fake_location
+                ports.nav.inner.go_to = fake_go_to
+                return ports
+
+            class TestQueueHandler(Handler):
+                run_lock = threading.Lock()
+                control_lock = threading.Lock()
+                active_stop_event = None
+                run_id = None
+                progress = None
+                result = None
+                queue_manager = None
+                orders_db_path = db_path
+
+                @classmethod
+                def config(cls):
+                    return cfg
+
+                def log_message(self, fmt, *args):
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), TestQueueHandler)
+            srv_thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+            base_url = f"http://127.0.0.1:{server.server_port}"
+
+            def req(path: str, *, method: str = "GET", body: dict | None = None):
+                data = json.dumps(body, ensure_ascii=False).encode("utf-8") if method == "POST" else None
+                request = urllib.request.Request(
+                    base_url + path, data=data, headers={"Content-Type": "application/json"}, method=method
+                )
+                with local_http.open(request, timeout=5) as resp:
+                    return resp.status, json.load(resp)
+
+            def wait_until(pred, timeout: float = 5.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    val = pred()
+                    if val:
+                        return val
+                    time.sleep(0.03)
+                raise AssertionError("condition timed out")
+
+            try:
+                with patch("starbucks_agent.app._run_config", return_value=cfg), \
+                        patch("starbucks_agent.clients.build_ports", side_effect=build_mock_ports), \
+                        patch.object(
+                            OrderQueueManager,
+                            "_query_live_robot_pose",
+                            lambda _self, _c: {
+                                "navigation_enabled": True,
+                                "nav_online": True,
+                                "nav_state": "ready",
+                                "station": robot_state["station"],
+                                "pose": list(robot_state["pose"]),
+                                "origin_calibrated": True,
+                                "error": "",
+                            },
+                        ):
+                    TestQueueHandler.init_queue_manager(db_path=db_path)
+                    srv_thread.start()
+
+                    # 提交第 1 单（立即开做）并在其制作中继续加第 2 单（不再报 409）。
+                    code1, res1 = req("/api/queue/enqueue", method="POST", body={"order": "中杯热拿铁", "cups": 1})
+                    self.assertEqual(code1, 202)
+                    first_id = res1["created"][0]["order_id"]
+                    self.assertTrue(first_entered.wait(2.5))
+
+                    # 制作期间手动微调底盘仍被 run_lock 互斥（409），但可正常加第 2 单入队。
+                    with self.assertRaises(urllib.error.HTTPError) as nav_err:
+                        req("/api/nav/move_relative", method="POST", body={"forward_m": 0.1})
+                    self.assertEqual(nav_err.exception.code, 409)
+
+                    code2, res2 = req("/api/queue/enqueue", method="POST", body={"order": "大杯热拿铁", "cups": 1})
+                    self.assertEqual(code2, 202)
+                    second_id = res2["created"][0]["order_id"]
+                    self.assertEqual(res2["queue"]["total_active"], 2)
+                    self.assertEqual(res2["queue"]["pending"][0]["eta_start_min"], 2)
+
+                    # 放行第 1 单，触发其在制冰机返程失败 → 自动暂停队列，第 2 单不会自动启动。
+                    release_first.set()
+
+                    def _poll_paused():
+                        snap = req("/api/status")[1]["queue"]
+                        return snap if snap["paused"] and not snap["active"] else None
+
+                    paused_snap = wait_until(_poll_paused)
+                    self.assertEqual(robot_state["station"], "制冰机")
+                    self.assertEqual(paused_snap["pending"][0]["order_id"], second_id)
+                    self.assertEqual(paused_snap["history"][0]["status"], "failed")
+                    self.assertEqual(paused_snap["history"][0]["order_id"], first_id)
+
+                    # 对失败单点「一键重做并置顶」→ 新单 #3 插到 #2 前面。
+                    code_rq, res_rq = req("/api/queue/requeue", method="POST", body={"order_id": first_id})
+                    self.assertEqual(code_rq, 200)
+                    redo_id = res_rq["created"]["order_id"]
+                    self.assertEqual([p["order_id"] for p in res_rq["queue"]["pending"]], [redo_id, second_id])
+
+                    # 点击「继续制作」前调用 Agent 定位核查：准确检测到机器人在制冰机，距原点 0.30m，需先回原点。
+                    code_prev, prev = req("/api/queue/resume_preview")
+                    self.assertEqual(code_prev, 200)
+                    self.assertTrue(prev["has_target"])
+                    self.assertEqual(prev["target_order"]["order_id"], redo_id)
+                    self.assertEqual(prev["robot"]["station"], "制冰机")
+                    self.assertEqual(prev["first_station"], "原点")
+                    self.assertTrue(prev["needs_return_nav"])
+                    self.assertEqual(prev["distance_m"], 0.3)
+
+                    # 确认恢复制作：Agent 必须先发 go_to(prepare_cup:原点) 回原点，再完整跑完 #3 和 #2。
+                    nav_moves.clear()
+                    code_res, _ = req("/api/queue/resume", method="POST", body={"order_id": redo_id})
+                    self.assertEqual(code_res, 200)
+
+                    def _poll_done():
+                        snap = req("/api/status")[1]["queue"]
+                        return snap if not snap["active"] and not snap["pending"] and not snap["paused"] else None
+
+                    done_snap = wait_until(_poll_done, timeout=6.0)
+                    self.assertEqual(done_snap["counts"]["completed"], 2)
+                    self.assertEqual(done_snap["counts"]["failed"], 1)
+                    self.assertEqual(nav_moves[0], ("prepare_cup", "原点"))
+            finally:
+                release_first.set()
+                TestQueueHandler.shutdown_queue_manager()
+                server.shutdown()
+                server.server_close()
+                if srv_thread.is_alive():
+                    srv_thread.join(timeout=1)
+
+    def test_stop_pauses_persistent_queue_without_blocking(self) -> None:
+        with scratch_directory() as folder:
+            db_path = folder / "orders.db"
+            entered = threading.Event()
+            cfg = replace(Config(), impl="mock", navigation_enabled=False, mock_latency_ms=1.0)
+
+            def slow_runner(payload, *, stop_event, **kwargs):
+                entered.set()
+                stop_event.wait(3.0)
+                return {
+                    "ok": False,
+                    "stopped": True,
+                    "summaries": [{"ok": False, "order": payload["order"], "abort_reason": "manual_stop", "steps": []}],
+                }
+
+            class StopQueueHandler(Handler):
+                run_lock = threading.Lock()
+                control_lock = threading.Lock()
+                active_stop_event = None
+                run_id = None
+                progress = None
+                result = None
+                queue_manager = None
+                orders_db_path = db_path
+
+                @classmethod
+                def config(cls):
+                    return cfg
+
+                def log_message(self, fmt, *args):
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), StopQueueHandler)
+            srv_thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+            base_url = f"http://127.0.0.1:{server.server_port}"
+
+            def req(path: str, *, method: str = "GET", body: dict | None = None):
+                data = json.dumps(body, ensure_ascii=False).encode("utf-8") if method == "POST" else None
+                request = urllib.request.Request(
+                    base_url + path, data=data, headers={"Content-Type": "application/json"}, method=method
+                )
+                with local_http.open(request, timeout=5) as resp:
+                    return resp.status, json.load(resp)
+
+            try:
+                with patch("starbucks_agent.app.run_orders", side_effect=slow_runner):
+                    StopQueueHandler.init_queue_manager(db_path=db_path)
+                    srv_thread.start()
+                    code, _ = req("/api/queue/enqueue", method="POST", body={"order": "中杯热美式", "cups": 2})
+                    self.assertEqual(code, 202)
+                    self.assertTrue(entered.wait(2.0))
+
+                    stop_code, stop_body = req("/api/stop", method="POST", body={})
+                    self.assertEqual(stop_code, 200)
+                    self.assertTrue(stop_body["paused"])
+
+                    deadline = time.monotonic() + 3.0
+                    while time.monotonic() < deadline:
+                        snap = req("/api/status")[1]["queue"]
+                        if not snap["active"] and snap["paused"]:
+                            break
+                        time.sleep(0.03)
+                    self.assertTrue(snap["paused"])
+                    self.assertEqual(len(snap["pending"]), 1)
+                    self.assertEqual(snap["history"][0]["status"], "failed")
+                    self.assertEqual(snap["history"][0]["abort_reason"], "manual_stop")
+            finally:
+                StopQueueHandler.shutdown_queue_manager()
+                server.shutdown()
+                server.server_close()
+                if srv_thread.is_alive():
+                    srv_thread.join(timeout=1)
 
 
 if __name__ == "__main__":

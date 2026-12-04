@@ -36,19 +36,13 @@ services:
     api_key: ""
     timeout_s: 15.0  # 公网视觉模型独立超时，避免网络波动误触发超时
   anomaly_llm:
-    # 通道 2（独立失败/异常识别模型），与通道 1 完全解耦；支持 provider: gemini | anthropic | openai。
+    # 通道 2（独立失败/异常识别模型），与通道 1 完全解耦；默认使用 Gemini 原生协议。
     # 真实密钥仅填写在本地与工作站（git assume-unchanged），切勿提交到仓库。
     provider: gemini
     url: https://generativelanguage.googleapis.com
     model: gemini-3-flash-preview
     api_key: ""
     timeout_s: 15.0
-    # 备选 Anthropic Claude 官方 API（余额可用时注释上方 5 行并取消下方注释即可切换）：
-    # provider: anthropic
-    # url: https://api.anthropic.com
-    # model: claude-sonnet-4-6
-    # api_key: ""
-    # timeout_s: 15.0
 
 # 两款饮品共用以下动作指令，顺序和启用条件见 drinks/*.yaml。接单由 Agent 处理。
 instructions:

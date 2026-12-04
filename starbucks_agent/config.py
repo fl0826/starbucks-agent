@@ -171,7 +171,7 @@ class Config:
     camera_views: tuple[str, ...] = ("head",)
     llm_model: str = "gpt-6-astra"
     llm_api_key: str = ""
-    anomaly_llm_provider: str = ""           # gemini | anthropic | openai（空串按 url/model 自动识别）
+    anomaly_llm_provider: str = ""           # gemini | openai（空串按 url/model 自动识别）
     anomaly_llm_url: str = ""
     anomaly_llm_model: str = ""
     anomaly_llm_api_key: str = ""

@@ -849,7 +849,7 @@ class LlmRemote:
 
 
 class AnomalyLlmRemote:
-    """通道 2 独立视觉异常检测客户端（支持 Gemini / Anthropic Claude / OpenAI 兼容协议）。
+    """通道 2 独立视觉异常检测客户端（默认 Gemini 原生协议，亦兼容 OpenAI 协议）。
 
     与通道 1（LlmRemote.verify_completion）完全解耦：
     - 独立端点、独立模型、独立连接池、独立 prompt 与近期对照拼图；
@@ -868,14 +868,7 @@ class AnomalyLlmRemote:
         self.provider = self._detect_provider(provider, base, model)
         self.model = model
         self.archive_dir = archive_dir.strip()
-        if self.provider == "anthropic":
-            headers = {
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            }
-            if api_key:
-                headers["x-api-key"] = api_key
-        elif self.provider == "gemini":
+        if self.provider == "gemini":
             headers = {"content-type": "application/json"}
             if api_key:
                 headers["x-goog-api-key"] = api_key
@@ -886,16 +879,12 @@ class AnomalyLlmRemote:
     @staticmethod
     def _detect_provider(provider: str, base: str, model: str) -> str:
         clean = str(provider or "").strip().lower()
-        if clean in {"anthropic", "claude"}:
-            return "anthropic"
         if clean in {"gemini", "google"}:
             return "gemini"
         if clean in {"openai", "deepseek"}:
             return "openai"
         host = (urllib.parse.urlparse(base).hostname or "").lower()
         model_l = str(model or "").lower()
-        if "anthropic.com" in host or "claude" in model_l:
-            return "anthropic"
         if "googleapis.com" in host or "gemini" in model_l:
             return "gemini"
         return "openai"
@@ -1019,31 +1008,6 @@ class AnomalyLlmRemote:
             for item in LlmRemote._image_content(observation)
             if isinstance(item.get("image_url"), dict) and item["image_url"].get("url")
         ]
-        if self.provider == "anthropic":
-            content: list[dict[str, Any]] = [{"type": "text", "text": text}]
-            for url in image_urls:
-                mime, raw_b64 = self._extract_b64_image(url)
-                content.append({
-                    "type": "image",
-                    "source": {"type": "base64", "media_type": mime, "data": raw_b64},
-                })
-            body = self.http.post("/v1/messages", {
-                "model": self.model,
-                "max_tokens": max_tokens,
-                "temperature": 0,
-                "system": system,
-                "messages": [{"role": "user", "content": content}],
-            })
-            if not isinstance(body, dict):
-                raise ValueError("anthropic_response_non_dict")
-            blocks = body.get("content") or []
-            raw = "".join(
-                str(part.get("text", ""))
-                for part in blocks
-                if isinstance(part, dict) and part.get("type") == "text"
-            )
-            return _parse_json_object(raw)
-
         if self.provider == "gemini":
             parts: list[dict[str, Any]] = [{"text": text}]
             for url in image_urls:

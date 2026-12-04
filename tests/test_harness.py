@@ -3398,7 +3398,7 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
         self.assertTrue(d_win.confirmed)
         self.assertEqual((d_win.streak, d_win.required), (3, 3))
 
-    def test_anomaly_llm_remote_supports_gemini_and_anthropic_and_whitelists_cases(self) -> None:
+    def test_anomaly_llm_remote_supports_gemini_and_whitelists_cases(self) -> None:
         from PIL import Image
         from starbucks_agent.clients import AnomalyLlmRemote
 
@@ -3414,7 +3414,7 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
             "history": [],
         }
 
-        # 1. Gemini 原生协议
+        # Gemini 原生协议 + 白名单异常校验
         gem = AnomalyLlmRemote(
             "https://generativelanguage.googleapis.com", 10.0,
             api_key="test-gem-key", model="gemini-3-flash-preview", provider="gemini",
@@ -3440,32 +3440,20 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
             self.assertEqual(captured[0][1]["generationConfig"]["responseMimeType"], "application/json")
             self.assertEqual(captured[0][1]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "MINIMAL"})
             self.assertEqual(captured[0][1]["contents"][0]["parts"][1]["inlineData"]["mimeType"], "image/jpeg")
-        finally:
-            gem.close()
 
-        # 2. Anthropic Claude 原生协议 + 非白名单异常拦截
-        ant = AnomalyLlmRemote(
-            "https://api.anthropic.com", 10.0,
-            api_key="test-claude-key", model="claude-sonnet-4-6", provider="anthropic",
-        )
-        try:
-            self.assertEqual(ant.provider, "anthropic")
-            ant_calls: list[tuple[str, dict]] = []
-
-            def fake_ant_post(path, body):
-                ant_calls.append((path, body))
-                return {
-                    "content": [{"type": "text", "text": '{"anomaly":"invented_fault","reason":"臆造异常"}'}]
-                }
-
-            ant.http.post = fake_ant_post
-            res_bad = ant.detect_anomaly(payload)
-            self.assertEqual(ant_calls[0][0], "/v1/messages")
-            self.assertEqual(ant_calls[0][1]["messages"][0]["content"][1]["type"], "image")
+            # 非白名单异常应被拦截并标记 error
+            gem.http.post = lambda path, body: {
+                "candidates": [{
+                    "content": {
+                        "parts": [{"text": '{"anomaly":"invented_fault","reason":"臆造异常"}'}]
+                    }
+                }]
+            }
+            res_bad = gem.detect_anomaly(payload)
             self.assertEqual(res_bad["anomaly"], "none")
             self.assertTrue(res_bad.get("error"))
         finally:
-            ant.close()
+            gem.close()
 
     def test_channel2_confirmed_drop_stops_channel1_triggers_nav_estop_and_pauses_queue(self) -> None:
         from starbucks_agent.clients import _Counting

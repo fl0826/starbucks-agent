@@ -284,49 +284,39 @@
     .q-pill-btn.primary{background:linear-gradient(135deg,#0b7a5c,#0e9670);border-color:transparent;color:#fff;box-shadow:0 6px 16px rgba(11,122,92,.26)}.q-pill-btn.primary:hover:enabled{filter:brightness(1.06);color:#fff}
     .q-pill-btn.estop{background:linear-gradient(135deg,#ef4444,#dc2626);border-color:transparent;color:#fff;box-shadow:0 6px 16px rgba(239,68,68,.28)}.q-pill-btn.estop:hover:enabled{filter:brightness(1.06);color:#fff}
 
-    /* 制作中 / 暂停 / 空闲 主卡 */
-    .q-hero{position:relative;overflow:hidden;border-radius:20px;padding:24px 28px;background:var(--hero-bg);color:#fff;box-shadow:0 14px 32px -8px rgba(6,95,70,.30);display:flex;flex-direction:column;gap:16px}
-    .q-hero:after{content:"";position:absolute;right:-60px;top:-60px;width:240px;height:240px;border-radius:50%;background:radial-gradient(circle,rgba(251,191,36,.18),transparent 70%);pointer-events:none}
-    .q-hero-top,.q-hero-main,.q-hero-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;position:relative;z-index:1}
-    .q-hero-tag{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:700;color:#d1fae5}
-    .q-hero-loc{display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:999px;background:rgba(255,255,255,.15);backdrop-filter:blur(6px);font-size:12px;font-weight:700;color:#ecfdf5}
-    .q-hero-title{font-size:26px;font-weight:850;letter-spacing:-.01em;line-height:1.25;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .q-hero-timer{font-size:30px;font-weight:800;letter-spacing:.01em;color:#fff;flex:none}
-    .q-prog-track{position:relative;z-index:1;height:5px;border-radius:999px;background:rgba(255,255,255,.18);overflow:hidden}
-    .q-prog-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#fbbf24,#fde68a);transition:width .35s ease}
-    .q-hero-foot{font-size:13px;color:#d1fae5;font-weight:600}
-    .q-ghost-link{border:0;background:transparent;color:#ecfdf5;font-size:13px;font-weight:700;padding:2px 4px;border-radius:6px;transition:.14s}.q-ghost-link:hover{background:rgba(255,255,255,.14)}
-    .q-hero.paused{background:var(--amber-soft);color:var(--ink);border:1.5px solid var(--amber-line);box-shadow:0 8px 22px -8px rgba(201,109,6,.18)}
-    .q-hero.paused:after{display:none}
-    .q-hero.paused .q-hero-tag{color:var(--warn-ink)}
-    .q-hero.paused .q-hero-title{font-size:20px;color:var(--ink);white-space:normal}
-    .q-hero.paused .q-hero-foot{color:var(--ink2)}
-    .q-hero.idle{background:var(--surface);color:var(--ink);border:1.5px dashed var(--line2);box-shadow:none;padding:22px 26px}
-    .q-hero.idle:after{display:none}
-    .q-hero.idle .q-hero-title{font-size:17px;color:var(--muted);font-weight:750}
-
-    /* 极简待制作 & 历史列表 */
+    /* 极简等高排队 & 历史列表（单机器人串行，全部订单统一尺寸） */
     .q-sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 4px}
-    .q-sec-lbl{font-size:13px;font-weight:750;color:var(--muted);letter-spacing:.02em}
-    .q-link-btn{border:0;background:transparent;color:var(--muted);font-size:12.5px;font-weight:700;padding:4px 8px;border-radius:8px;transition:.14s}.q-link-btn:hover{color:var(--blue);background:var(--blue-soft)}
+    .q-sec-lbl{font-size:13px;font-weight:750;color:var(--muted);letter-spacing:.02em;display:inline-flex;align-items:center;gap:8px}
+    .q-link-btn{border:0;background:transparent;color:var(--muted);font-size:12.5px;font-weight:700;padding:4px 8px;border-radius:8px;transition:.14s;white-space:nowrap}.q-link-btn:hover{color:var(--blue);background:var(--blue-soft)}
     .q-link-btn.active{color:var(--blue);background:var(--blue-soft)}
     .q-batch-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 14px;border-radius:12px;background:var(--soft);border:1px solid var(--line)}
     .q-list{display:flex;flex-direction:column;gap:10px}
     .q-item{display:flex;align-items:center;gap:12px;padding:15px 18px;border-radius:14px;border:1.5px solid var(--line);background:var(--surface);box-shadow:0 2px 6px rgba(15,23,42,.04);transition:border-color .15s,box-shadow .15s,transform .15s,background .15s}
     .q-item[draggable=true]{cursor:grab}
     .q-item:hover{border-color:var(--blue-line);box-shadow:0 6px 16px -6px rgba(37,99,235,.16)}
+    .q-item.is-making{border-color:var(--brand);background:var(--brand-soft)}
+    .q-item.is-making:hover{border-color:var(--brand);box-shadow:0 6px 16px -6px rgba(11,122,92,.22)}
+    .q-item.is-paused{border-color:var(--amber-line);background:var(--amber-soft)}
+    .q-item.is-paused:hover{border-color:var(--amber-line);box-shadow:0 6px 16px -6px rgba(217,119,6,.22)}
     .q-item.dragging{opacity:.48;border-color:var(--blue);box-shadow:0 12px 26px rgba(37,99,235,.22);cursor:grabbing}
     .q-item.drag-over-top{box-shadow:0 -3px 0 0 var(--blue);border-top-color:var(--blue)}
     .q-item.drag-over-bottom{box-shadow:0 3px 0 0 var(--blue);border-bottom-color:var(--blue)}
     .q-item.failed-item{border-color:var(--red-line);background:var(--red-soft)}
-    .q-grip{color:var(--muted);opacity:.65;font-size:15px;font-weight:800;letter-spacing:-1px;user-select:none;flex:none;padding:2px 3px}
+    .q-grip,.q-row-icon{width:20px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);opacity:.65;font-size:15px;font-weight:800;letter-spacing:-1px;user-select:none;flex:none}
+    .q-row-icon.paused{opacity:1;color:var(--warn-ink);font-size:11px;letter-spacing:0}
     .q-item:hover .q-grip{opacity:1;color:var(--blue)}
     .q-chk{width:16px;height:16px;accent-color:var(--blue);cursor:pointer;flex:none}
+    .q-chk-spacer{width:16px;height:16px;flex:none}
     .q-num{font-size:14px;font-weight:750;color:var(--muted);min-width:30px;flex:none}
+    .q-item.is-making .q-num{color:var(--brand)}
+    .q-item.is-paused .q-num{color:var(--warn-ink)}
     .q-div{width:1px;height:18px;background:var(--line);flex:none}
     .q-name{flex:1;min-width:0;font-size:15.5px;font-weight:750;color:var(--ink);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .q-step-tag{font-size:12px;font-weight:650;color:var(--muted)}
     .q-eta{padding:5px 13px;border-radius:999px;background:var(--blue-soft);color:var(--blue2);font-size:13px;font-weight:750;white-space:nowrap;flex:none}
+    .q-eta.making{background:var(--ok-soft);color:var(--ok)}
     .q-eta.paused{background:var(--amber-soft);color:var(--warn-ink)}
+    .q-eta.fail{background:var(--red-soft);color:var(--red2)}
     .q-x{width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--muted);opacity:.28;font-size:16px;font-weight:700;display:grid;place-items:center;flex:none;transition:.14s}
     .q-item:hover .q-x,.q-x:focus-visible{opacity:.95}
     .q-x:hover{background:var(--red-soft);color:var(--red2);opacity:1}
@@ -528,31 +518,11 @@
         </div>
       </div>
 
-      <!-- 视图 A：排队中（制作中主卡 + 极简可拖拽待制作卡片） -->
-      <div id="qViewLive" style="display:flex;flex-direction:column;gap:20px">
-        <section class="q-hero idle" id="qHeroCard" aria-label="当前制作状态">
-          <div class="q-hero-top">
-            <span class="q-hero-tag" id="qHeroTag"><span class="dot" id="qHeroDot"></span> <span id="qHeroTagTxt">空闲</span></span>
-            <span class="q-hero-loc num" id="qHeroLoc" hidden></span>
-          </div>
-          <div class="q-hero-main">
-            <div class="q-hero-title" id="qHeroTitle">当前无制作中订单</div>
-            <div class="q-hero-timer num" id="qHeroTimer" hidden>00:00</div>
-          </div>
-          <div class="q-prog-track" id="qHeroProgTrack" hidden><div class="q-prog-fill" id="qHeroProgFill" style="width:0%"></div></div>
-          <div class="q-hero-foot" id="qHeroFoot">
-            <span id="qHeroStepTxt">点击右上角「+ 加单」或前往点单制作提交订单</span>
-            <span class="num" id="qHeroPct" hidden></span>
-            <div class="row" style="gap:8px;flex-wrap:wrap" id="qHeroActions">
-              <button type="button" class="q-ghost-link" id="qGoOrderTab" hidden>看相机 →</button>
-              <button type="button" class="btn sm primary" id="qHeroResumeBtn" hidden>▶ 继续制作</button>
-            </div>
-          </div>
-        </section>
-
-        <section style="display:flex;flex-direction:column;gap:10px" aria-label="待制作队列">
+      <!-- 视图 A：排队中（等高单列统一展示：制作中 / 已暂停 / 待制作） -->
+      <div id="qViewLive" style="display:flex;flex-direction:column;gap:12px">
+        <section style="display:flex;flex-direction:column;gap:10px" aria-label="订单队列">
           <div class="q-sec-head">
-            <span class="q-sec-lbl">待制作</span>
+            <span class="q-sec-lbl" id="qListHeading">排队列表</span>
             <button type="button" class="q-link-btn" id="qTogglePendingBatch">批量管理</button>
           </div>
           <div class="q-batch-bar" id="qPendingBatchBar" hidden>
@@ -565,10 +535,10 @@
             </div>
           </div>
           <div class="q-list" id="qPendingList">
-            <div class="q-empty">暂无待制作订单</div>
+            <div class="q-empty">暂无排队订单，点右上角「+ 加单」或前往「点单制作」提交新单</div>
           </div>
           <div class="q-foot-hint">
-            <span>拖动卡片调整顺序</span>
+            <span>待制作订单支持拖动调序</span>
             <span id="qFeedback"></span>
           </div>
         </section>
@@ -1418,8 +1388,8 @@
   };
 
   // ==================== 订单队列管理（v3 极简留白 · 拖拽插队 · 按需批量 · 快速加单 · Agent 续作定位） ====================
-  const qStatusLabel = {pending:'待制作', making:'制作中', completed:'已完成', failed:'失败', cancelled:'已取消'};
-  const qStatusClass = {pending:'blue', making:'warn', completed:'ok', failed:'fail', cancelled:''};
+  const qStatusLabel = {pending:'待制作', making:'制作中', paused:'已暂停', completed:'已完成', failed:'失败', cancelled:'已取消'};
+  const qStatusClass = {pending:'blue', making:'ok', paused:'warn', completed:'ok', failed:'fail', cancelled:''};
   function fmtElapsed(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));
     const m = Math.floor(s / 60), r = s % 60;
@@ -1452,7 +1422,7 @@
       renderQueue(queueSnap);
       syncControls();
     }
-    if (path === '/api/queue/clear_history') refreshRunState();
+    if (path === '/api/queue/clear_history' || path === '/api/queue/cancel') refreshRunState();
     return data;
   }
 
@@ -1480,47 +1450,103 @@
     $('btnStripResume').textContent = (q.paused && q.active) ? '▶ 恢复排队' : '▶ 继续制作';
     if (q.paused) {
       const why = formatError(q.pause_reason) || '等待人工处理';
-      $('orderQueueStripTxt').textContent = pendingN > 0
-        ? `⚠ 队列已暂停（${why}）· 剩余 ${pendingN} 单待制作`
-        : `⚠ 队列已暂停（${why}）· 暂无待制作单`;
+      $('orderQueueStripTxt').textContent = total > 0
+        ? `⚠ 队列已暂停（${why}）· 共 ${total} 单排队中`
+        : `⚠ 队列已暂停（${why}）· 暂无排队单`;
     } else {
       const next = q.pending?.[0];
-      const nextTxt = next ? ` · 下一单 ${next.display_no}（${Math.max(1, next.eta_start_min || 2)} 分钟后）` : '';
+      const nextTxt = next ? ` · 下一单 ${next.display_no}（约 ${Math.max(1, next.eta_start_min || 2)} 分钟后）` : '';
       $('orderQueueStripTxt').textContent = `排队中 ${total} 单${nextTxt}`;
     }
   }
 
   function renderPendingList(q) {
+    const active = q.active || null;
+    const pausedOrder = q.paused_order || null;
     const pending = q.pending || [];
-    const pendingIds = new Set(pending.map(item => item.order_id));
-    for (const id of [...qSelectedPending]) if (!pendingIds.has(id)) qSelectedPending.delete(id);
+    const cancelable = [...(pausedOrder ? [pausedOrder] : []), ...pending];
+    const cancelableIds = new Set(cancelable.map(item => item.order_id));
+    for (const id of [...qSelectedPending]) if (!cancelableIds.has(id)) qSelectedPending.delete(id);
+
+    const headEl = $('qListHeading');
+    if (q.paused) {
+      headEl.innerHTML = `<span class="dot fail"></span><span>排队列表 · ${esc(formatError(q.pause_reason) || '已暂停')}</span>`;
+    } else if (active) {
+      headEl.innerHTML = `<span class="dot pulse"></span><span>排队列表 · 制作中</span>`;
+    } else {
+      headEl.textContent = '排队列表';
+    }
 
     const toggleBtn = $('qTogglePendingBatch');
-    toggleBtn.hidden = pending.length === 0 && !qPendingBatch;
+    toggleBtn.hidden = cancelable.length === 0 && !qPendingBatch;
     toggleBtn.textContent = qPendingBatch ? '完成' : '批量管理';
     toggleBtn.classList.toggle('active', qPendingBatch);
     $('qPendingBatchBar').hidden = !qPendingBatch;
-    $('qClearAllPending').disabled = pending.length === 0;
+    $('qClearAllPending').disabled = cancelable.length === 0;
     $('qCancelSelected').disabled = qSelectedPending.size === 0;
     $('qCancelSelected').textContent = `取消选中 (${qSelectedPending.size})`;
-    $('qSelectAllPending').checked = pending.length > 0 && qSelectedPending.size === pending.length;
-    $('qSelectAllPending').indeterminate = qSelectedPending.size > 0 && qSelectedPending.size < pending.length;
+    $('qSelectAllPending').checked = cancelable.length > 0 && qSelectedPending.size === cancelable.length;
+    $('qSelectAllPending').indeterminate = qSelectedPending.size > 0 && qSelectedPending.size < cancelable.length;
 
     if (qDraggingId) return; // 拖拽期间不重建 DOM，避免浏览器中断拖动。
     const box = $('qPendingList');
-    if (!pending.length) {
-      box.innerHTML = '<div class="q-empty">暂无待制作订单</div>';
+    if (!active && !pausedOrder && !pending.length) {
+      box.innerHTML = '<div class="q-empty">暂无排队订单，点右上角「+ 加单」或前往「点单制作」提交新单</div>';
       return;
     }
-    box.innerHTML = pending.map(item => {
+
+    const rowsHtml = [];
+    if (active) {
+      const remS = Number(active.remaining_s ?? Math.max(0, Number(active.est_duration_s || 120) - Number(active.elapsed_s || 0)));
+      const statusTxt = stopping
+        ? '正在刹停…'
+        : (remS > 0 ? `制作中 · 剩 ${fmtElapsed(remS)}` : `制作中 · 已用 ${fmtElapsed(active.elapsed_s)}`);
+      const steps = latestProgressObj?.steps || [];
+      const curStep = Number.isInteger(latestProgressObj?.step_index) ? steps[latestProgressObj.step_index] : null;
+      const stepTag = curStep ? `<span class="q-step-tag">${esc(stepName(curStep.id, curStep.station))}</span>` : '';
+      rowsHtml.push(`<div class="q-item is-making" data-oid="${esc(active.order_id)}">
+        ${qPendingBatch ? '<span class="q-chk-spacer" aria-hidden="true"></span>' : ''}
+        <span class="q-row-icon" aria-hidden="true"><span class="dot ${stopping ? 'fail' : 'pulse'}"></span></span>
+        <span class="q-num num">${esc(active.display_no)}</span>
+        <span class="q-div" aria-hidden="true"></span>
+        <div class="q-name"><span>${esc(active.order)}</span>${stepTag}</div>
+        <span class="q-eta making num">${esc(statusTxt)}</span>
+        <button type="button" class="q-link-btn" data-go-order title="查看实时画面与步骤">看画面 →</button>
+      </div>`);
+    }
+
+    if (pausedOrder) {
+      const chkHtml = qPendingBatch
+        ? `<input type="checkbox" class="q-chk" data-pchk="${esc(pausedOrder.order_id)}"${qSelectedPending.has(pausedOrder.order_id) ? ' checked' : ''} aria-label="选中 ${esc(pausedOrder.display_no)}">`
+        : '';
+      const isErr = Boolean(pausedOrder.abort_reason) && !['manual_stop', 'manual_pause'].includes(pausedOrder.abort_reason);
+      const stepLabel = pausedOrder.failed_step && pausedOrder.failed_step !== 'interrupted'
+        ? stepName(pausedOrder.failed_step, pausedOrder.failed_station)
+        : '';
+      const statusTxt = isErr
+        ? (pausedOrder.abort_reason === 'service_restarted' ? '重启中断 · 已暂停' : `异常暂停${stepLabel ? ' · ' + stepLabel : ''}`)
+        : `已暂停${stepLabel ? ' · ' + stepLabel : ''}`;
+      rowsHtml.push(`<div class="q-item is-paused" data-oid="${esc(pausedOrder.order_id)}">
+        ${chkHtml}
+        <span class="q-row-icon paused" aria-hidden="true">❚❚</span>
+        <span class="q-num num">${esc(pausedOrder.display_no)}</span>
+        <span class="q-div" aria-hidden="true"></span>
+        <div class="q-name"><span>${esc(pausedOrder.order)}</span></div>
+        <span class="q-eta ${isErr ? 'fail' : 'paused'} num">${esc(statusTxt)}</span>
+        <button type="button" class="btn sm primary" data-presume="${esc(pausedOrder.order_id)}">▶ 继续</button>
+        <button type="button" class="q-x" data-pcancel="${esc(pausedOrder.order_id)}" title="取消该单并移入历史" aria-label="取消 ${esc(pausedOrder.display_no)}">×</button>
+      </div>`);
+    }
+
+    for (const item of pending) {
       const chkHtml = qPendingBatch
         ? `<input type="checkbox" class="q-chk" data-pchk="${esc(item.order_id)}"${qSelectedPending.has(item.order_id) ? ' checked' : ''} aria-label="选中 ${esc(item.display_no)}">`
         : '';
       const etaTxt = q.paused
         ? (item.eta_start_min > 0 ? `暂停 · ${item.eta_start_min} 分钟后` : '暂停 · 下一单')
-        : (item.eta_start_min > 0 ? `${item.eta_start_min} 分钟后` : '即将开始');
+        : (item.eta_start_min > 0 ? `约 ${item.eta_start_min} 分钟后` : '即将开始');
       const requeueTag = item.source === 'requeue' ? '<span class="badge warn" style="padding:2px 7px;font-size:11px">重做</span>' : '';
-      return `<div class="q-item" draggable="true" data-oid="${esc(item.order_id)}">
+      rowsHtml.push(`<div class="q-item" draggable="true" data-oid="${esc(item.order_id)}">
         ${chkHtml}
         <span class="q-grip" aria-hidden="true">⋮⋮</span>
         <span class="q-num num">${esc(item.display_no)}</span>
@@ -1528,9 +1554,12 @@
         <div class="q-name"><span>${esc(item.order)}</span>${requeueTag}</div>
         <span class="q-eta num${q.paused ? ' paused' : ''}">${esc(etaTxt)}</span>
         <button type="button" class="q-x" data-pcancel="${esc(item.order_id)}" title="取消该单" aria-label="取消 ${esc(item.display_no)}">×</button>
-      </div>`;
-    }).join('');
+      </div>`);
+    }
+    box.innerHTML = rowsHtml.join('');
 
+    box.querySelectorAll('[data-go-order]').forEach(btn => btn.onclick = () => switchMainTab('order'));
+    box.querySelectorAll('[data-presume]').forEach(btn => btn.onclick = () => openResumeModal({orderId: btn.dataset.presume}));
     box.querySelectorAll('[data-pchk]').forEach(el => el.onchange = () => {
       if (el.checked) qSelectedPending.add(el.dataset.pchk); else qSelectedPending.delete(el.dataset.pchk);
       renderPendingList(queueSnap || q);
@@ -1539,7 +1568,7 @@
       e.stopPropagation();
       try {
         await queuePost('/api/queue/cancel', {order_ids: [btn.dataset.pcancel]}, '取消失败');
-        setQueueFeedback('已取消该待制作单');
+        setQueueFeedback('已取消该订单');
       } catch (err) { setQueueFeedback('取消失败：' + err.message); }
     });
     box.querySelectorAll('.q-item[draggable="true"]').forEach(row => {
@@ -1707,81 +1736,12 @@
     $('qBtnResume').textContent = (q.paused && q.active) ? '▶ 恢复排队' : '▶ 继续制作';
 
     renderOrderQueueStrip(q);
-
-    // 主状态卡（制作中 / 暂停待介入 / 空闲）
-    const hero = $('qHeroCard');
-    const latestHist = q.history?.[0] || null;
-    if (q.active) {
-      hero.className = 'q-hero';
-      $('qHeroDot').className = stopping ? 'dot fail' : 'dot pulse';
-      $('qHeroTagTxt').textContent = stopping
-        ? '正在刹停并中止…'
-        : (q.paused ? '制作中 · 本单完成后暂停' : '制作中');
-      $('qHeroTitle').textContent = `${q.active.display_no}  ${q.active.order}`;
-      $('qHeroTimer').textContent = fmtElapsed(q.active.elapsed_s);
-      $('qHeroTimer').hidden = false;
-
-      const steps = latestProgressObj?.steps || [];
-      const doneN = steps.filter(s => s.verdict === 'pass').length;
-      const curStep = Number.isInteger(latestProgressObj?.step_index) ? steps[latestProgressObj.step_index] : null;
-      const pct = steps.length ? Math.round((doneN / steps.length) * 100) : 0;
-      $('qHeroProgTrack').hidden = false;
-      $('qHeroProgFill').style.width = `${Math.max(pct, steps.length ? 8 : 0)}%`;
-      $('qHeroStepTxt').textContent = curStep
-        ? `${stepName(curStep.id, curStep.station)}  ${Math.min(doneN + 1, steps.length)}/${steps.length}`
-        : (phases[latestProgressObj?.phase] || '准备执行中');
-      $('qHeroPct').textContent = `${pct}%`;
-      $('qHeroPct').hidden = !steps.length;
-
-      if (latestProgressObj?.robot_station || (Array.isArray(latestProgressObj?.robot_pose) && latestProgressObj.robot_pose.length >= 3)) {
-        const p = latestProgressObj.robot_pose;
-        const coord = Array.isArray(p) && p.length >= 3 ? ` (${Number(p[0]).toFixed(2)}, ${Number(p[1]).toFixed(2)})` : '';
-        $('qHeroLoc').textContent = `📍 ${latestProgressObj.robot_station || '实时定位'}${coord}`;
-        $('qHeroLoc').hidden = false;
-      } else {
-        $('qHeroLoc').hidden = true;
-      }
-      $('qGoOrderTab').hidden = false;
-      $('qHeroResumeBtn').hidden = true;
-    } else if (q.paused) {
-      hero.className = 'q-hero paused';
-      $('qHeroDot').className = 'dot fail';
-      $('qHeroTagTxt').textContent = '队列已暂停';
-      $('qHeroLoc').hidden = true;
-      $('qHeroTitle').textContent = formatError(q.pause_reason) || '等待人工处理后继续';
-      $('qHeroTimer').hidden = true;
-      $('qHeroProgTrack').hidden = true;
-      $('qHeroPct').hidden = true;
-      $('qGoOrderTab').hidden = true;
-      $('qHeroResumeBtn').hidden = false;
-      $('qHeroResumeBtn').textContent = '▶ 继续制作';
-      if (latestHist && latestHist.status === 'failed' && q.pause_reason !== 'manual_pause') {
-        $('qHeroStepTxt').textContent = `中断订单：${latestHist.display_no} ${latestHist.order}（${stepName(latestHist.failed_step, latestHist.failed_station) || '已停止'}）`;
-      } else {
-        const pLen = (q.pending || []).length;
-        $('qHeroStepTxt').textContent = pLen ? `尚有 ${pLen} 单待制作，点继续制作由 Agent 核查定位后执行` : '暂无待制作订单';
-      }
-    } else {
-      hero.className = 'q-hero idle';
-      $('qHeroDot').className = 'dot ok';
-      $('qHeroTagTxt').textContent = '空闲';
-      $('qHeroLoc').hidden = true;
-      $('qHeroTitle').textContent = '当前无制作中订单';
-      $('qHeroTimer').hidden = true;
-      $('qHeroProgTrack').hidden = true;
-      $('qHeroPct').hidden = true;
-      $('qHeroStepTxt').textContent = '点右上角「+ 加单」或前往「点单制作」提交新单';
-      $('qGoOrderTab').hidden = true;
-      $('qHeroResumeBtn').hidden = true;
-    }
-
     renderPendingList(q);
     renderHistoryList(q);
   }
 
   // 队列控制与批量管理事件
   $('btnStripGoQueue').onclick = () => switchMainTab('queue');
-  $('qGoOrderTab').onclick = () => switchMainTab('order');
   $('qBtnEstop').onclick = triggerGlobalEstop;
   $('qTogglePendingBatch').onclick = () => {
     qPendingBatch = !qPendingBatch;
@@ -1789,14 +1749,14 @@
     if (queueSnap) renderPendingList(queueSnap);
   };
   $('qSelectAllPending').onchange = () => {
-    const pending = queueSnap?.pending || [];
+    const cancelable = [...(queueSnap?.paused_order ? [queueSnap.paused_order] : []), ...(queueSnap?.pending || [])];
     qSelectedPending.clear();
-    if ($('qSelectAllPending').checked) pending.forEach(p => qSelectedPending.add(p.order_id));
+    if ($('qSelectAllPending').checked) cancelable.forEach(p => qSelectedPending.add(p.order_id));
     if (queueSnap) renderPendingList(queueSnap);
   };
   $('qCancelSelected').onclick = async () => {
     const ids = [...qSelectedPending];
-    if (!ids.length || !confirm(`确定取消选中的 ${ids.length} 条待制作订单？`)) return;
+    if (!ids.length || !confirm(`确定取消选中的 ${ids.length} 条订单？`)) return;
     try {
       const data = await queuePost('/api/queue/cancel', {order_ids: ids}, '取消失败');
       qSelectedPending.clear();
@@ -1804,8 +1764,8 @@
     } catch (e) { setQueueFeedback('取消失败：' + e.message); }
   };
   $('qClearAllPending').onclick = async () => {
-    const n = (queueSnap?.pending || []).length;
-    if (!n || !confirm(`确定清空全部 ${n} 条待制作订单？（不影响正在制作中的订单）`)) return;
+    const n = (queueSnap?.paused_order ? 1 : 0) + (queueSnap?.pending || []).length;
+    if (!n || !confirm(`确定清空全部 ${n} 条排队订单？（不影响正在制作中的订单）`)) return;
     try {
       const data = await queuePost('/api/queue/cancel', {clear_all: true}, '清空失败');
       qSelectedPending.clear();
@@ -2101,7 +2061,7 @@
     $('resumeModalMask').hidden = false;
     loadResumePreview(opts.orderId || null, opts.mode || null, opts.startStepIndex ?? null);
   }
-  $('btnStripResume').onclick = $('qBtnResume').onclick = $('qHeroResumeBtn').onclick = () => handleResumeAction();
+  $('btnStripResume').onclick = $('qBtnResume').onclick = () => handleResumeAction();
   $('rmCancel').onclick = closeResumeModal;
   $('resumeModalMask').onclick = e => { if (e.target === $('resumeModalMask')) closeResumeModal(); };
   $('rmRefresh').onclick = () => loadResumePreview(resumeSelectedId, resumeSelectedMode, resumeStartStepIdx);

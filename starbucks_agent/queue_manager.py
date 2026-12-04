@@ -303,8 +303,11 @@ class OrderQueueManager:
     ) -> dict[str, Any] | None:
         if explicit_order_id:
             found = self.store.get_order(explicit_order_id)
-            if found and found.get("status") == "failed":
+            if found and found.get("status") in {"paused", "failed"}:
                 return found
+        paused_order = snap.get("paused_order")
+        if isinstance(paused_order, dict) and paused_order.get("status") == "paused":
+            return paused_order
         if snap.get("pause_reason") == "manual_pause":
             return None
         history = snap.get("history") or []
@@ -570,8 +573,12 @@ class OrderQueueManager:
                 )
             else:
                 self.store.restore_failed_to_top(failed_order["order_id"], resume_step_index=0)
-        elif clean_mode == "next" and clean_oid:
-            self.store.move_to_top(clean_oid)
+        elif clean_mode == "next":
+            paused_order = snap.get("paused_order")
+            if isinstance(paused_order, dict) and paused_order.get("order_id"):
+                self.store.finalize_paused_order(str(paused_order["order_id"]))
+            if clean_oid:
+                self.store.move_to_top(clean_oid)
 
         snap = self.store.set_paused(False, reason="")
         self._wake()
@@ -653,16 +660,21 @@ class OrderQueueManager:
                 cup_summary = summaries[-1] if summaries and isinstance(summaries[-1], dict) else None
                 ok = bool(result.get("ok")) and not stop_event.is_set() and not bool(result.get("stopped"))
                 abort_reason, failed_step, failed_station = _extract_failure_info(result)
-                self.store.mark_finished(
-                    order_id,
-                    ok=ok,
-                    summary=cup_summary,
-                    abort_reason="" if ok else (abort_reason or "order_failed"),
-                    failed_step="" if ok else failed_step,
-                    failed_station="" if ok else failed_station,
-                )
-                if not ok:
+                if ok:
+                    self.store.mark_finished(
+                        order_id,
+                        ok=True,
+                        summary=cup_summary,
+                    )
+                else:
                     pause_reason = abort_reason or ("manual_stop" if stop_event.is_set() else "order_failed")
+                    self.store.mark_paused(
+                        order_id,
+                        summary=cup_summary,
+                        abort_reason=pause_reason,
+                        failed_step=failed_step,
+                        failed_station=failed_station,
+                    )
                     self.store.set_paused(True, reason=pause_reason)
                 with self._control_lock:
                     self._on_run_finish(run_id, result)

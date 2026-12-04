@@ -15,7 +15,7 @@ from typing import Any, Protocol
 DEFAULT_EST_ORDER_S = 120
 SCHEMA_VERSION = 1
 TERMINAL_STATUSES = ("completed", "failed", "cancelled")
-ALL_STATUSES = ("pending", "making", "completed", "failed", "cancelled")
+ALL_STATUSES = ("pending", "making", "paused", "completed", "failed", "cancelled")
 
 
 class OrderStore(Protocol):
@@ -37,6 +37,24 @@ class OrderStore(Protocol):
     def next_pending(self) -> dict[str, Any] | None: ...
 
     def mark_making(self, order_id: str) -> dict[str, Any] | None: ...
+
+    def mark_paused(
+        self,
+        order_id: str,
+        *,
+        summary: dict[str, Any] | None = None,
+        abort_reason: str = "",
+        failed_step: str = "",
+        failed_station: str = "",
+    ) -> dict[str, Any] | None: ...
+
+    def finalize_paused_order(
+        self,
+        order_id: str,
+        *,
+        status: str | None = None,
+        abort_reason: str | None = None,
+    ) -> dict[str, Any] | None: ...
 
     def mark_finished(
         self,
@@ -355,6 +373,83 @@ class SQLiteOrderStore:
                 return None
             return self.get_order(order_id, include_summary=False)
 
+    def mark_paused(
+        self,
+        order_id: str,
+        *,
+        summary: dict[str, Any] | None = None,
+        abort_reason: str = "",
+        failed_step: str = "",
+        failed_station: str = "",
+    ) -> dict[str, Any] | None:
+        """将执行中被暂停或异常中断的订单保留在队列首位（status='paused'），不提前移入历史。"""
+        summary_text = json.dumps(summary, ensure_ascii=False) if isinstance(summary, dict) else ""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT meta_json, summary_json FROM orders WHERE order_id = ?",
+                (order_id,),
+            ).fetchone()
+            meta = self._parse_json(row["meta_json"], {}) if row else {}
+            if not isinstance(meta, dict):
+                meta = {}
+            meta.pop("resume_step_index", None)
+            meta.pop("resume_prior_steps", None)
+            final_summary = summary_text if summary_text else (str(row["summary_json"] or "") if row else "")
+            self._conn.execute(
+                "UPDATE orders SET status = 'paused', finished_at = NULL, abort_reason = ?, "
+                "failed_step = ?, failed_station = ?, meta_json = ?, summary_json = ? "
+                "WHERE order_id = ?",
+                (
+                    str(abort_reason or "")[:300],
+                    str(failed_step or "")[:64],
+                    str(failed_station or "")[:80],
+                    json.dumps(meta, ensure_ascii=False),
+                    final_summary,
+                    order_id,
+                ),
+            )
+            self._conn.commit()
+            return self.get_order(order_id, include_summary=True)
+
+    def finalize_paused_order(
+        self,
+        order_id: str,
+        *,
+        status: str | None = None,
+        abort_reason: str | None = None,
+    ) -> dict[str, Any] | None:
+        """当人工明确跳过或放弃已暂停订单时，才将其结案移入历史记录。"""
+        now = time.time()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT status, abort_reason, meta_json FROM orders WHERE order_id = ?",
+                (order_id,),
+            ).fetchone()
+            if row is None or str(row["status"]) != "paused":
+                return None
+            existing_reason = str(row["abort_reason"] or "")
+            final_reason = str(abort_reason) if abort_reason is not None else existing_reason
+            if status in TERMINAL_STATUSES:
+                final_status = str(status)
+            elif existing_reason in {"", "manual_stop", "manual_pause", "cancelled_by_admin"}:
+                final_status = "cancelled"
+                if not final_reason or final_reason == "manual_stop":
+                    final_reason = "cancelled_by_admin"
+            else:
+                final_status = "failed"
+            meta = self._parse_json(row["meta_json"], {})
+            if not isinstance(meta, dict):
+                meta = {}
+            meta.pop("resume_step_index", None)
+            meta.pop("resume_prior_steps", None)
+            self._conn.execute(
+                "UPDATE orders SET status = ?, finished_at = ?, abort_reason = ?, meta_json = ? "
+                "WHERE order_id = ?",
+                (final_status, now, final_reason[:300], json.dumps(meta, ensure_ascii=False), order_id),
+            )
+            self._conn.commit()
+            return self.get_order(order_id, include_summary=True)
+
     def mark_finished(
         self,
         order_id: str,
@@ -406,7 +501,7 @@ class SQLiteOrderStore:
             return self.snapshot()
 
     def recover_after_restart(self) -> dict[str, Any]:
-        """进程重启自检：中断中的 making 订单安全标为 failed，存在待做/中断单时自动暂停队列。"""
+        """进程重启自检：中断中的 making 订单安全留在本队列首位（status='paused'），存在待做/暂停单时自动暂停队列。"""
         now = time.time()
         with self._lock:
             making_rows = self._conn.execute(
@@ -415,15 +510,18 @@ class SQLiteOrderStore:
             interrupted = [str(r["order_id"]) for r in making_rows]
             for oid in interrupted:
                 self._conn.execute(
-                    "UPDATE orders SET status = 'failed', finished_at = ?, "
+                    "UPDATE orders SET status = 'paused', finished_at = NULL, "
                     "abort_reason = 'service_restarted', failed_step = 'interrupted' "
                     "WHERE order_id = ?",
-                    (now, oid),
+                    (oid,),
                 )
+            paused_count = int(
+                self._conn.execute("SELECT COUNT(*) FROM orders WHERE status = 'paused'").fetchone()[0]
+            )
             pending_count = int(
                 self._conn.execute("SELECT COUNT(*) FROM orders WHERE status = 'pending'").fetchone()[0]
             )
-            if interrupted or pending_count > 0:
+            if interrupted or paused_count > 0 or pending_count > 0:
                 reason = (
                     "service_restarted_interrupted"
                     if interrupted
@@ -540,8 +638,8 @@ class SQLiteOrderStore:
             orig = self.get_order(clean, include_summary=True)
             if orig is None:
                 raise KeyError(f"订单不存在: {clean}")
-            if orig["status"] != "failed":
-                raise ValueError("只有失败/中断订单支持原地重做或继续本单")
+            if orig["status"] not in ("paused", "failed"):
+                raise ValueError("只有已暂停或失败订单支持原地重做或继续本单")
             min_row = self._conn.execute(
                 "SELECT MIN(queue_pos) AS mn FROM orders WHERE status = 'pending'"
             ).fetchone()
@@ -583,13 +681,13 @@ class SQLiteOrderStore:
         *,
         clear_all: bool = False,
     ) -> tuple[int, dict[str, Any]]:
-        """取消单条、多选或全部待制作订单；绝不影响正在制作中的订单。"""
+        """取消单条、多选或全部待制作/已暂停订单；绝不影响正在制作中的订单。"""
         now = time.time()
         with self._lock:
             if clear_all:
                 cur = self._conn.execute(
                     "UPDATE orders SET status = 'cancelled', finished_at = ?, "
-                    "abort_reason = 'cancelled_by_admin' WHERE status = 'pending'",
+                    "abort_reason = 'cancelled_by_admin' WHERE status IN ('pending', 'paused')",
                     (now,),
                 )
                 cancelled = cur.rowcount
@@ -601,11 +699,22 @@ class SQLiteOrderStore:
                 cur = self._conn.execute(
                     f"UPDATE orders SET status = 'cancelled', finished_at = ?, "
                     f"abort_reason = 'cancelled_by_admin' "
-                    f"WHERE status = 'pending' AND order_id IN ({placeholders})",
+                    f"WHERE status IN ('pending', 'paused') AND order_id IN ({placeholders})",
                     (now, *clean_ids),
                 )
                 cancelled = cur.rowcount
             self._normalize_pending_positions_locked()
+            # 取消后若队列已完全清空（无制作中、无暂停单、无排队单），解除空队列暂停态。
+            active_left = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) FROM orders WHERE status IN ('making', 'paused', 'pending')"
+                ).fetchone()[0]
+            )
+            if active_left == 0:
+                self._conn.execute(
+                    "UPDATE queue_state SET paused = 0, pause_reason = '', updated_at = ? WHERE id = 1",
+                    (now,),
+                )
             self._conn.commit()
             return int(cancelled), self.snapshot()
 
@@ -623,10 +732,10 @@ class SQLiteOrderStore:
                     "DELETE FROM orders WHERE status IN ('completed', 'failed', 'cancelled')"
                 )
                 deleted = cur.rowcount
-                # 队列完全空闲（无制作中、无待制作单）时自动归零当日单号并解除空队列暂停态，下次下单从 #1 开始。
+                # 队列完全空闲（无制作中、无暂停单、无待制作单）时自动归零当日单号并解除空队列暂停态，下次下单从 #1 开始。
                 active_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM orders WHERE status IN ('making', 'pending')"
+                        "SELECT COUNT(*) FROM orders WHERE status IN ('making', 'paused', 'pending')"
                     ).fetchone()[0]
                 )
                 if active_cnt == 0:
@@ -657,22 +766,36 @@ class SQLiteOrderStore:
 
     def _compute_active_and_pending_locked(
         self, now: float
-    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
         making_row = self._conn.execute(
             "SELECT * FROM orders WHERE status = 'making' ORDER BY started_at ASC LIMIT 1"
         ).fetchone()
+        paused_row = self._conn.execute(
+            "SELECT * FROM orders WHERE status = 'paused' ORDER BY COALESCE(started_at, created_at) ASC LIMIT 1"
+        ).fetchone()
         active: dict[str, Any] | None = None
+        paused_order: dict[str, Any] | None = None
         ahead_count = 0
         ahead_s = 0
         if making_row is not None:
             active = self._row_to_dict(making_row, include_summary=False)
             started = active["started_at"] or now
-            active["elapsed_s"] = max(0, int(now - started))
+            elapsed_s = max(0, int(now - started))
+            active["elapsed_s"] = elapsed_s
+            active["remaining_s"] = max(0, int(active["est_duration_s"]) - elapsed_s)
             active["orders_ahead"] = 0
             active["eta_start_s"] = 0
             active["eta_start_min"] = 0
-            ahead_count = 1
-            ahead_s = int(active["est_duration_s"])
+            ahead_count += 1
+            ahead_s += int(active["est_duration_s"])
+        if paused_row is not None:
+            paused_order = self._row_to_dict(paused_row, include_summary=True)
+            paused_order["remaining_s"] = int(paused_order["est_duration_s"])
+            paused_order["orders_ahead"] = ahead_count
+            paused_order["eta_start_s"] = ahead_s
+            paused_order["eta_start_min"] = int(math.ceil(ahead_s / 60.0)) if ahead_s > 0 else 0
+            ahead_count += 1
+            ahead_s += int(paused_order["est_duration_s"])
 
         pending_rows = self._conn.execute(
             "SELECT * FROM orders WHERE status = 'pending' "
@@ -688,7 +811,7 @@ class SQLiteOrderStore:
             pending.append(item)
             ahead_count += 1
             ahead_s += int(item["est_duration_s"])
-        return active, pending
+        return active, paused_order, pending
 
     def snapshot(self, *, history_limit: int = 80) -> dict[str, Any]:
         now = time.time()
@@ -698,7 +821,7 @@ class SQLiteOrderStore:
             ).fetchone()
             paused = bool(state_row["paused"]) if state_row else False
             pause_reason = str(state_row["pause_reason"] or "") if state_row else ""
-            active, pending = self._compute_active_and_pending_locked(now)
+            active, paused_order, pending = self._compute_active_and_pending_locked(now)
 
             history_rows = self._conn.execute(
                 "SELECT * FROM orders WHERE status IN ('completed', 'failed', 'cancelled') "
@@ -716,14 +839,17 @@ class SQLiteOrderStore:
                 if st in counts:
                     counts[st] = int(row["cnt"])
 
-            total_active = (1 if active else 0) + len(pending)
-            total_est_s = (int(active["est_duration_s"]) if active else 0) + sum(
-                int(item["est_duration_s"]) for item in pending
+            total_active = (1 if active else 0) + (1 if paused_order else 0) + len(pending)
+            total_est_s = (
+                (int(active["est_duration_s"]) if active else 0)
+                + (int(paused_order["est_duration_s"]) if paused_order else 0)
+                + sum(int(item["est_duration_s"]) for item in pending)
             )
             return {
                 "paused": paused,
                 "pause_reason": pause_reason,
                 "active": active,
+                "paused_order": paused_order,
                 "pending": pending,
                 "history": history,
                 "counts": counts,
@@ -735,7 +861,7 @@ class SQLiteOrderStore:
             }
 
     def list_by_device(self, device_id: str, *, recent_window_s: float = 900.0) -> dict[str, Any]:
-        """预留接口：按设备指纹查询该设备正在制作/排队及近期完成的订单，供未来扫码页直接调用。"""
+        """预留接口：按设备指纹查询该设备正在制作/暂停/排队及近期完成的订单，供未来扫码页直接调用。"""
         clean = str(device_id or "").strip()
         now = time.time()
         with self._lock:
@@ -744,6 +870,8 @@ class SQLiteOrderStore:
             if clean:
                 if snap["active"] and snap["active"]["device_id"] == clean:
                     my_orders.append(snap["active"])
+                if snap["paused_order"] and snap["paused_order"]["device_id"] == clean:
+                    my_orders.append(snap["paused_order"])
                 for item in snap["pending"]:
                     if item["device_id"] == clean:
                         my_orders.append(item)

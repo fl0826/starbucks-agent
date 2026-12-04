@@ -723,6 +723,19 @@ class Handler(BaseHTTPRequestHandler):
                 if not clear_all and not isinstance(raw_ids, list):
                     raise ValueError("请指定要取消的 order_id / order_ids 或设置 clear_all=true")
                 cancelled, snap = qm.cancel_pending(raw_ids if isinstance(raw_ids, list) else None, clear_all=clear_all)
+                if cancelled > 0:
+                    cls = type(self)
+                    with cls.control_lock:
+                        cur_run_id = cls.run_id if cls.active_stop_event is None else None
+                    if cur_run_id:
+                        run_order_id = str(cur_run_id).split(":", 1)[0]
+                        order_row = qm.store.get_order(run_order_id)
+                        if order_row is None or order_row.get("status") == "cancelled":
+                            with cls.control_lock:
+                                if cls.active_stop_event is None and cls.run_id == cur_run_id:
+                                    cls.run_id = None
+                                    cls.progress = None
+                                    cls.result = None
                 self._json(200, {"ok": True, "cancelled": cancelled, "queue": snap})
                 return
             if path == "/api/queue/clear_history":

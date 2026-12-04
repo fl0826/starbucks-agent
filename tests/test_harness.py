@@ -2673,11 +2673,14 @@ class TestOrderQueue(unittest.TestCase):
                 self.assertEqual(recovered["pause_reason"], "service_restarted_interrupted")
                 self.assertEqual(recovered["recovered_interrupted"], [ids[4]])
                 self.assertIsNone(recovered["active"])
+                self.assertEqual(recovered["paused_order"]["order_id"], ids[4])
+                self.assertEqual(recovered["paused_order"]["status"], "paused")
+                self.assertEqual(recovered["paused_order"]["abort_reason"], "service_restarted")
                 self.assertEqual([p["seq_no"] for p in recovered["pending"]], [2, 3, 4])
+                self.assertEqual(recovered["total_active"], 4)
                 hist_by_seq = {h["seq_no"]: h for h in recovered["history"]}
                 self.assertEqual(hist_by_seq[1]["status"], "completed")
-                self.assertEqual(hist_by_seq[5]["status"], "failed")
-                self.assertEqual(hist_by_seq[5]["abort_reason"], "service_restarted")
+                self.assertNotIn(5, hist_by_seq)  # 重启中断单留在队列首位（paused），不提前移入历史
             finally:
                 reopened.close()
 
@@ -2919,8 +2922,9 @@ class TestOrderQueue(unittest.TestCase):
                     paused_snap = wait_until(_poll_paused)
                     self.assertEqual(robot_state["station"], "制冰机")
                     self.assertEqual(paused_snap["pending"][0]["order_id"], second_id)
-                    self.assertEqual(paused_snap["history"][0]["status"], "failed")
-                    self.assertEqual(paused_snap["history"][0]["order_id"], first_id)
+                    self.assertEqual(paused_snap["paused_order"]["status"], "paused")
+                    self.assertEqual(paused_snap["paused_order"]["order_id"], first_id)
+                    self.assertEqual(paused_snap["history"], [])  # 异常暂停单留在队列首位，不提前移入历史
 
                     # 对失败单点「一键重做并置顶」→ 新单 #3 插到 #2 前面。
                     code_rq, res_rq = req("/api/queue/requeue", method="POST", body={"order_id": first_id})
@@ -3037,16 +3041,21 @@ class TestOrderQueue(unittest.TestCase):
                         time.sleep(0.03)
                     self.assertTrue(snap["paused"])
                     self.assertEqual(len(snap["pending"]), 1)
-                    self.assertEqual(snap["history"][0]["status"], "failed")
-                    self.assertEqual(snap["history"][0]["abort_reason"], "manual_stop")
+                    self.assertEqual(snap["total_active"], 2)  # 暂停单 #1 留在队列首位 + #2 待制作
+                    self.assertEqual(snap["paused_order"]["status"], "paused")
+                    self.assertEqual(snap["paused_order"]["abort_reason"], "manual_stop")
+                    self.assertEqual(snap["history"], [])  # 人工暂停不移入历史
 
-                    # 清空待制作并清空历史后，/api/status 的 run_id/result 也同步清空，让点单页回到等待订单态。
+                    # 清空排队单（含已暂停的 #1 与待制作 #2）后，自动解除空暂停并清空点单页残留结果。
                     req("/api/queue/cancel", method="POST", body={"clear_all": True})
+                    after_cancel = req("/api/status")[1]
+                    self.assertIsNone(after_cancel["run_id"])
+                    self.assertIsNone(after_cancel["result"])
+                    self.assertFalse(after_cancel["queue"]["paused"])
+                    self.assertEqual(after_cancel["queue"]["counts"]["cancelled"], 2)
                     req("/api/queue/clear_history", method="POST", body={"clear_all": True})
                     cleared_status = req("/api/status")[1]
-                    self.assertIsNone(cleared_status["run_id"])
-                    self.assertIsNone(cleared_status["result"])
-                    self.assertFalse(cleared_status["queue"]["paused"])
+                    self.assertEqual(cleared_status["queue"]["history"], [])
             finally:
                 StopQueueHandler.shutdown_queue_manager()
                 server.shutdown()
@@ -3194,9 +3203,11 @@ class TestOrderQueue(unittest.TestCase):
 
                     def _wait_ord1_paused():
                         s = req("/api/status")[1]["queue"]
-                        return s if s["paused"] and not s["active"] and s["history"] else None
+                        return s if s["paused"] and not s["active"] and s["paused_order"] else None
 
-                    wait_until(_wait_ord1_paused)
+                    ord1_paused = wait_until(_wait_ord1_paused)
+                    self.assertEqual(ord1_paused["paused_order"]["order_id"], ord1_id)
+                    self.assertEqual(ord1_paused["history"], [])  # 误触暂停留在队列首位，不进历史
                     failed_status_1 = req("/api/status")[1]
                     failed_run_id_1 = failed_status_1["run_id"]
                     self.assertTrue(str(failed_run_id_1).startswith(ord1_id + ":"))
@@ -3241,9 +3252,11 @@ class TestOrderQueue(unittest.TestCase):
 
                     def _wait_ord2_failed():
                         s = req("/api/status")[1]["queue"]
-                        return s if s["paused"] and not s["active"] and s["counts"]["failed"] == 1 else None
+                        return s if s["paused"] and not s["active"] and s["paused_order"] else None
 
-                    wait_until(_wait_ord2_failed)
+                    ord2_paused = wait_until(_wait_ord2_failed)
+                    self.assertEqual(ord2_paused["paused_order"]["order_id"], ord2_id)
+                    self.assertEqual(ord2_paused["counts"]["failed"], 0)  # 未提前移入历史
                     failed_run_id_2 = req("/api/status")[1]["run_id"]
                     _, prev2 = req("/api/queue/resume_preview")
                     self.assertEqual(prev2["mode"], "retry")

@@ -521,7 +521,14 @@ class Orchestrator:
 
         return self._stop_step(ctx, outcome)
 
-    def run_cup(self, order_text: str, cup_id: str) -> dict[str, Any]:
+    def run_cup(
+        self,
+        order_text: str,
+        cup_id: str,
+        *,
+        start_step_index: int = 0,
+        prior_steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """做一杯咖啡：解析订单 → 生成计划 → 逐步派发并验收 → 返回账本。
 
         六个阶段：
@@ -576,7 +583,36 @@ class Orchestrator:
         summary["plan"] = list(ctx.plan)
         summary["plan_source"] = "drink_yaml" if ctx.recipe.get("drink_id") else "configured_workflow"
 
+        resume_from = max(0, int(start_step_index or 0))
+        if not ctx.abort and 0 < resume_from < len(ctx.plan):
+            prior_list = prior_steps if isinstance(prior_steps, list) else []
+            for i in range(resume_from):
+                step_item = ctx.plan[i]
+                prior = prior_list[i] if i < len(prior_list) and isinstance(prior_list[i], dict) else {}
+                ctx.records.append(StepRecord(
+                    step=str(step_item["id"]),
+                    station=str(step_item.get("station") or prior.get("station") or ""),
+                    verdict=Verdict.PASS.value,
+                    instruction=str(step_item.get("instruction") or prior.get("instruction") or ""),
+                    timeout_s=float(prior.get("timeout_s", 0.0) or 0.0),
+                    nav_timeout_s=float(prior.get("nav_timeout_s", 0.0) or 0.0),
+                    completion_polls=int(prior.get("completion_polls", 0) or 0),
+                    attempts=max(1, int(prior.get("attempts", 1) or 1)),
+                    degraded=list(prior.get("degraded") or []),
+                    elapsed_s=float(prior.get("elapsed_s", 0.0) or 0.0),
+                    error=None,
+                    state="resumed_skip",
+                    attempt_verdicts=[Verdict.PASS.value],
+                    vision_reason=str(prior.get("vision_reason") or "已于中断前完成"),
+                ))
+            summary["resumed_from_step"] = resume_from
+            ctx.transition(TaskState.PLANNING, reason=f"resumed_from_step:{resume_from}")
+        else:
+            resume_from = 0
+
         for index, step_cfg in enumerate(ctx.plan):
+            if index < resume_from:
+                continue
             if ctx.abort:
                 break
             if self.rt.stop_event.is_set():

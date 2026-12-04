@@ -44,6 +44,8 @@ class OrderJob:
     attempts: int = 0
     status: str = "queued"          # queued / making / completed / stopped / failed
     summary: dict[str, Any] | None = None
+    start_step_index: int = 0
+    prior_steps: list[dict[str, Any]] | None = None
 
 
 class OrderScheduler:
@@ -63,11 +65,23 @@ class OrderScheduler:
         self.paused = False
         self.active_cup: str | None = None
 
-    def submit(self, order: str, cup_id: str) -> OrderJob:
+    def submit(
+        self,
+        order: str,
+        cup_id: str,
+        *,
+        start_step_index: int = 0,
+        prior_steps: list[dict[str, Any]] | None = None,
+    ) -> OrderJob:
         """把一张单加进队列；杯号重复直接报错，避免结果互相覆盖。"""
         if cup_id in self.jobs:
             raise ValueError(f"duplicate cup_id: {cup_id}")
-        job = OrderJob(order=order, cup_id=cup_id)
+        job = OrderJob(
+            order=order,
+            cup_id=cup_id,
+            start_step_index=max(0, int(start_step_index or 0)),
+            prior_steps=prior_steps,
+        )
         self.jobs[cup_id] = job
         self.queue.append(job)
         return job
@@ -82,7 +96,15 @@ class OrderScheduler:
             self.active_cup = job.cup_id
             job.status = "making"
             job.attempts += 1
-            summary = self.orchestrator.run_cup(job.order, job.cup_id)
+            if job.attempts == 1 and job.start_step_index > 0:
+                summary = self.orchestrator.run_cup(
+                    job.order,
+                    job.cup_id,
+                    start_step_index=job.start_step_index,
+                    prior_steps=job.prior_steps,
+                )
+            else:
+                summary = self.orchestrator.run_cup(job.order, job.cup_id)
             job.summary = summary
             abort_reason = str(summary.get("abort_reason") or "")
             non_retriable_abort = (
@@ -186,8 +208,15 @@ def run_orders(payload: dict[str, Any], *, config_path: str | None = None,
 
         orch = Orchestrator(rt, report if on_progress else None, run_id=run_id)
         scheduler = OrderScheduler(orch, cfg)
+        start_step_index = max(0, int(payload.get("start_step_index", 0) or 0))
+        prior_steps = payload.get("prior_steps") if isinstance(payload.get("prior_steps"), list) else None
         for i in range(1, cups + 1):
-            scheduler.submit(order, f"cup{i:03d}")
+            scheduler.submit(
+                order,
+                f"cup{i:03d}",
+                start_step_index=start_step_index if i == 1 else 0,
+                prior_steps=prior_steps if i == 1 else None,
+            )
         summaries = scheduler.run_pending()
     finally:
         close = getattr(rt.llm, "close", None)
@@ -407,9 +436,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, **self.get_queue_manager().snapshot()})
             return
         if path == "/api/queue/resume_preview":
-            order_id = parse_qs(url.query).get("order_id", [None])[0]
+            qs = parse_qs(url.query)
+            order_id = qs.get("order_id", [None])[0]
+            mode = qs.get("mode", [None])[0]
             try:
-                preview = self.get_queue_manager().resume_preview(order_id=order_id)
+                preview = self.get_queue_manager().resume_preview(order_id=order_id, mode=mode)
             except KeyError as exc:
                 self._json(404, {"ok": False, "error": str(exc.args[0] if exc.args else exc)})
                 return
@@ -708,7 +739,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/queue/resume":
                 oid = str(body.get("order_id") or "").strip() or None
-                snap = qm.resume(order_id=oid)
+                mode = str(body.get("mode") or "").strip() or None
+                snap = qm.resume(order_id=oid, mode=mode)
                 self._json(200, {"ok": True, "queue": snap})
                 return
             self._json(404, {"ok": False, "error": "not_found"})

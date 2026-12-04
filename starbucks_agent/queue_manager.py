@@ -264,44 +264,177 @@ class OrderQueueManager:
             "error": str(st.error or (loc.error if (loc and not loc.ok) else "") or ""),
         }
 
-    def resume_preview(self, order_id: str | None = None) -> dict[str, Any]:
-        """继续制作前的 Agent 介入核查：确定下一单 + 读取实时定位 + 核对 YAML 首步工位。"""
+    @staticmethod
+    def _extract_resumable_progress(
+        failed_order: dict[str, Any],
+        plan_steps: list[dict[str, Any]],
+    ) -> tuple[int, list[dict[str, Any]], bool]:
+        """计算失败/中断单连续通过的前缀步骤数，判断是否支持从断点续作。"""
+        summary = failed_order.get("summary")
+        if not isinstance(summary, dict):
+            return 0, [], False
+        recorded = summary.get("steps")
+        if not isinstance(recorded, list) or not recorded or not plan_steps:
+            return 0, [], False
+        passed: list[dict[str, Any]] = []
+        for idx, step_cfg in enumerate(plan_steps):
+            if idx >= len(recorded):
+                break
+            rec = recorded[idx]
+            if not isinstance(rec, dict):
+                break
+            if str(rec.get("verdict", "")) != "pass":
+                break
+            if str(rec.get("step", "")) != str(step_cfg.get("id", "")):
+                break
+            passed.append(dict(rec))
+        count = len(passed)
+        # 至少完成了 1 个非接单的实际步骤且后面还有未完成步骤，才提供「从断点继续本单」。
+        has_real_step = any(str(plan_steps[i].get("id", "")) != "accept_order" for i in range(count))
+        can_continue = count > 0 and count < len(plan_steps) and has_real_step
+        return count, passed, can_continue
+
+    def _find_interrupted_failed_order(
+        self,
+        snap: dict[str, Any],
+        *,
+        explicit_order_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        if explicit_order_id:
+            found = self.store.get_order(explicit_order_id)
+            if found and found.get("status") == "failed":
+                return found
+        if snap.get("pause_reason") == "manual_pause":
+            return None
+        history = snap.get("history") or []
+        if history and history[0].get("status") == "failed":
+            return history[0]
+        return None
+
+    def resume_preview(
+        self,
+        order_id: str | None = None,
+        *,
+        mode: str | None = None,
+    ) -> dict[str, Any]:
+        """继续制作前的 Agent 介入核查：支持「继续本单 / 重做本单 / 跳过做下一单」三模式预览。"""
         cfg = self._config_loader()
         snap = self.store.snapshot()
         pending = snap["pending"]
         robot = self._query_live_robot_pose(cfg)
+        clean_mode = str(mode or "").strip().lower() or None
+        if clean_mode is not None and clean_mode not in {"continue", "retry", "next", "unpause"}:
+            raise ValueError(f"不支持的恢复模式: {mode}")
+
+        clean_oid = str(order_id or "").strip() or None
+        failed_order = self._find_interrupted_failed_order(snap, explicit_order_id=clean_oid)
+        failed_info: dict[str, Any] | None = None
+        failed_plan: list[dict[str, Any]] = []
+        failed_passed_count = 0
+        failed_can_continue = False
+        already_requeued = False
+
+        if failed_order is not None:
+            f_recipe = resolve_recipe(failed_order["order"], None, cfg.recipes, cfg.drinks) or {}
+            failed_plan = [dict(s) for s in (f_recipe.get("plan_steps") or [])]
+            failed_passed_count, _, failed_can_continue = self._extract_resumable_progress(failed_order, failed_plan)
+            already_requeued = any(
+                (p.get("meta") or {}).get("requeue_of") == failed_order["order_id"]
+                for p in pending
+            )
+            resume_step = failed_plan[failed_passed_count] if failed_can_continue else None
+            failed_info = {
+                "order_id": failed_order["order_id"],
+                "display_no": failed_order["display_no"],
+                "order": failed_order["order"],
+                "abort_reason": failed_order.get("abort_reason", ""),
+                "failed_step": failed_order.get("failed_step", ""),
+                "failed_station": failed_order.get("failed_station", ""),
+                "can_continue": failed_can_continue,
+                "resume_step_index": failed_passed_count if failed_can_continue else 0,
+                "resume_step_id": str(resume_step.get("id", "")) if resume_step else "",
+                "resume_step_station": str(resume_step.get("station", "")) if resume_step else "",
+                "total_steps": len(failed_plan),
+            }
+
+        available_modes: list[str] = []
+        if failed_info is not None:
+            if failed_can_continue:
+                available_modes.append("continue")
+            available_modes.append("retry")
+        if pending:
+            available_modes.append("next")
+
+        # 决定当前选中模式
+        if clean_mode is not None:
+            selected_mode = clean_mode
+        elif clean_oid and any(p["order_id"] == clean_oid for p in pending):
+            selected_mode = "next"
+        elif failed_info is not None and not already_requeued:
+            if failed_can_continue and snap.get("pause_reason") == "manual_stop":
+                selected_mode = "continue"
+            else:
+                selected_mode = "retry"
+        elif pending:
+            selected_mode = "next"
+        else:
+            selected_mode = "unpause"
+
+        if selected_mode == "continue" and not failed_can_continue:
+            selected_mode = "retry" if failed_info is not None else ("next" if pending else "unpause")
+        if selected_mode == "retry" and failed_info is None:
+            selected_mode = "next" if pending else "unpause"
+
+        candidates = [
+            {
+                "order_id": item["order_id"],
+                "display_no": item["display_no"],
+                "order": item["order"],
+                "eta_start_min": item["eta_start_min"],
+            }
+            for item in pending
+        ]
 
         target: dict[str, Any] | None = None
-        if order_id:
-            clean = str(order_id).strip()
-            target = next((item for item in pending if item["order_id"] == clean), None)
-            if target is None:
-                raise KeyError(f"待制作队列中未找到订单: {clean}")
-        elif pending:
-            target = pending[0]
+        start_step_index = 0
+        if selected_mode in {"continue", "retry"}:
+            target = failed_order
+            start_step_index = failed_passed_count if selected_mode == "continue" else 0
+        elif selected_mode == "next":
+            if clean_oid and any(item["order_id"] == clean_oid for item in pending):
+                target = next(item for item in pending if item["order_id"] == clean_oid)
+            elif clean_oid and failed_order is None:
+                raise KeyError(f"待制作队列中未找到订单: {clean_oid}")
+            elif pending:
+                target = pending[0]
 
         if target is None:
             return {
                 "ok": True,
                 "paused": snap["paused"],
                 "pause_reason": snap["pause_reason"],
+                "mode": "unpause",
+                "available_modes": available_modes,
+                "failed_order": failed_info,
                 "has_target": False,
                 "target_order": None,
-                "candidates": [],
+                "candidates": candidates,
                 "robot": robot,
+                "start_step_index": 0,
                 "plan_steps": [],
                 "first_station": "",
                 "first_station_pose": [],
                 "needs_return_nav": False,
                 "distance_m": None,
                 "yaw_diff_deg": None,
-                "warnings": ["当前没有待制作订单；如需重做失败订单，请先点击失败单的「一键重做并置顶」或新下一单。"],
+                "warnings": ["当前没有待制作订单；点击下方按钮将解除暂停等待新单。"],
             }
 
         recipe = resolve_recipe(target["order"], None, cfg.recipes, cfg.drinks) or {}
         plan_steps = [dict(s) for s in (recipe.get("plan_steps") or [])]
+        remaining_steps = plan_steps[start_step_index:]
         first_station = ""
-        for step in plan_steps:
+        for step in remaining_steps:
             st = str(step.get("station") or "").strip()
             if st and _station_is_navigable(cfg, st):
                 first_station = st
@@ -325,6 +458,10 @@ class OrderQueueManager:
                 needs_return_nav = True
 
         warnings: list[str] = []
+        if selected_mode == "continue" and start_step_index > 0:
+            warnings.append(f"将沿用原单号 {target['display_no']}，跳过已完成的第 1–{start_step_index} 步，从第 {start_step_index + 1} 步继续执行。")
+        elif selected_mode == "retry":
+            warnings.append(f"将沿用原单号 {target['display_no']} 从第 1 步完整重做（不产生重复新单号）。")
         if cfg.navigation_enabled and first_station:
             if not robot["nav_online"]:
                 warnings.append(f"导航服务 8002 当前离线或异常（{robot['error'] or 'unreachable'}），启动后回位会失败。")
@@ -334,27 +471,27 @@ class OrderQueueManager:
                 warnings.append("当前未标定软原点（使用底盘默认硬件原点），请确认现场坐标基准一致。")
             if needs_return_nav:
                 dist_hint = f"（当前偏离约 {distance_m:.2f}m）" if distance_m is not None else ""
-                warnings.append(f"机器人当前不在「{first_station}」{dist_hint}，确认继续后 Agent 将先经安全门禁导航回到「{first_station}」，再严格按 YAML 执行。")
+                warnings.append(f"机器人当前不在「{first_station}」{dist_hint}，确认后 Agent 将先经安全门禁导航前往「{first_station}」，再严格按 YAML 执行。")
 
         return {
             "ok": True,
             "paused": snap["paused"],
             "pause_reason": snap["pause_reason"],
+            "mode": selected_mode,
+            "available_modes": available_modes,
+            "failed_order": failed_info,
             "has_target": True,
             "target_order": target,
-            "candidates": [
-                {
-                    "order_id": item["order_id"],
-                    "display_no": item["display_no"],
-                    "order": item["order"],
-                    "eta_start_min": item["eta_start_min"],
-                }
-                for item in pending
-            ],
+            "candidates": candidates,
             "robot": robot,
+            "start_step_index": start_step_index,
             "plan_steps": [
-                {"id": str(s.get("id", "")), "station": str(s.get("station", ""))}
-                for s in plan_steps
+                {
+                    "id": str(s.get("id", "")),
+                    "station": str(s.get("station", "")),
+                    "already_passed": idx < start_step_index,
+                }
+                for idx, s in enumerate(plan_steps)
             ],
             "first_station": first_station,
             "first_station_pose": target_pose,
@@ -364,10 +501,35 @@ class OrderQueueManager:
             "warnings": warnings,
         }
 
-    def resume(self, order_id: str | None = None) -> dict[str, Any]:
-        """解除暂停；若指定了待制作订单，先将其置顶作为下一单，再唤醒串行调度线程。"""
-        if order_id:
-            self.store.move_to_top(str(order_id).strip())
+    def resume(self, order_id: str | None = None, *, mode: str | None = None) -> dict[str, Any]:
+        """解除暂停并按选定模式恢复：continue（断点继续本单）/ retry（原单重做）/ next（做下一单）/ unpause（仅取消软暂停）。"""
+        clean_mode = str(mode or "next").strip().lower()
+        clean_oid = str(order_id or "").strip() or None
+        if clean_mode not in {"continue", "retry", "next", "unpause"}:
+            raise ValueError(f"不支持的恢复模式: {mode}")
+
+        if clean_mode in {"continue", "retry"}:
+            cfg = self._config_loader()
+            snap = self.store.snapshot()
+            failed_order = self._find_interrupted_failed_order(snap, explicit_order_id=clean_oid)
+            if failed_order is None:
+                raise KeyError("未找到可重做或续作的失败订单")
+            if clean_mode == "continue":
+                recipe = resolve_recipe(failed_order["order"], None, cfg.recipes, cfg.drinks) or {}
+                plan_steps = [dict(s) for s in (recipe.get("plan_steps") or [])]
+                passed_count, prior_steps, can_continue = self._extract_resumable_progress(failed_order, plan_steps)
+                if not can_continue:
+                    raise ValueError("该订单无可续作的已完成步骤，请选择「重做本单」")
+                self.store.restore_failed_to_top(
+                    failed_order["order_id"],
+                    resume_step_index=passed_count,
+                    prior_steps=prior_steps,
+                )
+            else:
+                self.store.restore_failed_to_top(failed_order["order_id"], resume_step_index=0)
+        elif clean_mode == "next" and clean_oid:
+            self.store.move_to_top(clean_oid)
+
         snap = self.store.set_paused(False, reason="")
         self._wake()
         return snap
@@ -417,8 +579,15 @@ class OrderQueueManager:
 
                 result: dict[str, Any]
                 try:
+                    claimed_meta = claimed.get("meta") if isinstance(claimed.get("meta"), dict) else {}
+                    run_payload: dict[str, Any] = {"order": claimed["order"], "cups": claimed["cups"]}
+                    resume_idx = int(claimed_meta.get("resume_step_index", 0) or 0)
+                    if resume_idx > 0:
+                        run_payload["start_step_index"] = resume_idx
+                        if isinstance(claimed_meta.get("resume_prior_steps"), list):
+                            run_payload["prior_steps"] = claimed_meta["resume_prior_steps"]
                     result = self._order_runner(
-                        {"order": claimed["order"], "cups": claimed["cups"]},
+                        run_payload,
                         stop_event=stop_event,
                         on_progress=_forward_progress,
                         run_id=order_id,

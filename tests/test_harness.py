@@ -3019,6 +3019,216 @@ class TestOrderQueue(unittest.TestCase):
                 if srv_thread.is_alive():
                     srv_thread.join(timeout=1)
 
+    def test_continue_from_breakpoint_and_inplace_retry_same_order_number(self) -> None:
+        from starbucks_agent import clients
+        from starbucks_agent.queue_manager import OrderQueueManager
+        from starbucks_agent.state import NavResult, RobotStatus, VlaResult
+
+        with scratch_directory() as folder:
+            db_path = folder / "orders.db"
+            wp_file = folder / "waypoints.json"
+            wp_file.write_text(json.dumps({
+                "原点": {"x": 0.0, "y": 0.0, "yaw_rad": 0.0},
+                "制冰机": {"x": 0.0, "y": -0.3, "yaw_rad": 0.0},
+            }, ensure_ascii=False), encoding="utf-8")
+
+            with patch.dict("os.environ", {"COFFEE_WAYPOINTS_FILE": str(wp_file)}):
+                base_cfg = Config.from_env()
+            fast_drinks = deepcopy(base_cfg.drinks)
+            for drink in fast_drinks.values():
+                for step in drink.get("steps", []):
+                    step["timeout_s"] = 0.001
+                    step["stillness_interval_s"] = 0.0
+                    if "pre_wait_s" in step:
+                        step["pre_wait_s"] = 0.0
+            cfg = replace(
+                base_cfg,
+                impl="mock",
+                navigation_enabled=True,
+                mock_latency_ms=1.0,
+                step_timeout_s=0.001,
+                nav_timeout_s=5.0,
+                recovery_enabled=False,
+                drinks=fast_drinks,
+                request_impl_overrides={"vla": "remote"},
+            )
+
+            robot_state = {"station": "原点", "pose": [0.0, 0.0, 0.0]}
+            vla_calls: list[str] = []
+            nav_calls: list[tuple[str, str]] = []
+            scenario = {"phase": "interrupt_on_nav"}
+            orig_build_ports = clients.build_ports
+
+            def build_mock_ports(_cfg, faults=None):
+                ports = orig_build_ports(replace(_cfg, impl="mock", request_impl_overrides={}), faults=faults)
+
+                def fake_infer(req):
+                    vla_calls.append(req.step)
+                    if scenario["phase"] == "fail_prepare_cup" and req.step == "prepare_cup":
+                        return VlaResult(ok=False, request_id=req.request_id, error="vla_error")
+                    return VlaResult(ok=True, request_id=req.request_id, meta={"task_status": "running"})
+
+                def fake_verify(payload):
+                    if scenario["phase"] == "interrupt_on_nav" and payload["step"] == "navigate_to":
+                        # 模拟取杯贴标完成后，在导航静止检测阶段误触急停。
+                        with ResumeModeHandler.control_lock:
+                            if ResumeModeHandler.active_stop_event is not None:
+                                ResumeModeHandler.active_stop_event.set()
+                        return {"completed": False}
+                    return {"completed": True}
+
+                def fake_go_to(goal):
+                    nav_calls.append((goal.step, goal.station))
+                    target_pose = list(_cfg.stations.get(goal.station, {}).get("pose") or [0.0, 0.0, 0.0])
+                    robot_state["station"] = goal.station
+                    robot_state["pose"] = target_pose
+                    return NavResult(ok=True, request_id=goal.request_id, station=goal.station, pose=list(target_pose))
+
+                ports.vla.inner.infer = fake_infer
+                ports.vla.inner.cancel = lambda _rid, _tok="": True
+                ports.llm.inner.verify_completion = fake_verify
+                ports.nav.inner.status = lambda timeout_s=None: RobotStatus(
+                    state="ready", location=robot_state["station"], meta={"pose": list(robot_state["pose"])}
+                )
+                ports.nav.inner.current_location = lambda timeout_s=None: NavResult(
+                    ok=True, station=robot_state["station"], pose=list(robot_state["pose"])
+                )
+                ports.nav.inner.go_to = fake_go_to
+                return ports
+
+            class ResumeModeHandler(Handler):
+                run_lock = threading.Lock()
+                control_lock = threading.Lock()
+                active_stop_event = None
+                run_id = None
+                progress = None
+                result = None
+                queue_manager = None
+                orders_db_path = db_path
+
+                @classmethod
+                def config(cls):
+                    return cfg
+
+                def log_message(self, fmt, *args):
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), ResumeModeHandler)
+            srv_thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+            base_url = f"http://127.0.0.1:{server.server_port}"
+
+            def req(path: str, *, method: str = "GET", body: dict | None = None):
+                data = json.dumps(body, ensure_ascii=False).encode("utf-8") if method == "POST" else None
+                request = urllib.request.Request(
+                    base_url + path, data=data, headers={"Content-Type": "application/json"}, method=method
+                )
+                with local_http.open(request, timeout=5) as resp:
+                    return resp.status, json.load(resp)
+
+            def wait_until(pred, timeout: float = 5.0):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    val = pred()
+                    if val:
+                        return val
+                    time.sleep(0.03)
+                raise AssertionError("condition timed out")
+
+            try:
+                with patch("starbucks_agent.app._run_config", return_value=cfg), \
+                        patch("starbucks_agent.clients.build_ports", side_effect=build_mock_ports), \
+                        patch.object(
+                            OrderQueueManager,
+                            "_query_live_robot_pose",
+                            lambda _self, _c: {
+                                "navigation_enabled": True,
+                                "nav_online": True,
+                                "nav_state": "ready",
+                                "station": robot_state["station"],
+                                "pose": list(robot_state["pose"]),
+                                "origin_calibrated": True,
+                                "error": "",
+                            },
+                        ):
+                    ResumeModeHandler.init_queue_manager(db_path=db_path)
+                    srv_thread.start()
+
+                    # 场景 1：#1 完成取杯贴标后，在第 3 步误触急停 → 默认推荐「继续本单（从第 3 步续作）」。
+                    _, enq1 = req("/api/queue/enqueue", method="POST", body={"order": "中杯热拿铁", "cups": 1})
+                    ord1_id = enq1["created"][0]["order_id"]
+
+                    def _wait_ord1_paused():
+                        s = req("/api/status")[1]["queue"]
+                        return s if s["paused"] and not s["active"] and s["history"] else None
+
+                    wait_until(_wait_ord1_paused)
+                    self.assertEqual(vla_calls, ["prepare_cup"])
+                    self.assertEqual(nav_calls, [])
+
+                    _, prev1 = req("/api/queue/resume_preview")
+                    self.assertEqual(prev1["mode"], "continue")
+                    self.assertEqual(prev1["available_modes"], ["continue", "retry"])
+                    self.assertEqual(prev1["start_step_index"], 2)
+                    self.assertEqual(prev1["target_order"]["order_id"], ord1_id)
+                    self.assertEqual([s["already_passed"] for s in prev1["plan_steps"]], [True, True, False, False])
+                    self.assertEqual(prev1["first_station"], "制冰机")
+
+                    # 执行「继续本单」：沿用原单号 #1，跳过 prepare_cup（不再发 VLA），直接跑第 3、4 步。
+                    scenario["phase"] = "normal"
+                    vla_calls.clear()
+                    nav_calls.clear()
+                    code_cont, _ = req("/api/queue/resume", method="POST", body={"mode": "continue", "order_id": ord1_id})
+                    self.assertEqual(code_cont, 200)
+
+                    def _wait_ord1_done():
+                        s = req("/api/status")[1]["queue"]
+                        return s if not s["active"] and not s["pending"] and not s["paused"] and s["counts"]["completed"] == 1 else None
+
+                    done1 = wait_until(_wait_ord1_done)
+                    self.assertEqual(vla_calls, [])  # 未重复执行 prepare_cup
+                    self.assertEqual(nav_calls, [("navigate_to", "制冰机"), ("navigate_to", "原点")])
+                    self.assertEqual(done1["history"][0]["order_id"], ord1_id)
+                    self.assertEqual(done1["history"][0]["seq_no"], 1)
+                    self.assertEqual(done1["history"][0]["summary"]["resumed_from_step"], 2)
+                    self.assertEqual([s["verdict"] for s in done1["history"][0]["summary"]["steps"]], ["pass"] * 4)
+
+                    # 场景 2：#2 在第 2 步（取杯贴标）直接失败 → 仅提供「重做本单」，沿用原单号 #2 重跑不新建重复单。
+                    scenario["phase"] = "fail_prepare_cup"
+                    _, enq2 = req("/api/queue/enqueue", method="POST", body={"order": "中杯热拿铁", "cups": 1})
+                    ord2_id = enq2["created"][0]["order_id"]
+
+                    def _wait_ord2_failed():
+                        s = req("/api/status")[1]["queue"]
+                        return s if s["paused"] and not s["active"] and s["counts"]["failed"] == 1 else None
+
+                    wait_until(_wait_ord2_failed)
+                    _, prev2 = req("/api/queue/resume_preview")
+                    self.assertEqual(prev2["mode"], "retry")
+                    self.assertEqual(prev2["available_modes"], ["retry"])
+                    self.assertFalse(prev2["failed_order"]["can_continue"])
+                    self.assertEqual(prev2["target_order"]["order_id"], ord2_id)
+
+                    scenario["phase"] = "normal"
+                    vla_calls.clear()
+                    _, _ = req("/api/queue/resume", method="POST", body={"mode": "retry", "order_id": ord2_id})
+
+                    def _wait_ord2_done():
+                        s = req("/api/status")[1]["queue"]
+                        return s if not s["active"] and not s["pending"] and not s["paused"] and s["counts"]["completed"] == 2 else None
+
+                    done2 = wait_until(_wait_ord2_done)
+                    self.assertEqual(vla_calls, ["prepare_cup"])
+                    self.assertEqual(done2["counts"]["failed"], 0)  # 原地恢复，未残留失败单，也未创建 #3
+                    self.assertEqual(len(done2["history"]), 2)
+                    self.assertEqual(done2["history"][0]["order_id"], ord2_id)
+                    self.assertEqual(done2["history"][0]["seq_no"], 2)
+            finally:
+                ResumeModeHandler.shutdown_queue_manager()
+                server.shutdown()
+                server.server_close()
+                if srv_thread.is_alive():
+                    srv_thread.join(timeout=1)
+
 
 if __name__ == "__main__":
     unittest.main()

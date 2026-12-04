@@ -55,6 +55,14 @@ class OrderStore(Protocol):
 
     def requeue_order_to_top(self, order_id: str) -> tuple[dict[str, Any], dict[str, Any]]: ...
 
+    def restore_failed_to_top(
+        self,
+        order_id: str,
+        *,
+        resume_step_index: int = 0,
+        prior_steps: list[dict[str, Any]] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]: ...
+
     def cancel_pending(
         self,
         order_ids: list[str] | None = None,
@@ -360,9 +368,18 @@ class SQLiteOrderStore:
         status = "completed" if ok else "failed"
         summary_text = json.dumps(summary, ensure_ascii=False) if isinstance(summary, dict) else ""
         with self._lock:
+            row = self._conn.execute(
+                "SELECT meta_json FROM orders WHERE order_id = ?",
+                (order_id,),
+            ).fetchone()
+            meta = self._parse_json(row["meta_json"], {}) if row else {}
+            if not isinstance(meta, dict):
+                meta = {}
+            meta.pop("resume_step_index", None)
+            meta.pop("resume_prior_steps", None)
             self._conn.execute(
                 "UPDATE orders SET status = ?, finished_at = ?, abort_reason = ?, "
-                "failed_step = ?, failed_station = ?, summary_json = ? "
+                "failed_step = ?, failed_station = ?, meta_json = ?, summary_json = ? "
                 "WHERE order_id = ?",
                 (
                     status,
@@ -370,6 +387,7 @@ class SQLiteOrderStore:
                     str(abort_reason or "")[:300],
                     str(failed_step or "")[:64],
                     str(failed_station or "")[:80],
+                    json.dumps(meta, ensure_ascii=False),
                     summary_text,
                     order_id,
                 ),
@@ -500,6 +518,55 @@ class SQLiteOrderStore:
                 to_top=True,
             )
             return created[0], self.snapshot()
+
+    def restore_failed_to_top(
+        self,
+        order_id: str,
+        *,
+        resume_step_index: int = 0,
+        prior_steps: list[dict[str, Any]] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """原地把失败/中断订单放回待制作第 1 位（沿用原单号，不新建重复订单）。
+
+        resume_step_index > 0 表示从断点步骤继续本单；0 表示从第 1 步重做本单。
+        """
+        clean = str(order_id or "").strip()
+        if not clean:
+            raise ValueError("order_id 不能为空")
+        step_idx = max(0, int(resume_step_index or 0))
+        with self._lock:
+            orig = self.get_order(clean, include_summary=True)
+            if orig is None:
+                raise KeyError(f"订单不存在: {clean}")
+            if orig["status"] != "failed":
+                raise ValueError("只有失败/中断订单支持原地重做或继续本单")
+            min_row = self._conn.execute(
+                "SELECT MIN(queue_pos) AS mn FROM orders WHERE status = 'pending'"
+            ).fetchone()
+            base_pos = float(min_row["mn"]) if (min_row and min_row["mn"] is not None) else 1000.0
+            meta = dict(orig.get("meta") or {})
+            meta["retry_count"] = int(meta.get("retry_count", 0) or 0) + 1
+            if orig.get("abort_reason"):
+                meta["last_abort_reason"] = orig["abort_reason"]
+            if step_idx > 0:
+                meta["resume_step_index"] = step_idx
+                meta["resume_prior_steps"] = list(prior_steps or [])
+                meta["resume_mode"] = "continue"
+            else:
+                meta.pop("resume_step_index", None)
+                meta.pop("resume_prior_steps", None)
+                meta["resume_mode"] = "retry"
+            self._conn.execute(
+                "UPDATE orders SET status = 'pending', queue_pos = ?, started_at = NULL, "
+                "finished_at = NULL, abort_reason = '', failed_step = '', failed_station = '', "
+                "meta_json = ?, summary_json = '' WHERE order_id = ?",
+                (base_pos - 1000.0, json.dumps(meta, ensure_ascii=False), clean),
+            )
+            self._normalize_pending_positions_locked()
+            self._conn.commit()
+            restored = self.get_order(clean, include_summary=False)
+            assert restored is not None
+            return restored, self.snapshot()
 
     def cancel_pending(
         self,

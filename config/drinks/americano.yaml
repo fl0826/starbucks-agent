@@ -96,5 +96,5 @@ steps:
       lid_sealed: "NOW 画面中白色杯盖已盖紧在立体直立的蓝白饮用杯杯口上（木桌上平放的备用空杯盖不算；若左手仍盖在杯盖上方未撤开，填 false）"
       cup_at_final_spot: "NOW 画面中盖好杯盖的饮用杯已经放在中央白色矩形底盒表面左半边（紧邻金属小杯左侧），且白色底盒前方的木桌操作区已经没有饮用杯"
       hands_clear: "NOW 画面中机械臂左手和右手都已完全松开并撤离杯子与杯盖，没有手覆在杯盖上方"
-    failure_cases: [object_dropped]
+    failure_cases: [object_dropped, cup_tipped]
     timeout_s: 40.0

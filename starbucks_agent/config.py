@@ -92,7 +92,7 @@ VALID_IMPLS = frozenset({"mock", "remote"})
 VALID_FAILURE_DETECTION_MODES = frozenset({"off", "shadow", "active"})
 
 
-def _parse_case_list(raw: Any, default: tuple[str, ...] = ("object_dropped",)) -> tuple[str, ...]:
+def _parse_case_list(raw: Any, default: tuple[str, ...] = ("object_dropped", "cup_tipped")) -> tuple[str, ...]:
     """把配置里的默认异常列表规范为去重字符串元组。"""
     if raw is None:
         return default
@@ -154,9 +154,9 @@ class Config:
     vision_archive_dir: str = ""             # 非空时保存每轮送审拼图和返回 JSON，便于现场复盘
     recovery_enabled: bool = False           # 是否启用 config/recovery.yaml 恢复与急停暂停策略
     failure_detection_mode: str = "off"      # off | shadow | active（通道 2 异常检测开关）
-    anomaly_poll_interval_s: float = 2.5     # 通道 2 常规巡检间隔（秒）
+    anomaly_poll_interval_s: float = 2.0     # 通道 2 常规巡检间隔（秒）
     anomaly_watch_during_wait: bool = True   # 预留等待期（timeout_s）内是否同步开启通道 2 巡检
-    default_failure_cases: tuple[str, ...] = ("object_dropped",)  # 桌面操作步默认监控的异常类型
+    default_failure_cases: tuple[str, ...] = ("object_dropped", "cup_tipped")  # 桌面操作步默认监控的异常类型
     order_retries: int = 0                   # 整单失败后的自动重排队次数
     pause_on_order_failure: bool = True      # 失败订单暂停队列
 
@@ -326,7 +326,7 @@ class Config:
             recovery_enabled=recovery_enabled,
             failure_detection_mode=failure_detection_mode,
             anomaly_poll_interval_s=float(os.environ.get(
-                "COFFEE_ANOMALY_POLL_INTERVAL_S", runtime.get("anomaly_poll_interval_s", 2.5)
+                "COFFEE_ANOMALY_POLL_INTERVAL_S", runtime.get("anomaly_poll_interval_s", 2.0)
             )),
             anomaly_watch_during_wait=_parse_bool(os.environ.get(
                 "COFFEE_ANOMALY_WATCH_DURING_WAIT", runtime.get("anomaly_watch_during_wait", True)

@@ -835,13 +835,17 @@
       </div>
       <div id="rmLoading" class="muted" style="margin:16px 0 6px">正在读取状态…</div>
       <div id="rmBody" hidden>
+        <div class="rm-alert" id="rmFaultBanner" hidden style="margin:12px 0 0;border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.12);color:#fecaca"></div>
         <div id="rmModeWrap" hidden>
           <div class="rm-seg" id="rmModeSeg" role="tablist" aria-label="恢复对象"></div>
         </div>
         <div class="rm-order-head" id="rmOrderHead"></div>
         <select id="rmOrderSelect" class="q-select" hidden style="margin-top:14px" aria-label="选择待制作订单"></select>
         <div id="rmStepsWrap" hidden>
-          <div class="rm-steps-lbl">从哪步开始</div>
+          <div class="row-between" style="gap:8px;margin-bottom:6px">
+            <div class="rm-steps-lbl" style="margin:0">从哪步开始（默认停在中断步骤，误判可直接继续）</div>
+            <button type="button" class="btn sm" id="rmQuickRetry" hidden style="padding:3px 9px;font-size:11.5px">↺ 从头重做</button>
+          </div>
           <div class="rm-steps" id="rmSteps"></div>
         </div>
         <div class="rm-alert" id="rmWarnings" hidden></div>
@@ -966,7 +970,8 @@
     if (s === 'stillness_unconfirmed') return '未通过静止视觉门禁，禁止移动底盘';
     if (s.startsWith('visual_poll_limit_reached')) return '视觉验收达到轮数上限，流程已暂停';
     const anomalyLabels = {
-      object_dropped: '杯子掉落 / 翻倒',
+      object_dropped: '杯子掉地上 / 掉出桌面',
+      cup_tipped: '杯子翻倒在桌上 / 洒漏',
       cup_spilled: '液体洒漏',
       grasp_failed: '连续抓空 / 抓偏',
     };
@@ -1206,11 +1211,16 @@
         if (p.confirm_required > 1) tagHtml.push(`<span class="badge warn">${esc(`连续确认 ${p.confirm_streak || 0} / ${p.confirm_required}`)}</span>`);
         if (obsText[p.last_poll]) tagHtml.push(`<span class="badge warn">${esc('上轮：' + obsText[p.last_poll] + (p.last_vision_ms ? ` (${p.last_vision_ms} ms)` : ''))}</span>`);
         if (p.vision_reason) tagHtml.push(`<span class="badge warn">${esc(p.vision_reason)}</span>`);
-        const anomNames = { object_dropped: '杯子掉落/翻倒', cup_spilled: '液体洒漏', grasp_failed: '连续抓空' };
+        const anomNames = {
+          object_dropped: '杯子掉地上/掉出桌面',
+          cup_tipped: '杯子翻倒在桌上',
+          cup_spilled: '液体洒漏',
+          grasp_failed: '连续抓空',
+        };
         const aLabel = anomNames[p.anomaly_case] || p.anomaly_case || '异常';
         const aMs = p.anomaly_ms != null ? ` (${p.anomaly_ms} ms)` : '';
         if (p.anomaly_state === 'suspect') {
-          tagHtml.push(`<span class="badge fail">${esc(`⚠ 疑似${aLabel} · 防抖 ${p.anomaly_streak || 0}/${p.anomaly_required || 3}${aMs}`)}</span>`);
+          tagHtml.push(`<span class="badge fail">${esc(`⚠ 疑似${aLabel} · 防抖 ${p.anomaly_streak || 0}/${p.anomaly_required || 2}${aMs}`)}</span>`);
           if (p.anomaly_reason) tagHtml.push(`<span class="badge fail">${esc(p.anomaly_reason)}</span>`);
         } else if (p.anomaly_state === 'confirmed') {
           tagHtml.push(`<span class="badge fail">${esc(`✕ 已确认${aLabel} · 触发急停`)}</span>`);
@@ -1485,12 +1495,18 @@
     strip.hidden = false;
     strip.className = 'q-strip' + (q.paused ? ' paused' : '');
     $('btnStripResume').hidden = !q.paused;
-    $('btnStripResume').textContent = (q.paused && q.active) ? '▶ 恢复排队' : '▶ 继续制作';
+    const isAnomalyPause = q.paused && (
+      String(q.pause_reason || '').startsWith('manual_intervention_required:')
+      || String(q.pause_reason || '').startsWith('visual_anomaly:')
+    );
+    $('btnStripResume').textContent = (q.paused && q.active)
+      ? '▶ 恢复排队'
+      : (isAnomalyPause ? '▶ 人工处理（继续 / 重做 / 跳过）' : '▶ 继续制作');
     if (q.paused) {
       const why = formatError(q.pause_reason) || '等待人工处理';
       $('orderQueueStripTxt').textContent = total > 0
-        ? `⚠ 队列已暂停（${why}）· 共 ${total} 单排队中`
-        : `⚠ 队列已暂停（${why}）· 暂无排队单`;
+        ? `⚠ ${isAnomalyPause ? '异常急停' : '队列已暂停'}（${why}）· 共 ${total} 单排队中`
+        : `⚠ ${isAnomalyPause ? '异常急停' : '队列已暂停'}（${why}）· 暂无排队单`;
     } else {
       const next = q.pending?.[0];
       const nextTxt = next ? ` · 下一单 ${next.display_no}（约 ${Math.max(1, next.eta_start_min || 2)} 分钟后）` : '';
@@ -1983,18 +1999,38 @@
         ? Number(data.start_step_index || 0)
         : null;
 
-      // 仅在既有中断单又有待制作单时显示 2 栏切换；单选项不渲染无意义按钮。
+      // 展示急停/异常具体原因与误判可继续提示
+      const faultBanner = $('rmFaultBanner');
+      const fReasonRaw = fInfo?.abort_reason || data.pause_reason || '';
+      const isFaultReason = Boolean(fReasonRaw) && !['manual_stop', 'manual_pause'].includes(fReasonRaw);
+      if (fInfo && isFaultReason) {
+        const fStepTxt = fInfo.failed_step && fInfo.failed_step !== 'interrupted'
+          ? stepName(fInfo.failed_step, fInfo.failed_station) + ' · '
+          : '';
+        const mainReason = formatError(fReasonRaw);
+        const detailTxt = fInfo.failed_detail ? `（画面依据：${fInfo.failed_detail}）` : '';
+        faultBanner.hidden = false;
+        faultBanner.textContent = `⚠ ${fStepTxt}${mainReason}${detailTxt}。若确认是误判，直接点下方继续本步即可。`;
+      } else {
+        faultBanner.hidden = true;
+      }
+
+      // 只要存在暂停/失败单，就展示「处理本单 | 跳过本单（或跳过做下一单）」2 栏切换，即使后面没有排队单也能跳过本单。
       const isFailedTab = resumeSelectedMode === 'continue' || resumeSelectedMode === 'retry';
-      if (fInfo && cands.length > 0) {
+      const canSkipPaused = Boolean(fInfo && (cands.length > 0 || fInfo.can_skip));
+      if (canSkipPaused) {
         $('rmModeWrap').hidden = false;
+        const skipTabLabel = cands.length > 0 ? '跳过，做下一单' : '跳过本单';
         $('rmModeSeg').innerHTML =
           `<button type="button" data-rmtab="failed" aria-pressed="${String(isFailedTab)}">本单 ${esc(fInfo.display_no)}</button>` +
-          `<button type="button" data-rmtab="next" aria-pressed="${String(!isFailedTab)}">跳过，做下一单</button>`;
+          `<button type="button" data-rmtab="skip" aria-pressed="${String(!isFailedTab)}">${esc(skipTabLabel)}</button>`;
         $('rmModeSeg').querySelectorAll('[data-rmtab]').forEach(btn => btn.onclick = () => {
           if (btn.dataset.rmtab === 'failed') {
             loadResumePreview(fInfo.order_id, fInfo.can_continue ? 'continue' : 'retry', null);
-          } else {
+          } else if (cands.length > 0) {
             loadResumePreview(cands[0]?.order_id || null, 'next', null);
+          } else {
+            loadResumePreview(fInfo.order_id, 'skip', null);
           }
         });
       } else {
@@ -2003,14 +2039,18 @@
 
       if (!data.has_target) {
         resumeSelectedId = null;
-        resumeSelectedMode = 'unpause';
+        resumeSelectedMode = (data.mode === 'skip' && fInfo) ? 'skip' : 'unpause';
         resumeStartStepIdx = null;
         $('rmOrderHead').hidden = false;
-        $('rmOrderHead').innerHTML = '<span class="muted">当前没有待制作订单</span>';
+        $('rmOrderHead').innerHTML = resumeSelectedMode === 'skip'
+          ? `<span class="muted">将跳过 ${esc(fInfo.display_no)}（${esc(fInfo.order)}）移入历史，并解除队列暂停</span>`
+          : '<span class="muted">当前没有待制作订单</span>';
         $('rmOrderSelect').hidden = true;
         $('rmStepsWrap').hidden = true;
         $('rmWarnings').hidden = true;
-        $('rmConfirm').textContent = '解除暂停';
+        $('rmConfirm').textContent = resumeSelectedMode === 'skip'
+          ? `确认跳过 ${fInfo.display_no} →`
+          : '解除暂停';
         $('rmConfirm').disabled = false;
         return;
       }
@@ -2036,6 +2076,11 @@
         const firstPhysIdx = Number(physicalSteps[0].index ?? 0);
         const startIdx = Number(data.start_step_index || 0);
         const activeChipIdx = startIdx <= firstPhysIdx ? firstPhysIdx : startIdx;
+        const quickRetryBtn = $('rmQuickRetry');
+        if (quickRetryBtn) {
+          quickRetryBtn.hidden = activeChipIdx <= firstPhysIdx;
+          quickRetryBtn.onclick = () => loadResumePreview(ord.order_id, 'retry', 0);
+        }
         $('rmSteps').innerHTML = physicalSteps.map(s => {
           const idx = Number(s.index ?? 0);
           const isSkipped = idx < activeChipIdx;
@@ -2119,7 +2164,9 @@
         ? '已从指定步骤继续本单'
         : payload.mode === 'retry'
           ? '已沿用原单号从头重做'
-          : '已恢复继续制作';
+          : payload.mode === 'skip'
+            ? '已跳过本单并解除暂停'
+            : '已恢复继续制作';
       setQueueFeedback(doneMsg);
       await refreshRunState();
     } catch (e) {

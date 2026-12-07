@@ -25,8 +25,8 @@ class AnomalyCaseSpec:
     detect_hint: str = ""
     severity: str = "critical"        # critical | recoverable | warning
     confirm_mode: str = "consecutive" # consecutive | window
-    confirm_polls: int = 3            # consecutive 模式所需连续确认帧数
-    confirm_interval_s: float = 0.5   # 疑似命中后的快速复检间隔（秒）
+    confirm_polls: int = 2            # consecutive 模式所需连续确认帧数（2 帧快反应）
+    confirm_interval_s: float = 0.4   # 疑似命中后的快速复检间隔（秒）
     window_hits: int = 4              # window 模式窗口内命中阈值
     window_size: int = 6              # window 模式滑动窗口大小
     min_elapsed_s: float = 0.0        # 本步开始后多少秒内豁免该异常
@@ -110,7 +110,7 @@ def resolve_step_anomaly_cases(
         confirm_mode = str(merged.get("confirm_mode") or "consecutive").strip().lower()
         if confirm_mode not in {"consecutive", "window"}:
             confirm_mode = "consecutive"
-        confirm_polls = _to_int(merged.get("confirm_polls"), 3, minimum=1)
+        confirm_polls = _to_int(merged.get("confirm_polls"), 2, minimum=1)
         window_size = _to_int(merged.get("window_size"), 6, minimum=1)
         window_hits = min(window_size, _to_int(merged.get("window_hits"), 4, minimum=1))
         resolved[case_id] = AnomalyCaseSpec(
@@ -120,7 +120,7 @@ def resolve_step_anomaly_cases(
             severity=str(merged.get("severity") or "critical").strip().lower() or "critical",
             confirm_mode=confirm_mode,
             confirm_polls=confirm_polls,
-            confirm_interval_s=max(0.1, _to_float(merged.get("confirm_interval_s"), 0.5)),
+            confirm_interval_s=max(0.1, _to_float(merged.get("confirm_interval_s"), 0.4)),
             window_hits=window_hits,
             window_size=window_size,
             min_elapsed_s=_to_float(merged.get("min_elapsed_s"), 0.0),

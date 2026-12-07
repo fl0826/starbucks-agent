@@ -7,10 +7,13 @@ runtime:
   history_sample_interval_s: 2.5  # 预留等待期内本地抽帧缓存间隔（秒），用于 7 帧动态拼图
   visual_error_backoff_s: 0.8   # 视觉接口异常时的退避间隔（秒）
   recovery_enabled: true        # 开启 config/recovery.yaml 异常恢复与急停暂停策略
-  failure_detection_mode: active  # off=关闭通道2 | shadow=仅记录不中断 | active=防抖确认后急停暂停
-  anomaly_poll_interval_s: 2.5  # 通道 2 常规异常巡检间隔（秒）；疑似后自动加速至 confirm_interval_s 连续复核
-  anomaly_watch_during_wait: true  # 在每步预留等待期（timeout_s）内同步开启通道 2 掉杯/翻倒巡检
-  default_failure_cases: [object_dropped]  # 未单独配置 failure_cases 的桌面操作步骤默认监控的异常列表
+  failure_detection_mode: active  # off=关闭通道2 | shadow=仅记录不中断 | active=2帧防抖确认后急停暂停
+  anomaly_poll_interval_s: 2.0  # 通道 2 常规异常巡检间隔（秒）；疑似后 0.4s 快速拍第 2 帧确认
+  anomaly_watch_during_wait: true  # 在每步预留等待期（timeout_s）内同步开启通道 2 巡检
+  # 当前仅监控 2 类严重失误（确认即急停）：
+  #   1. object_dropped：杯子掉地上/掉出桌面（全部桌面步启用，第一步空杯倒桌不算）
+  #   2. cup_tipped：加液后杯子翻倒在桌上/洒漏（除第一步 prepare_cup 外的后续步启用）
+  default_failure_cases: [object_dropped, cup_tipped]
   # vision_archive_dir: runs/vision_archive  # 取消注释可保存每轮送审拼图与判定 JSON，便于现场复盘
   # 每步识图前的等待时间在 drinks/*.yaml 的 steps[].timeout_s 中修改。
 

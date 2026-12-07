@@ -328,7 +328,7 @@ class OrderQueueManager:
         pending = snap["pending"]
         robot = self._query_live_robot_pose(cfg)
         clean_mode = str(mode or "").strip().lower() or None
-        if clean_mode is not None and clean_mode not in {"continue", "retry", "next", "unpause"}:
+        if clean_mode is not None and clean_mode not in {"continue", "retry", "next", "skip", "unpause"}:
             raise ValueError(f"不支持的恢复模式: {mode}")
 
         clean_oid = str(order_id or "").strip() or None
@@ -348,14 +348,28 @@ class OrderQueueManager:
                 for p in pending
             )
             resume_step = failed_plan[failed_passed_count] if failed_can_continue else None
+            failed_detail = ""
+            human_hint = ""
+            f_summary = failed_order.get("summary") if isinstance(failed_order.get("summary"), dict) else {}
+            f_steps = f_summary.get("steps") if isinstance(f_summary.get("steps"), list) else []
+            for rec in reversed(f_steps):
+                if isinstance(rec, dict) and str(rec.get("verdict", "")) != "pass":
+                    diag = rec.get("diagnosis") if isinstance(rec.get("diagnosis"), dict) else {}
+                    failed_detail = str(diag.get("reason") or rec.get("vision_reason") or "").strip()
+                    human_hint = str(diag.get("human_hint") or "").strip()
+                    break
             failed_info = {
                 "order_id": failed_order["order_id"],
                 "display_no": failed_order["display_no"],
                 "order": failed_order["order"],
+                "status": failed_order.get("status", ""),
                 "abort_reason": failed_order.get("abort_reason", ""),
                 "failed_step": failed_order.get("failed_step", ""),
                 "failed_station": failed_order.get("failed_station", ""),
+                "failed_detail": failed_detail,
+                "human_hint": human_hint,
                 "can_continue": failed_can_continue,
+                "can_skip": failed_order.get("status") == "paused",
                 "resume_step_index": failed_passed_count if failed_can_continue else 0,
                 "resume_step_id": str(resume_step.get("id", "")) if resume_step else "",
                 "resume_step_station": str(resume_step.get("station", "")) if resume_step else "",
@@ -376,7 +390,13 @@ class OrderQueueManager:
         elif clean_oid and any(p["order_id"] == clean_oid for p in pending):
             selected_mode = "next"
         elif failed_info is not None and not already_requeued:
-            if failed_can_continue and snap.get("pause_reason") == "manual_stop":
+            reasons = (str(snap.get("pause_reason") or ""), str(failed_info.get("abort_reason") or ""))
+            if failed_can_continue and any(
+                r == "manual_stop"
+                or r.startswith("manual_intervention_required:")
+                or r.startswith("visual_anomaly:")
+                for r in reasons
+            ):
                 selected_mode = "continue"
             else:
                 selected_mode = "retry"
@@ -417,20 +437,21 @@ class OrderQueueManager:
                 selected_mode = "continue" if chosen_start_index > 0 else "retry"
             else:
                 chosen_start_index = failed_passed_count if selected_mode == "continue" else 0
-        elif selected_mode == "next":
+        elif selected_mode in {"next", "skip"}:
             if clean_oid and any(item["order_id"] == clean_oid for item in pending):
                 target = next(item for item in pending if item["order_id"] == clean_oid)
-            elif clean_oid and failed_order is None:
+            elif clean_oid and selected_mode == "next" and failed_order is None:
                 raise KeyError(f"待制作队列中未找到订单: {clean_oid}")
             elif pending:
                 target = pending[0]
 
         if target is None:
+            empty_mode = "skip" if (selected_mode == "skip" and failed_info is not None) else "unpause"
             return {
                 "ok": True,
                 "paused": snap["paused"],
                 "pause_reason": snap["pause_reason"],
-                "mode": "unpause",
+                "mode": empty_mode,
                 "available_modes": available_modes,
                 "failed_order": failed_info,
                 "has_target": False,
@@ -529,7 +550,7 @@ class OrderQueueManager:
         """解除暂停并按选定模式恢复：continue（断点/指定步续作）/ retry（原单重做）/ next（做下一单）/ unpause。"""
         clean_mode = str(mode or "next").strip().lower()
         clean_oid = str(order_id or "").strip() or None
-        if clean_mode not in {"continue", "retry", "next", "unpause"}:
+        if clean_mode not in {"continue", "retry", "next", "skip", "unpause"}:
             raise ValueError(f"不支持的恢复模式: {mode}")
 
         snap = self.store.snapshot()
@@ -573,11 +594,11 @@ class OrderQueueManager:
                 )
             else:
                 self.store.restore_failed_to_top(failed_order["order_id"], resume_step_index=0)
-        elif clean_mode == "next":
+        elif clean_mode in {"next", "skip"}:
             paused_order = snap.get("paused_order")
             if isinstance(paused_order, dict) and paused_order.get("order_id"):
                 self.store.finalize_paused_order(str(paused_order["order_id"]))
-            if clean_oid:
+            if clean_mode == "next" and clean_oid:
                 self.store.move_to_top(clean_oid)
 
         snap = self.store.set_paused(False, reason="")

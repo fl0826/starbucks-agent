@@ -7,6 +7,7 @@ import http.client
 import io
 import json
 from pathlib import Path
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -33,6 +34,16 @@ _TRANSPORT_ERRORS = (OSError, http.client.HTTPException, ValueError, TypeError)
 def _clean_str(value: Any) -> str:
     """把可选 JSON 字符串字段规整为 str；None 一律转空串，绝不变成 'None'。"""
     return "" if value is None else str(value)
+
+
+def _safe_archive_run_id(raw: Any) -> str:
+    """将 run_id 规范为安全文件名片段，保留单号与后缀避免同日多单相互覆盖。"""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw or "run")).strip("_")
+    if not cleaned:
+        return "run"
+    if len(cleaned) <= 32:
+        return cleaned
+    return f"{cleaned[:18]}_{cleaned[-12:]}"
 
 
 def _is_timeout(exc: BaseException) -> bool:
@@ -722,7 +733,7 @@ class LlmRemote:
         try:
             folder = Path(self.archive_dir)
             folder.mkdir(parents=True, exist_ok=True)
-            run_id = str(payload.get("run_id") or "run")[:12]
+            run_id = _safe_archive_run_id(payload.get("run_id"))
             cup = str(payload.get("cup") or "cup")
             step = str(payload.get("step") or "step")
             poll = int(payload.get("poll_index") or 0)
@@ -1075,7 +1086,7 @@ class AnomalyLlmRemote:
         try:
             folder = Path(self.archive_dir)
             folder.mkdir(parents=True, exist_ok=True)
-            run_id = str(payload.get("run_id") or "run")[:12]
+            run_id = _safe_archive_run_id(payload.get("run_id"))
             cup = str(payload.get("cup") or "cup")
             step = str(payload.get("step") or "step")
             poll = int(payload.get("poll_index") or 0)
@@ -1131,11 +1142,11 @@ class AnomalyLlmRemote:
                 "你是机器人咖啡制作的安全异常检测器（通道2）。你只负责检测是否发生了明确、严重的物理失误，"
                 "不要判断当前步骤是否已完成。"
                 "上方标题大图 NOW 是本轮拍到的最新画面（若并排出现 HEAD 与 TORSO，则分别是同一时刻的俯视与腰部平视）。"
-                "下方 #1~#3 PAST 是在 NOW 之前拍摄的对照帧（#1 为本步起始画面，后续为最近几秒的画面），用于对比物体是否突然摔倒或掉落消失。"
+                "下方 #1~#3 PAST 是在 NOW 之前按时间从早到晚拍摄的对照帧（覆盖本步起点、过程与最近画面），用于对比物体是否突然摔倒或脱手消失。"
                 "请采取严格保守原则（宁可漏报也不误报）："
-                "1）动作刚开始尚未拿到杯子、动作正常进行中、机械臂或手部短暂遮挡杯子、正常稳握容器倾斜倒液、桌上平放的备用空杯盖，均属于正常，必须输出 \"anomaly\":\"none\"；"
-                "2）只有画面中存在非常清晰的视觉证据符合 cases 中某项定义时，才输出对应的 case_id；"
-                "3）严禁臆测，anomaly 字段只能是 \"none\" 或 cases 中的某个键名。"
+                "1）动作刚开始尚未拿到杯子、动作正常进行中、机械臂或手部短暂遮挡杯子、正常稳握容器倾斜倒液、杯架卡槽内原本斜放/横放叠着的备用杯、桌上平放的备用空杯盖，均属于正常，必须输出 \"anomaly\":\"none\"；"
+                "2）地面通常在镜头视野之外：若 PAST 中明确可见机械手曾握着目标饮用杯（或桌面工作区原本放着目标杯），而 NOW 中机械手已松开变空且桌面既无正立也无横倒的该杯子（杯子凭空消失），也属于非常清晰的掉出桌面/掉地证据，应按 cases 定义输出对应 case_id；"
+                "3）除上述明确视觉证据外严禁臆测，anomaly 字段只能是 \"none\" 或 cases 中的某个键名。"
                 "只输出 JSON 对象：{\"anomaly\":\"none或case_id\",\"reason\":\"不超过25字中文依据\"}。"
             )
             user_payload = {

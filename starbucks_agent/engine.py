@@ -119,20 +119,6 @@ def select_history_frames(buffer: list[tuple[int, str]], slots: int,
     return [(_label_for_stamp(buffer[idx][0], base_stamp), buffer[idx][1]) for idx in sorted(chosen)]
 
 
-def select_recent_history_frames(
-    buffer: list[tuple[int, str]],
-    base_stamp: int,
-    max_recent: int = 2,
-) -> list[tuple[str, str]]:
-    """为通道 2 异常检测挑选对照帧：保留首帧（起点基线）+ 最近 max_recent 帧。"""
-    if not buffer:
-        return []
-    if len(buffer) <= max_recent + 1:
-        return [(_label_for_stamp(ts, base_stamp), img) for ts, img in buffer]
-    indices = [0, *range(len(buffer) - max_recent, len(buffer))]
-    return [(_label_for_stamp(buffer[idx][0], base_stamp), buffer[idx][1]) for idx in indices]
-
-
 def configure_vision_log(path: Path = Path("runs/services/vision.log")) -> None:
     """每轮验收写一行，保留当前文件及三份轮转日志。"""
     if _VISION_LOG.handlers:
@@ -413,6 +399,8 @@ class Orchestrator:
         last_anom_required = 0
         last_anom_reason = ""
         last_anom_ms: float | None = None
+        suspect_history_snapshot: list[tuple[str, str]] | None = None
+        last_anom_history: list[tuple[str, str]] = []
 
         def _report(phase: str) -> None:
             lat_list = outcome.meta.get("completion_latency_ms") or []
@@ -443,6 +431,16 @@ class Orchestrator:
             return obs_dict
 
         def _build_anomaly_payload(frame_obj: Observation, next_anom_poll: int) -> dict[str, Any]:
+            nonlocal last_anom_history
+            if not ctx.visual_history:
+                anom_history: list[tuple[str, str]] = []
+            elif suspect_history_snapshot is not None:
+                # 疑似防抖复核期间锁定触发第 1 次异常时的 PAST 对照帧，
+                # 避免掉出桌面后的空手帧把“手握杯子/桌上原本有杯”的证据帧挤出拼图。
+                anom_history = list(suspect_history_snapshot)
+            else:
+                anom_history = select_history_frames(history_buffer, 3, base_stamp)
+            last_anom_history = anom_history
             return {
                 "run_id": self.run_id,
                 "cup": ctx.cup_id,
@@ -452,8 +450,7 @@ class Orchestrator:
                 "elapsed_s": max(0.0, time.monotonic() - started_wait + elapsed),
                 "cases": dict(anom_cases_prompt),
                 "observation": _build_observation_dict(frame_obj),
-                "history": select_recent_history_frames(history_buffer, base_stamp, max_recent=2)
-                if ctx.visual_history else [],
+                "history": anom_history,
             }
 
         def _apply_anomaly_result(
@@ -464,7 +461,7 @@ class Orchestrator:
             phase_for_report: str,
         ) -> AnomalyDecision | None:
             nonlocal last_anom_state, last_anom_case, last_anom_streak, last_anom_required
-            nonlocal last_anom_reason, last_anom_ms
+            nonlocal last_anom_reason, last_anom_ms, suspect_history_snapshot
             if tracker is None:
                 return None
             if call_kind == "stopped":
@@ -494,18 +491,22 @@ class Orchestrator:
                 last_anom_state = "error"
                 last_anom_reason = raw_reason
             elif decision.confirmed:
+                suspect_history_snapshot = None
                 last_anom_state = "confirmed" if anom_mode == "active" else "shadow_confirmed"
                 last_anom_case = decision.case_id
                 last_anom_streak = decision.streak
                 last_anom_required = decision.required
                 last_anom_reason = decision.reason
             elif decision.suspect:
+                if suspect_history_snapshot is None and last_anom_history:
+                    suspect_history_snapshot = list(last_anom_history)
                 last_anom_state = "suspect"
                 last_anom_case = decision.case_id
                 last_anom_streak = decision.streak
                 last_anom_required = decision.required
                 last_anom_reason = decision.reason
             else:
+                suspect_history_snapshot = None
                 last_anom_state = "watching"
                 last_anom_case = ""
                 last_anom_streak = 0

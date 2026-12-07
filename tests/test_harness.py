@@ -3741,6 +3741,121 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
             finally:
                 qm.shutdown()
 
+    def test_channel2_freezes_past_evidence_during_suspect_recheck_and_unfreezes_on_recovery(self) -> None:
+        from starbucks_agent.clients import _Counting
+
+        rt = make_visual_runtime()
+        rt.cfg = replace(
+            rt.cfg,
+            navigation_enabled=True,
+            recovery_enabled=True,
+            recovery={
+                "object_dropped": {
+                    "description": "掉杯或翻倒",
+                    "detect_hint": "掉杯或翻倒",
+                    "confirm_mode": "consecutive",
+                    "confirm_polls": 2,
+                    "confirm_interval_s": 0.001,
+                    "decision_mode": "rule",
+                    "estop_nav": True,
+                    "actions": ["manual", "abort"],
+                    "default_action": "manual",
+                    "max_retries": 0,
+                }
+            },
+            failure_detection_mode="active",
+            anomaly_poll_interval_s=0.0,
+            anomaly_watch_during_wait=False,
+            default_failure_cases=("object_dropped",),
+        )
+        rt.ports.llm.inner.verify_completion = lambda _p: {"completed": False}
+        rt.ports.nav.inner.cancel = lambda _rid="", _tok="": True
+
+        # 模拟：前 2 轮正常拿杯 -> 第 3 轮短暂遮挡误报(1/2) -> 第 4 轮恢复正常(解锁) ->
+        # 第 5 轮继续正常 -> 第 6 轮真掉地(1/2) -> 第 7 轮防抖复核仍保留第 6 轮的掉前 PAST 证据并确认(2/2)。
+        scripted = [
+            "none",
+            "none",
+            "object_dropped",
+            "none",
+            "none",
+            "object_dropped",
+            "object_dropped",
+        ]
+        seen: list[tuple[str, list[str]]] = []
+
+        class ReplayDropAnomaly:
+            def detect_anomaly(self, payload: dict) -> dict:
+                idx = len(seen)
+                now_img = str(payload["observation"]["images"]["head"])
+                past_imgs = [img for _, img in payload["history"]]
+                seen.append((now_img, past_imgs))
+                verdict = scripted[idx] if idx < len(scripted) else "none"
+                return {"anomaly": verdict, "reason": f"poll-{idx + 1}"}
+
+        rt.ports.anomaly_llm = _Counting(ReplayDropAnomaly())
+        summary = Orchestrator(rt).run_cup("拿铁", "floor-drop-freeze")
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["abort_reason"], "manual_intervention_required:prepare_cup:object_dropped")
+        self.assertEqual(len(seen), 7)
+
+        # 第 3 轮触发 1/2 疑似后，第 4 轮复核必须拿到与第 3 轮完全一致的冻结 PAST，且不包含第 3 轮的 NOW 帧。
+        now3, past3 = seen[2]
+        now4, past4 = seen[3]
+        self.assertNotEqual(now3, now4)
+        self.assertTrue(past3)
+        self.assertEqual(past4, past3)
+        self.assertNotIn(now3, past4)
+
+        # 第 4 轮返回 none 后必须解锁，后续第 6 轮 PAST 会更新纳入更新的过程帧。
+        now6, past6 = seen[5]
+        self.assertNotEqual(past6, past3)
+        self.assertIn(seen[4][0], past6)
+
+        # 第 6 轮掉地触发 1/2 后，第 7 轮复核同样冻结第 6 轮掉前 PAST（不被掉完后的空手帧 now6 挤出）。
+        now7, past7 = seen[6]
+        self.assertNotEqual(now6, now7)
+        self.assertEqual(past7, past6)
+        self.assertNotIn(now6, past7)
+
+    def test_vision_archive_separates_same_day_orders_without_colon(self) -> None:
+        from PIL import Image
+        from starbucks_agent.clients import AnomalyLlmRemote
+
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32), (80, 120, 160)).save(buf, format="JPEG", quality=80)
+        tiny = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        evidence = {"images": {"head": tiny}}
+
+        with scratch_directory() as folder:
+            anom = AnomalyLlmRemote(
+                "https://generativelanguage.googleapis.com", 5.0,
+                api_key="k", model="gemini-robotics-er-2-preview", provider="gemini",
+                archive_dir=str(folder),
+            )
+            llm = LlmRemote(
+                "https://api.deepseek.com", 5.0,
+                api_key="k", model="deepseek-flash",
+                archive_dir=str(folder),
+            )
+            try:
+                for rid in ("ORD-20261207-0001-81f0:afca4e", "ORD-20261207-0002-3dd6:d9120a"):
+                    payload = {"run_id": rid, "cup": "cup001", "step": "prepare_cup", "poll_index": 1}
+                    anom._archive_anomaly(payload, evidence, {"anomaly": "none", "reason": "ok"})
+                    llm._archive_vision(payload, evidence, {"completed": False, "reason": "ok"})
+            finally:
+                anom.close()
+                llm.close()
+
+            jpgs = sorted(p.name for p in folder.glob("*.jpg"))
+            jsons = sorted(p.name for p in folder.glob("*.json"))
+            self.assertEqual(len(jpgs), 4)
+            self.assertEqual(len(jsons), 4)
+            for name in jpgs + jsons:
+                self.assertNotIn(":", name)
+            self.assertTrue(any("0001" in n and "_anom_p001.jpg" in n for n in jpgs))
+            self.assertTrue(any("0002" in n and "_anom_p001.jpg" in n for n in jpgs))
+
 
 if __name__ == "__main__":
     unittest.main()

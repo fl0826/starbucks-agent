@@ -56,14 +56,33 @@ def _shrink_history_image(data: str) -> str:
         return data
 
 
+def _prepare_hires_history_image(data: str, max_w: int = 1200) -> str:
+    """通道 2 独立高清多图模式的历史帧预处理：保留清晰度（最长宽 1200px），避免缩略图失真。"""
+    if not isinstance(data, str) or not data.startswith("data:image/"):
+        return data
+    try:
+        raw = base64.b64decode(data.split(",", 1)[1], validate=True)
+        with Image.open(io.BytesIO(raw)) as img:
+            if img.width <= max_w:
+                return data
+            rgb = img.convert("RGB")
+            resized = rgb.resize((max_w, max(1, round(rgb.height * max_w / rgb.width))), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            resized.save(buf, format="JPEG", quality=80)
+            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return data
+
+
 def _append_history(buffer: list[tuple[int, str]], stamp: int, image: str,
-                    max_items: int = MAX_HISTORY_BUFFER) -> None:
+                    max_items: int = MAX_HISTORY_BUFFER, *, hires: bool = False) -> None:
     """追加历史帧并做有界抽稀，保证单步内存恒定且始终保留起点与最近状态。"""
     if not image:
         return
     if buffer and stamp and buffer[-1][0] >= stamp:
         return
-    buffer.append((stamp, _shrink_history_image(image)))
+    processed = _prepare_hires_history_image(image) if hires else _shrink_history_image(image)
+    buffer.append((stamp, processed))
     if len(buffer) > max_items:
         # 始终保留首帧（PAST 0s）和尾帧（最新一帧），中间隔一抽一，覆盖全时间跨度。
         buffer[:] = [buffer[0], *buffer[1:-1:2], buffer[-1]]
@@ -361,6 +380,7 @@ class Orchestrator:
         )
         # 动态有界历史缓存：保留起点（PAST 0s）及整个执行过程，每次送审按时间均匀抽取最多 6 帧。
         history_buffer: list[tuple[int, str]] = []
+        anom_history_buffer: list[tuple[int, str]] = []
         before = outcome.meta.get("_before")
         last_stamp = before.timestamp_ms if before else 0
         base_stamp = last_stamp
@@ -369,6 +389,7 @@ class Orchestrator:
         anom_mode = cfg.failure_detection_mode if skill.name not in {"accept_order", "navigate_to"} else "off"
         tracker: FailureTracker | None = None
         anom_cases_prompt: dict[str, str] = {}
+        anom_use_hires = False
         if anom_mode in {"shadow", "active"} and self.rt.anomaly_llm is not None:
             step_spec_cfg = {"failure_cases": ctx.failure_cases} if ctx.failure_cases is not None else {}
             resolved_cases = resolve_step_anomaly_cases(
@@ -377,11 +398,20 @@ class Orchestrator:
             if resolved_cases:
                 tracker = FailureTracker(resolved_cases)
                 anom_cases_prompt = {cid: spec.detect_hint for cid, spec in resolved_cases.items()}
+                anom_image_mode = str(getattr(self.rt.anomaly_llm, "image_mode", "montage") or "montage")
+                anom_model_name = str(getattr(self.rt.anomaly_llm, "model", "") or cfg.effective_anomaly_llm_model)
+                anom_use_hires = anom_image_mode == "separate"
                 _VISION_LOG.info(
-                    "订单=%s 杯=%s 步骤=%s 通道2异常检测已启用 模式=%s 监控项=%s 巡检间隔=%.1fs",
+                    "订单=%s 杯=%s 步骤=%s 通道2异常检测已启用 模式=%s 模型=%s 图模式=%s 监控项=%s 巡检间隔=%.1fs",
                     self.run_id, ctx.cup_id, skill.name, anom_mode,
+                    anom_model_name, anom_image_mode,
                     ",".join(resolved_cases), cfg.anomaly_poll_interval_s,
                 )
+
+        def _record_history(stamp: int, head_img: str) -> None:
+            _append_history(history_buffer, stamp, head_img)
+            if anom_use_hires:
+                _append_history(anom_history_buffer, stamp, head_img, hires=True)
 
         poll_index = 0
         max_polls = cfg.max_visual_polls_per_step
@@ -439,7 +469,8 @@ class Orchestrator:
                 # 避免掉出桌面后的空手帧把“手握杯子/桌上原本有杯”的证据帧挤出拼图。
                 anom_history = list(suspect_history_snapshot)
             else:
-                anom_history = select_history_frames(history_buffer, 3, base_stamp)
+                source_buf = anom_history_buffer if anom_use_hires else history_buffer
+                anom_history = select_history_frames(source_buf, 3, base_stamp)
             last_anom_history = anom_history
             return {
                 "run_id": self.run_id,
@@ -575,7 +606,7 @@ class Orchestrator:
             return Verdict.FAIL
 
         if before and before.images.get("head"):
-            _append_history(history_buffer, before.timestamp_ms, before.images["head"])
+            _record_history(before.timestamp_ms, before.images["head"])
         if ctx.visual_history:
             # 预留时间内在本地按间隔缓存低分辨率历史帧，不提前请求通道 1 成功验收；
             # 若开启了通道 2 预留期异常巡检，则在抽帧同时低频检测掉杯/翻倒，疑似后加速连续确认。
@@ -597,7 +628,7 @@ class Orchestrator:
                         decision = _check_anomaly_sync(sample, "waiting")
                         if self.rt.stop_event.is_set():
                             return self._stop_step(ctx, outcome)
-                        _append_history(history_buffer, sample.timestamp_ms, sample_head)
+                        _record_history(sample.timestamp_ms, sample_head)
                         last_stamp = sample.timestamp_ms
                         if decision and decision.confirmed and anom_mode == "active":
                             return _handle_confirmed_anomaly(decision)
@@ -618,7 +649,7 @@ class Orchestrator:
                             decision = _check_anomaly_sync(recheck, "waiting")
                             if self.rt.stop_event.is_set():
                                 return self._stop_step(ctx, outcome)
-                            _append_history(history_buffer, recheck.timestamp_ms, recheck_head)
+                            _record_history(recheck.timestamp_ms, recheck_head)
                             if recheck.timestamp_ms:
                                 last_stamp = recheck.timestamp_ms
                             if decision and decision.confirmed and anom_mode == "active":
@@ -626,7 +657,7 @@ class Orchestrator:
                             if decision and decision.confirmed and anom_mode == "shadow":
                                 break
                     else:
-                        _append_history(history_buffer, sample.timestamp_ms, sample_head)
+                        _record_history(sample.timestamp_ms, sample_head)
                         last_stamp = sample.timestamp_ms
         if self.rt.stop_event.wait(max(0.0, deadline - time.monotonic())):
             return self._stop_step(ctx, outcome)
@@ -648,7 +679,7 @@ class Orchestrator:
                 # 相机晚于预留期就绪时，先保留一张对照帧，等下一张新帧再拼图。
                 if not base_stamp:
                     base_stamp = frame.timestamp_ms
-                _append_history(history_buffer, frame.timestamp_ms, head)
+                _record_history(frame.timestamp_ms, head)
                 continue
             poll_index += 1
             _report("verifying")
@@ -810,7 +841,7 @@ class Orchestrator:
                 self._abort(ctx, f"{outcome.error}:{skill.name}")
                 return Verdict.UNKNOWN
             if ctx.visual_history and head:
-                _append_history(history_buffer, frame.timestamp_ms, head)
+                _record_history(frame.timestamp_ms, head)
             if last_poll == "camera_unavailable":
                 self.rt.stop_event.wait(0.1)
             elif last_poll == "verifier_error":

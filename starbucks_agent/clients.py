@@ -874,10 +874,20 @@ class AnomalyLlmRemote:
         api_key: str = "",
         model: str = "",
         provider: str = "",
+        image_mode: str = "auto",
         archive_dir: str = "",
     ) -> None:
         self.provider = self._detect_provider(provider, base, model)
         self.model = model
+        self._deepseek = (
+            str(provider or "").strip().lower() == "deepseek"
+            or (urllib.parse.urlparse(base).hostname or "").lower() == "api.deepseek.com"
+        )
+        clean_mode = str(image_mode or "auto").strip().lower()
+        if clean_mode in {"montage", "separate"}:
+            self.image_mode = clean_mode
+        else:
+            self.image_mode = "separate" if self._deepseek else "montage"
         self.archive_dir = archive_dir.strip()
         if self.provider == "gemini":
             headers = {"content-type": "application/json"}
@@ -903,15 +913,13 @@ class AnomalyLlmRemote:
     @classmethod
     def from_config(cls, cfg: Config) -> "AnomalyLlmRemote":
         """按全局配置构造通道 2 异常检测客户端。"""
-        url = cfg.anomaly_llm_url or cfg.endpoints.llm
-        model = cfg.anomaly_llm_model or cfg.llm_model
-        api_key = cfg.anomaly_llm_api_key if cfg.anomaly_llm_url else (cfg.anomaly_llm_api_key or cfg.llm_api_key)
         return cls(
-            url,
+            cfg.effective_anomaly_llm_url,
             cfg.effective_anomaly_llm_timeout_s,
-            api_key=api_key,
-            model=model,
+            api_key=cfg.effective_anomaly_llm_api_key,
+            model=cfg.effective_anomaly_llm_model,
             provider=cfg.anomaly_llm_provider,
+            image_mode=cfg.effective_anomaly_llm_image_mode,
             archive_dir=cfg.vision_archive_dir,
         )
 
@@ -1013,17 +1021,51 @@ class AnomalyLlmRemote:
         encoded = base64.b64encode(buf.getvalue()).decode("ascii")
         return {"images": {"head": "data:image/jpeg;base64," + encoded}}
 
-    def _chat_json(self, *, system: str, text: str, observation: dict[str, Any], max_tokens: int = 256) -> dict[str, Any]:
-        image_urls = [
-            item["image_url"]["url"]
-            for item in LlmRemote._image_content(observation)
-            if isinstance(item.get("image_url"), dict) and item["image_url"].get("url")
-        ]
+    @staticmethod
+    def _normalize_separate_image(data: str, max_w: int = 1200) -> str:
+        """规范化独立多图模式下的单张画面：保证 data URL 前缀并在超宽时按比例压到 max_w。"""
+        clean = LlmRemote._unwrap_image(data)
+        if not clean:
+            return ""
+        url = clean if clean.startswith(("http://", "https://", "data:")) else ("data:image/jpeg;base64," + clean)
+        if not url.startswith("data:image/"):
+            return url
+        try:
+            img = LlmRemote._decode_image(url)
+            if img.width <= max_w:
+                return url
+            resized = img.resize((max_w, max(1, round(img.height * max_w / img.width))), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            resized.save(buf, format="JPEG", quality=82)
+            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        except (OSError, ValueError):
+            return url
+
+    def _chat_json(
+        self,
+        *,
+        system: str,
+        text: str,
+        observation: dict[str, Any] | None = None,
+        content_blocks: list[tuple[str, str]] | None = None,
+        max_tokens: int = 256,
+    ) -> dict[str, Any]:
+        if content_blocks is not None:
+            blocks = list(content_blocks)
+        else:
+            blocks = [("text", text)]
+            for item in LlmRemote._image_content(observation or {}):
+                if isinstance(item.get("image_url"), dict) and item["image_url"].get("url"):
+                    blocks.append(("image", str(item["image_url"]["url"])))
+
         if self.provider == "gemini":
-            parts: list[dict[str, Any]] = [{"text": text}]
-            for url in image_urls:
-                mime, raw_b64 = self._extract_b64_image(url)
-                parts.append({"inlineData": {"mimeType": mime, "data": raw_b64}})
+            parts: list[dict[str, Any]] = []
+            for kind, value in blocks:
+                if kind == "text":
+                    parts.append({"text": value})
+                else:
+                    mime, raw_b64 = self._extract_b64_image(value)
+                    parts.append({"inlineData": {"mimeType": mime, "data": raw_b64}})
             gen_cfg: dict[str, Any] = {
                 "temperature": 0,
                 "maxOutputTokens": max_tokens,
@@ -1058,9 +1100,13 @@ class AnomalyLlmRemote:
             )
             return _parse_json_object(raw)
 
-        content_oa: list[dict[str, Any]] = [{"type": "text", "text": text}]
-        content_oa.extend(LlmRemote._image_content(observation))
-        body = self.http.post("/chat/completions", {
+        content_oa: list[dict[str, Any]] = []
+        for kind, value in blocks:
+            if kind == "text":
+                content_oa.append({"type": "text", "text": value})
+            else:
+                content_oa.append({"type": "image_url", "image_url": {"url": value}})
+        req_body: dict[str, Any] = {
             "model": self.model,
             "temperature": 0,
             "max_tokens": max_tokens,
@@ -1068,7 +1114,10 @@ class AnomalyLlmRemote:
                 {"role": "system", "content": system},
                 {"role": "user", "content": content_oa},
             ],
-        })
+        }
+        if self._deepseek:
+            req_body["thinking"] = {"type": "disabled"}
+        body = self.http.post("/chat/completions", req_body)
         if not isinstance(body, dict):
             raise ValueError("llm_response_non_dict")
         choices = body.get("choices")
@@ -1098,6 +1147,7 @@ class AnomalyLlmRemote:
                 "channel": "anomaly",
                 "provider": self.provider,
                 "model": self.model,
+                "image_mode": self.image_mode,
                 "step": step,
                 "poll_index": poll,
                 "instruction": payload.get("instruction", ""),
@@ -1137,27 +1187,69 @@ class AnomalyLlmRemote:
         if not cases:
             return {"anomaly": "none", "reason": "no_cases_configured"}
         try:
-            evidence = self._anomaly_evidence_view(payload)
-            system = (
-                "你是机器人咖啡制作的安全异常检测器（通道2）。你只负责检测是否发生了明确、严重的物理失误，"
-                "不要判断当前步骤是否已完成。"
-                "上方标题大图 NOW 是本轮拍到的最新画面（若并排出现 HEAD 与 TORSO，则分别是同一时刻的俯视与腰部平视）。"
-                "下方 #1~#3 PAST 是在 NOW 之前按时间从早到晚拍摄的对照帧（覆盖本步起点、过程与最近画面），用于对比物体是否突然摔倒或脱手消失。"
-                "请采取严格保守原则（宁可漏报也不误报）："
-                "1）动作刚开始尚未拿到杯子、动作正常进行中、机械臂或手部短暂遮挡杯子、正常稳握容器倾斜倒液、杯架卡槽内原本斜放/横放叠着的备用杯、桌上平放的备用空杯盖，均属于正常，必须输出 \"anomaly\":\"none\"；"
-                "2）地面通常在镜头视野之外：若 PAST 中明确可见机械手曾握着目标饮用杯（或桌面工作区原本放着目标杯），而 NOW 中机械手已松开变空且桌面既无正立也无横倒的该杯子（杯子凭空消失），也属于非常清晰的掉出桌面/掉地证据，应按 cases 定义输出对应 case_id；"
-                "3）除上述明确视觉证据外严禁臆测，anomaly 字段只能是 \"none\" 或 cases 中的某个键名。"
-                "只输出 JSON 对象：{\"anomaly\":\"none或case_id\",\"reason\":\"不超过25字中文依据\"}。"
-            )
             user_payload = {
                 "step": payload.get("step", ""),
                 "instruction": payload.get("instruction", ""),
                 "elapsed_s": round(float(payload.get("elapsed_s", 0.0) or 0.0), 1),
                 "cases": cases,
             }
+            user_text = json.dumps(user_payload, ensure_ascii=False)
+            common_rules = (
+                "请采取严格保守原则（宁可漏报也不误报）："
+                "1）动作刚开始尚未拿到杯子、动作正常进行中、机械臂或手部短暂遮挡杯子、正常稳握容器倾斜倒液、杯架卡槽内原本斜放/横放叠着的备用杯、桌上平放的备用空杯盖，均属于正常，必须输出 \"anomaly\":\"none\"；"
+                "2）地面通常在镜头视野之外：若 PAST 中明确可见机械手曾握着目标饮用杯（或桌面工作区原本放着目标杯），而 NOW 中机械手已松开变空且桌面既无正立也无横倒的该杯子（杯子凭空消失），也属于非常清晰的掉出桌面/掉地证据，应按 cases 定义输出对应 case_id；"
+                "3）除上述明确视觉证据外严禁臆测，anomaly 字段只能是 \"none\" 或 cases 中的某个键名。"
+                "只输出 JSON 对象：{\"anomaly\":\"none或case_id\",\"reason\":\"不超过25字中文依据\"}。"
+            )
+            if self.image_mode == "separate":
+                images_map = (payload.get("observation") or {}).get("images") or {}
+                head_url = self._normalize_separate_image(images_map.get("head"))
+                if not head_url:
+                    raise ValueError("head_frame_missing")
+                torso_url = self._normalize_separate_image(images_map.get("torso"))
+                blocks: list[tuple[str, str]] = [("text", user_text)]
+                for i, (label, raw_img) in enumerate(list(payload.get("history") or [])[:3]):
+                    norm_hist = self._normalize_separate_image(raw_img)
+                    if norm_hist:
+                        blocks.append(("text", f"历史帧 #{i + 1} ({label}):"))
+                        blocks.append(("image", norm_hist))
+                blocks.append(("text", "当前最新画面 (NOW):"))
+                blocks.append(("image", head_url))
+                if torso_url:
+                    blocks.append(("text", "当前腰部平视画面 (NOW - TORSO):"))
+                    blocks.append(("image", torso_url))
+                system = (
+                    "你是机器人咖啡制作的安全异常检测器（通道2）。你只负责检测是否发生了明确、严重的物理失误，"
+                    "不要判断当前步骤是否已完成。"
+                    "接下来按时间先后给你发多张独立画面：前面几张标注 PAST 的是历史帧，最后一张标注 NOW 的是当前最新画面，请对比它们判断杯子是否突然摔倒或脱手消失。"
+                    + common_rules
+                )
+                raw_result = self._chat_json(
+                    system=system,
+                    text=user_text,
+                    content_blocks=blocks,
+                    max_tokens=256,
+                )
+                parsed = self._normalize_anomaly(raw_result, cases)
+                if self.archive_dir:
+                    try:
+                        archive_ev = self._anomaly_evidence_view(payload)
+                    except Exception:
+                        archive_ev = {"images": {"head": head_url}}
+                    self._archive_anomaly(payload, archive_ev, parsed)
+                return parsed
+
+            evidence = self._anomaly_evidence_view(payload)
+            system = (
+                "你是机器人咖啡制作的安全异常检测器（通道2）。你只负责检测是否发生了明确、严重的物理失误，"
+                "不要判断当前步骤是否已完成。"
+                "上方标题大图 NOW 是本轮拍到的最新画面（若并排出现 HEAD 与 TORSO，则分别是同一时刻的俯视与腰部平视）。"
+                "下方 #1~#3 PAST 是在 NOW 之前按时间从早到晚拍摄的对照帧（覆盖本步起点、过程与最近画面），用于对比物体是否突然摔倒或脱手消失。"
+                + common_rules
+            )
             raw_result = self._chat_json(
                 system=system,
-                text=json.dumps(user_payload, ensure_ascii=False),
+                text=user_text,
                 observation=evidence,
                 max_tokens=256,
             )
@@ -1228,7 +1320,7 @@ def build_ports(cfg: Config, plant: MockPlant | None = None,
     if cfg.failure_detection_mode != "off":
         if cfg.impl_for("llm") == "mock":
             anomaly_llm = _Counting(LlmMock(lat, cfg.recipes, cfg.drinks))
-        elif cfg.anomaly_llm_url or cfg.anomaly_llm_api_key:
+        elif cfg.effective_anomaly_llm_url or cfg.effective_anomaly_llm_api_key:
             anomaly_llm = _Counting(AnomalyLlmRemote.from_config(cfg))
     return Ports(
         vla=_Counting(vla), nav=_Counting(nav), camera=_Counting(camera),

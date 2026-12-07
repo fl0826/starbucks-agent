@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,7 @@ def load_drinks(directory: str | Path) -> dict[str, dict[str, Any]]:
 
 VALID_IMPLS = frozenset({"mock", "remote"})
 VALID_FAILURE_DETECTION_MODES = frozenset({"off", "shadow", "active"})
+VALID_ANOMALY_IMAGE_MODES = frozenset({"auto", "montage", "separate"})
 
 
 def _parse_case_list(raw: Any, default: tuple[str, ...] = ("object_dropped",)) -> tuple[str, ...]:
@@ -171,10 +173,11 @@ class Config:
     camera_views: tuple[str, ...] = ("head",)
     llm_model: str = "gpt-6-astra"
     llm_api_key: str = ""
-    anomaly_llm_provider: str = ""           # gemini | openai（空串按 url/model 自动识别）
+    anomaly_llm_provider: str = ""           # gemini | deepseek | openai（空串按 url/model 自动识别）
     anomaly_llm_url: str = ""
     anomaly_llm_model: str = ""
     anomaly_llm_api_key: str = ""
+    anomaly_llm_image_mode: str = "auto"     # auto | montage | separate（auto: DeepSeek 用独立高清多图，Gemini 用拼图）
     anomaly_llm_timeout_s: float = 0.0       # 0 表示回落到 effective_llm_timeout_s
     instructions: dict[str, str] = field(default_factory=dict)
     max_visual_polls_per_step: int = 0
@@ -192,6 +195,10 @@ class Config:
         if self.failure_detection_mode not in VALID_FAILURE_DETECTION_MODES:
             raise ValueError(
                 f"invalid failure_detection_mode {self.failure_detection_mode!r}; expected off, shadow, or active"
+            )
+        if self.anomaly_llm_image_mode not in VALID_ANOMALY_IMAGE_MODES:
+            raise ValueError(
+                f"invalid anomaly_llm_image_mode {self.anomaly_llm_image_mode!r}; expected auto, montage, or separate"
             )
         for int_field in ("max_visual_polls_per_step", "order_retries", "degrade_retries"):
             val = getattr(self, int_field)
@@ -217,6 +224,53 @@ class Config:
     def effective_anomaly_llm_timeout_s(self) -> float:
         """通道 2 异常模型生效超时：显式配置优先，否则回落到 effective_llm_timeout_s。"""
         return self.anomaly_llm_timeout_s if self.anomaly_llm_timeout_s > 0 else self.effective_llm_timeout_s
+
+    @property
+    def _anomaly_uses_deepseek_shortcut(self) -> bool:
+        """provider 显式设为 deepseek 且 url 为空或仍保留 Gemini 地址时，直接复用上方 DeepSeek 配置。"""
+        if self.anomaly_llm_provider != "deepseek":
+            return False
+        host = (urllib.parse.urlparse(self.anomaly_llm_url).hostname or "").lower()
+        return not self.anomaly_llm_url or "googleapis.com" in host
+
+    @property
+    def effective_anomaly_llm_url(self) -> str:
+        """通道 2 实际生效的服务地址。"""
+        if self._anomaly_uses_deepseek_shortcut:
+            return self.endpoints.llm
+        return self.anomaly_llm_url or self.endpoints.llm
+
+    @property
+    def effective_anomaly_llm_model(self) -> str:
+        """通道 2 实际生效的模型名。"""
+        if self._anomaly_uses_deepseek_shortcut and (
+            not self.anomaly_llm_model or self.anomaly_llm_model.lower().startswith("gemini")
+        ):
+            return self.llm_model
+        return self.anomaly_llm_model or self.llm_model
+
+    @property
+    def effective_anomaly_llm_api_key(self) -> str:
+        """通道 2 实际生效的 API 密钥；切到 DeepSeek 或同域留空时自动复用上方 services.llm.api_key。"""
+        if self._anomaly_uses_deepseek_shortcut:
+            return self.llm_api_key
+        if self.anomaly_llm_api_key:
+            return self.anomaly_llm_api_key
+        anom_host = (urllib.parse.urlparse(self.effective_anomaly_llm_url).hostname or "").lower()
+        llm_host = (urllib.parse.urlparse(self.endpoints.llm).hostname or "").lower()
+        if not self.anomaly_llm_url or (anom_host and anom_host == llm_host):
+            return self.llm_api_key
+        return ""
+
+    @property
+    def effective_anomaly_llm_image_mode(self) -> str:
+        """通道 2 送图模式：auto 下 DeepSeek 用独立高清多图（separate），其余默认 1+3 拼图（montage）。"""
+        mode = (self.anomaly_llm_image_mode or "auto").strip().lower()
+        if mode in {"montage", "separate"}:
+            return mode
+        host = (urllib.parse.urlparse(self.effective_anomaly_llm_url).hostname or "").lower()
+        is_deepseek = self.anomaly_llm_provider == "deepseek" or host == "api.deepseek.com"
+        return "separate" if is_deepseek else "montage"
 
     @classmethod
     def from_env(cls, config_path: str | None = None) -> "Config":
@@ -297,6 +351,9 @@ class Config:
         anom_model = str(os.environ.get(
             "COFFEE_ANOMALY_LLM_MODEL", anomaly_llm.get("model", ""),
         ) or "").strip()
+        anom_image_mode = str(os.environ.get(
+            "COFFEE_ANOMALY_LLM_IMAGE_MODE", anomaly_llm.get("image_mode", "auto"),
+        ) or "auto").strip().lower()
         anom_timeout = float(os.environ.get(
             "COFFEE_ANOMALY_LLM_TIMEOUT_S", anomaly_llm.get("timeout_s", 0.0) or 0.0,
         ))
@@ -357,6 +414,7 @@ class Config:
             anomaly_llm_url=anom_url,
             anomaly_llm_model=anom_model,
             anomaly_llm_api_key=str(anom_api_key or ""),
+            anomaly_llm_image_mode=anom_image_mode,
             anomaly_llm_timeout_s=anom_timeout,
             instructions=dict(settings.get("instructions") or {}),
         )

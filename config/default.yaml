@@ -37,13 +37,18 @@ services:
     api_key: ""
     timeout_s: 15.0  # 公网视觉模型独立超时，避免网络波动误触发超时
   anomaly_llm:
-    # 通道 2（独立失败/异常识别模型），与通道 1 完全解耦；默认使用 Gemini 原生协议。
+    # 通道 2（独立失败/异常识别模型），与通道 1 完全解耦。
+    # 【一键切换开关】改下方 provider 一行即可切换通道 2 模型（保存后下一单生效，无需重启）：
+    #   - provider: gemini   -> 使用下方 Gemini 配置（默认 1+3 拼图模式，具身空间感知强）
+    #   - provider: deepseek -> 自动复用上方 services.llm 的 DeepSeek 地址/模型/密钥（国内直连，自动关思考 + 独立高清多图）
     # 真实密钥仅填写在本地与工作站（git assume-unchanged），切勿提交到仓库。
     provider: gemini
+    # 送图模式：auto（默认：DeepSeek 走独立高清多图 separate，Gemini 走 1+3 拼图 montage）| separate | montage
+    image_mode: auto
     url: https://generativelanguage.googleapis.com
     # 默认首选：Google 具身机器人专用多模态模型（实测 ~1.2s 全家最快，最懂空间与物理摔倒）
     model: gemini-robotics-er-2-preview
-    # 备选模型（想测哪款直接注释上方 model、取消下面对应行注释即可，已自动适配关思考参数）：
+    # 备选 Gemini 模型（想测哪款直接注释上方 model、取消下面对应行注释即可，已自动适配关思考参数）：
     # model: gemini-3.5-flash-lite    # ~1.5s，极稳正式版，响应波动最小，性价比高
     # model: gemini-3-flash-preview   # ~1.5-2.9s，3.0 通用多模态 Flash
     # model: gemini-3.8-flash         # ~2.3-2.9s，3.x 最新一代强推理 Flash

@@ -3856,6 +3856,168 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
             self.assertTrue(any("0001" in n and "_anom_p001.jpg" in n for n in jpgs))
             self.assertTrue(any("0002" in n and "_anom_p001.jpg" in n for n in jpgs))
 
+    def test_channel2_deepseek_shortcut_and_separate_highres_mode(self) -> None:
+        from PIL import Image
+        from starbucks_agent.clients import AnomalyLlmRemote, _Counting
+        from starbucks_agent.config import Endpoints
+
+        # 1) 验证 config 快捷切换：保留 Gemini 地址/模型/密钥时，仅将 provider 改为 deepseek 即可自动复用上方 DeepSeek 配置。
+        base_cfg = Config(
+            impl="remote",
+            endpoints=Endpoints(llm="https://api.deepseek.com"),
+            llm_model="deepseek-flash",
+            llm_api_key="sk-deepseek-key",
+            failure_detection_mode="active",
+            anomaly_llm_provider="deepseek",
+            anomaly_llm_url="https://generativelanguage.googleapis.com",
+            anomaly_llm_model="gemini-robotics-er-2-preview",
+            anomaly_llm_api_key="AQ.gemini-key",
+            anomaly_llm_image_mode="auto",
+        )
+        self.assertEqual(base_cfg.effective_anomaly_llm_url, "https://api.deepseek.com")
+        self.assertEqual(base_cfg.effective_anomaly_llm_model, "deepseek-flash")
+        self.assertEqual(base_cfg.effective_anomaly_llm_api_key, "sk-deepseek-key")
+        self.assertEqual(base_cfg.effective_anomaly_llm_image_mode, "separate")
+
+        # 显式强制 montage 覆盖 auto；切回 gemini 自动恢复 Gemini 配置与拼图模式。
+        self.assertEqual(
+            replace(base_cfg, anomaly_llm_image_mode="montage").effective_anomaly_llm_image_mode,
+            "montage",
+        )
+        gem_cfg = replace(base_cfg, anomaly_llm_provider="gemini")
+        self.assertEqual(gem_cfg.effective_anomaly_llm_url, "https://generativelanguage.googleapis.com")
+        self.assertEqual(gem_cfg.effective_anomaly_llm_model, "gemini-robotics-er-2-preview")
+        self.assertEqual(gem_cfg.effective_anomaly_llm_api_key, "AQ.gemini-key")
+        self.assertEqual(gem_cfg.effective_anomaly_llm_image_mode, "montage")
+
+        # 2) 验证 AnomalyLlmRemote 走 DeepSeek separate 模式时：自动带 thinking=disabled + 发多张独立图 + 正常归档。
+        def make_jpeg_url(w: int, h: int, color: tuple[int, int, int]) -> str:
+            # 加入纹理确保 JPEG base64 长度超过 24KB（与真实相机帧一致），从而真实触发通道 1 的 400px 缩略逻辑。
+            img = Image.effect_noise((w, h), 40.0).convert("RGB")
+            tint = Image.new("RGB", (w, h), color)
+            img = Image.blend(img, tint, 0.35)
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=85)
+            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+        img_hires_past = make_jpeg_url(1200, 675, (40, 100, 200))
+        img_hires_now = make_jpeg_url(1200, 675, (200, 120, 60))
+
+        with scratch_directory() as folder:
+            ds_anom = AnomalyLlmRemote.from_config(replace(base_cfg, vision_archive_dir=str(folder)))
+            try:
+                self.assertEqual(ds_anom.provider, "openai")
+                self.assertEqual(ds_anom.model, "deepseek-flash")
+                self.assertEqual(ds_anom.image_mode, "separate")
+                captured: list[tuple[str, dict]] = []
+
+                def fake_ds_post(path: str, body: dict):
+                    captured.append((path, body))
+                    return {
+                        "choices": [{
+                            "message": {
+                                "content": '{"anomaly":"object_dropped","reason":"PAST有杯，NOW手空且桌无杯"}'
+                            }
+                        }]
+                    }
+
+                ds_anom.http.post = fake_ds_post
+                res = ds_anom.detect_anomaly({
+                    "run_id": "ORD-20261207-0003-abcd:123456",
+                    "cup": "cup001",
+                    "step": "prepare_cup",
+                    "poll_index": 2,
+                    "instruction": "取杯贴标",
+                    "elapsed_s": 19.0,
+                    "cases": {"object_dropped": "掉地上"},
+                    "observation": {"images": {"head": img_hires_now}},
+                    "history": [("PAST 0s", img_hires_past), ("PAST 14s", img_hires_past)],
+                })
+                self.assertEqual(res["anomaly"], "object_dropped")
+                self.assertEqual(captured[0][0], "/chat/completions")
+                req_body = captured[0][1]
+                self.assertEqual(req_body.get("thinking"), {"type": "disabled"})
+                user_content = req_body["messages"][1]["content"]
+                img_items = [c for c in user_content if c.get("type") == "image_url"]
+                txt_items = [c["text"] for c in user_content if c.get("type") == "text"]
+                self.assertEqual(len(img_items), 3)  # 2 张独立 PAST + 1 张独立 NOW
+                self.assertTrue(any("历史帧 #2 (PAST 14s)" in t for t in txt_items))
+                self.assertTrue(any("当前最新画面 (NOW)" in t for t in txt_items))
+
+                # 归档仍生成便于人工复盘的单张拼图与 JSON（带 image_mode=separate）。
+                meta_files = list(folder.glob("*_anom_p002.json"))
+                self.assertEqual(len(meta_files), 1)
+                meta_obj = json.loads(meta_files[0].read_text(encoding="utf-8"))
+                self.assertEqual(meta_obj["image_mode"], "separate")
+                self.assertEqual(len(list(folder.glob("*_anom_p002.jpg"))), 1)
+            finally:
+                ds_anom.close()
+
+        # 3) 验证 engine 在 separate 模式下为通道 2 保留 1200px 高清历史帧（不缩成 400px），而通道 1 仍走缩略图。
+        rt = make_visual_runtime()
+        rt.cfg = replace(
+            rt.cfg,
+            navigation_enabled=True,
+            recovery_enabled=True,
+            recovery={
+                "object_dropped": {
+                    "description": "掉杯",
+                    "detect_hint": "掉杯",
+                    "confirm_mode": "consecutive",
+                    "confirm_polls": 2,
+                    "confirm_interval_s": 0.001,
+                    "decision_mode": "rule",
+                    "estop_nav": True,
+                    "actions": ["manual", "abort"],
+                    "default_action": "manual",
+                    "max_retries": 0,
+                }
+            },
+            failure_detection_mode="active",
+            anomaly_poll_interval_s=0.0,
+            anomaly_watch_during_wait=False,
+            default_failure_cases=("object_dropped",),
+        )
+        hires_stamps = count(1)
+
+        def hires_cam(step, timeout_s):
+            idx = next(hires_stamps)
+            return Observation(images={"head": make_jpeg_url(1200, 675, (idx * 20 % 255, 80, 120))}, timestamp_ms=idx * 1000)
+
+        rt.ports.camera.inner.frame = hires_cam
+        ch1_past_widths: list[int] = []
+        anom_past_widths: list[int] = []
+
+        def fake_ch1(p):
+            for _, data_url in p.get("history") or []:
+                raw = base64.b64decode(data_url.split(",", 1)[1])
+                with Image.open(io.BytesIO(raw)) as im:
+                    ch1_past_widths.append(im.width)
+            return {"completed": False}
+
+        class SeparateHiresProbe:
+            image_mode = "separate"
+            model = "deepseek-flash"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def detect_anomaly(self, payload: dict) -> dict:
+                self.calls += 1
+                for _, data_url in payload.get("history") or []:
+                    raw = base64.b64decode(data_url.split(",", 1)[1])
+                    with Image.open(io.BytesIO(raw)) as im:
+                        anom_past_widths.append(im.width)
+                return {"anomaly": "object_dropped" if self.calls >= 2 else "none", "reason": "test"}
+
+        rt.ports.llm.inner.verify_completion = fake_ch1
+        rt.ports.nav.inner.cancel = lambda _rid="", _tok="": True
+        rt.ports.anomaly_llm = _Counting(SeparateHiresProbe())
+        summary = Orchestrator(rt).run_cup("拿铁", "hires-separate-cup")
+        self.assertFalse(summary["ok"])
+        self.assertTrue(anom_past_widths and all(w == 1200 for w in anom_past_widths))
+        self.assertTrue(ch1_past_widths and all(w <= 400 for w in ch1_past_widths))
+
 
 if __name__ == "__main__":
     unittest.main()

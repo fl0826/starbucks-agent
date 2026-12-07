@@ -493,7 +493,9 @@ class Handler(BaseHTTPRequestHandler):
                     "nav_timeouts": cfg.nav_timeouts,
                     "recovery_enabled": cfg.recovery_enabled,
                     "failure_detection_mode": cfg.failure_detection_mode,
-                    "anomaly_llm_model": cfg.anomaly_llm_model,
+                    "anomaly_llm_provider": cfg.anomaly_llm_provider or "auto",
+                    "anomaly_llm_model": cfg.effective_anomaly_llm_model,
+                    "anomaly_llm_image_mode": cfg.effective_anomaly_llm_image_mode,
                 },
             })
             return
@@ -1051,7 +1053,7 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
         else:
             print(f"视觉模型 {cfg.llm_model} 客户端已初始化并关闭（启动检查未调用模型）")
     if cfg.failure_detection_mode != "off" and cfg.impl_for("llm") == "remote":
-        anom_key = (cfg.anomaly_llm_api_key if cfg.anomaly_llm_url else (cfg.anomaly_llm_api_key or cfg.llm_api_key)).strip()
+        anom_key = cfg.effective_anomaly_llm_api_key.strip()
         if not anom_key:
             problems.append("通道 2 异常检测已开启，但缺少 anomaly_llm.api_key（或 COFFEE_ANOMALY_LLM_API_KEY）。")
         else:
@@ -1059,11 +1061,15 @@ def check_teleop(cfg: Config, *, prompt_key: bool = False) -> bool:
                 anom_client = clients.AnomalyLlmRemote.from_config(cfg)
                 anom_provider = anom_client.provider
                 anom_model = anom_client.model
+                anom_image_mode = anom_client.image_mode
                 anom_client.close()
             except Exception as exc:
                 problems.append(f"通道 2 异常模型客户端初始化或关闭失败：{_exception_diagnostic(exc)}")
             else:
-                print(f"通道 2 异常模型 {anom_provider}/{anom_model} 客户端已初始化并关闭（模式：{cfg.failure_detection_mode}）")
+                print(
+                    f"通道 2 异常模型 {anom_provider}/{anom_model}（图模式：{anom_image_mode}）"
+                    f"客户端已初始化并关闭（模式：{cfg.failure_detection_mode}）"
+                )
     for problem in problems:
         print(problem, file=sys.stderr)
     return not problems

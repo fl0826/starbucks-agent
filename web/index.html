@@ -970,8 +970,7 @@
     if (s === 'stillness_unconfirmed') return '未通过静止视觉门禁，禁止移动底盘';
     if (s.startsWith('visual_poll_limit_reached')) return '视觉验收达到轮数上限，流程已暂停';
     const anomalyLabels = {
-      object_dropped: '杯子掉地上 / 掉出桌面',
-      cup_tipped: '杯子翻倒在桌上 / 洒漏',
+      object_dropped: '杯子翻倒 / 掉落',
       cup_spilled: '液体洒漏',
       grasp_failed: '连续抓空 / 抓偏',
     };
@@ -1212,8 +1211,7 @@
         if (obsText[p.last_poll]) tagHtml.push(`<span class="badge warn">${esc('上轮：' + obsText[p.last_poll] + (p.last_vision_ms ? ` (${p.last_vision_ms} ms)` : ''))}</span>`);
         if (p.vision_reason) tagHtml.push(`<span class="badge warn">${esc(p.vision_reason)}</span>`);
         const anomNames = {
-          object_dropped: '杯子掉地上/掉出桌面',
-          cup_tipped: '杯子翻倒在桌上',
+          object_dropped: '杯子翻倒/掉落',
           cup_spilled: '液体洒漏',
           grasp_failed: '连续抓空',
         };

@@ -1209,16 +1209,10 @@ class TestPortContract(unittest.TestCase):
         self.assertTrue(cfg.llm_model.strip())
         self.assertEqual(set(cfg.drinks), {"americano", "latte"})
         self.assertEqual(cfg.camera_views, ("head",))
-        self.assertEqual(cfg.default_failure_cases, ("object_dropped", "cup_tipped"))
+        self.assertEqual(cfg.default_failure_cases, ("object_dropped",))
         self.assertIn("object_dropped", cfg.recovery)
-        self.assertIn("cup_tipped", cfg.recovery)
         self.assertEqual(cfg.recovery["object_dropped"]["confirm_polls"], 2)
-        self.assertEqual(cfg.recovery["cup_tipped"]["confirm_polls"], 2)
         self.assertEqual(cfg.recovery["object_dropped"]["default_action"], "manual")
-        self.assertEqual(cfg.recovery["cup_tipped"]["default_action"], "manual")
-        am_steps = {s["id"]: s for s in cfg.drinks["americano"]["steps"]}
-        self.assertEqual(am_steps["prepare_cup"].get("failure_cases"), ["object_dropped"])
-        self.assertEqual(am_steps["seal_lid"].get("failure_cases"), ["object_dropped", "cup_tipped"])
         with patch.dict("os.environ", {"COFFEE_RECOVERY_ENABLED": "false", "COFFEE_FAILURE_DETECTION_MODE": "off"}):
             off_cfg = Config.from_env()
             self.assertFalse(off_cfg.recovery_enabled)
@@ -3642,14 +3636,14 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
         self.assertEqual(nav_cancels, [])
         self.assertTrue(any(p.get("anomaly_state") == "shadow_confirmed" for p in snaps))
 
-    def test_prepare_cup_ignores_table_tip_while_later_step_estops_in_2_frames_and_supports_continue_retry_skip(self) -> None:
+    def test_unified_object_dropped_estops_in_2_frames_and_supports_continue_retry_skip(self) -> None:
         from starbucks_agent.clients import _Counting
         from starbucks_agent.order_store import SQLiteOrderStore
         from starbucks_agent.queue_manager import OrderQueueManager
 
         cfg_real = Config.from_env()
         rt = make_visual_runtime()
-        # 美式两步：prepare_cup（仅监控 object_dropped，空杯倒桌不算）→ add_milk（监控 object_dropped + cup_tipped，2 帧急停）
+        # 全部桌面步骤统一继承 default_failure_cases = (object_dropped,)（翻倒在桌或掉地上，2 帧即急停）
         rt.cfg = replace(
             rt.cfg,
             navigation_enabled=True,
@@ -3658,7 +3652,7 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
             failure_detection_mode="active",
             anomaly_poll_interval_s=0.0,
             anomaly_watch_during_wait=False,
-            default_failure_cases=("object_dropped", "cup_tipped"),
+            default_failure_cases=("object_dropped",),
             drinks={
                 "americano": {
                     "id": "americano",
@@ -3668,7 +3662,7 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
                     "defaults": {"size": "medium", "serving": "hot", "sweetness": "none"},
                     "steps": [
                         {"id": "accept_order"},
-                        {"id": "prepare_cup", "failure_cases": ["object_dropped"], "timeout_s": 0.001,
+                        {"id": "prepare_cup", "timeout_s": 0.001,
                          "completion_check": "cup ok", "visual_history": True},
                         {"id": "add_milk", "timeout_s": 0.001,
                          "completion_check": "milk ok", "visual_history": True},
@@ -3678,32 +3672,29 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
         )
         seen_cases_by_step: dict[str, list[str]] = {}
 
-        class FakeTwoCaseAnomaly:
+        class FakeUnifiedAnomaly:
             def detect_anomaly(self, payload: dict) -> dict:
                 step = payload["step"]
-                case_keys = sorted(payload["cases"].keys())
-                seen_cases_by_step[step] = case_keys
+                seen_cases_by_step[step] = sorted(payload["cases"].keys())
                 if step == "prepare_cup":
-                    # 第一步空杯倒在桌上：cases 中不含 cup_tipped，模型返回 none，不误急停
-                    return {"anomaly": "none", "reason": "空杯在桌面内，未掉地上"}
-                # 第二步加奶后杯子翻倒在桌上：连判 2 帧即急停
-                return {"anomaly": "cup_tipped", "reason": "饮用杯横向翻倒在桌面"}
+                    return {"anomaly": "none", "reason": "杯子正立正常"}
+                return {"anomaly": "object_dropped", "reason": "饮用杯横向翻倒在桌面"}
 
-        rt.ports.anomaly_llm = _Counting(FakeTwoCaseAnomaly())
+        rt.ports.anomaly_llm = _Counting(FakeUnifiedAnomaly())
         rt.ports.llm.inner.verify_completion = lambda p: {"completed": p["step"] == "prepare_cup"}
         nav_cancels: list[str] = []
         rt.ports.nav.inner.cancel = lambda rid="", tok="": (nav_cancels.append(rid), True)[1]
 
-        summary = Orchestrator(rt).run_cup("美式", "cup-two-case")
+        summary = Orchestrator(rt).run_cup("美式", "cup-unified-drop")
         self.assertFalse(summary["ok"])
         self.assertEqual(seen_cases_by_step["prepare_cup"], ["object_dropped"])
-        self.assertEqual(seen_cases_by_step["add_milk"], ["cup_tipped", "object_dropped"])
-        self.assertEqual(summary["abort_reason"], "manual_intervention_required:add_milk:cup_tipped")
+        self.assertEqual(seen_cases_by_step["add_milk"], ["object_dropped"])
+        self.assertEqual(summary["abort_reason"], "manual_intervention_required:add_milk:object_dropped")
         self.assertEqual(len(nav_cancels), 1)
         self.assertEqual(summary["steps"][-1]["step"], "add_milk")
-        self.assertEqual(summary["steps"][-1]["diagnosis"]["case_id"], "cup_tipped")
+        self.assertEqual(summary["steps"][-1]["diagnosis"]["case_id"], "object_dropped")
 
-        # 验证队列暂停后：默认推荐从中断步 add_milk 继续（误判可直接 1 键续作），同时支持跳过本单（即使队列后面无待做单）
+        # 验证急停暂停后：默认从中断步 add_milk 继续（误判可直接 1 键续作），且无待做单也能跳过本单
         with scratch_directory() as folder:
             store = SQLiteOrderStore(folder / "orders.db")
             try:
@@ -3733,17 +3724,15 @@ class TestAnomalyChannelAndRecovery(unittest.TestCase):
                     auto_start=False,
                 )
                 prev = qm.resume_preview()
-                self.assertEqual(prev["mode"], "continue")  # 默认从中断步继续，误判可直接续作
-                self.assertEqual(prev["start_step_index"], 2)  # add_milk
+                self.assertEqual(prev["mode"], "continue")
+                self.assertEqual(prev["start_step_index"], 2)
                 self.assertTrue(prev["failed_order"]["can_skip"])
                 self.assertIn("翻倒", prev["failed_order"]["failed_detail"])
 
-                # 切换到「跳过本单」预览（即便后面没有排队单也能跳过）
                 prev_skip = qm.resume_preview(order_id=oid, mode="skip")
                 self.assertEqual(prev_skip["mode"], "skip")
                 self.assertFalse(prev_skip["has_target"])
 
-                # 执行跳过本单：移入历史并解除暂停
                 after_skip = qm.resume(order_id=oid, mode="skip")
                 self.assertFalse(after_skip["paused"])
                 self.assertIsNone(after_skip["paused_order"])

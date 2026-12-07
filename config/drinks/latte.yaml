@@ -48,7 +48,6 @@ steps:
       cup_placed: "贴标饮用杯已正立放稳在工作区（白色底盒上或桌面操作区），不在手中"
       label_applied: "杯身可见标签贴纸，或历史帧出现过把标签贴到杯身的动作"
       hands_clear: "NOW 画面中双手均已明显松开并离开饮用杯"
-    failure_cases: [object_dropped]
     timeout_s: 30.0
   - id: navigate_to
     station: 制冰机
